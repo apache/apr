@@ -1067,6 +1067,7 @@ deal_with_host:
             if (have_zone_id) {
                 percent_decode_scope_zone_id(uptr->hostname);
             }
+            uptr->port = apr_uri_port_of_scheme(uptr->scheme);
             goto deal_with_path;
         }
         uptr->hostname = apr_pstrmemdup(p,

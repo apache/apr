@@ -105,7 +105,9 @@ struct apr_uri_t {
     /** structure returned from gethostbyname() */
     struct hostent *hostent;
 
-    /** The port number, numeric, valid only if port_str != NULL */
+    /** The port number: the one given, else with an authority the scheme's
+     *  default port (0 if unknown), else 0; port_str tells whether one was
+     *  given */
     apr_port_t port;
 
     /** has the structure been initialized */
