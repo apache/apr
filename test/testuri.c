@@ -339,12 +339,75 @@ static void test_uph(abts_case *tc, void *data)
     }
 }
 
+struct pos_test {
+    const char *scheme;
+    apr_port_t port;
+};
+
+static const struct pos_test pos_tests[] =
+{
+    /* every scheme recognized */
+    { "acap",     APR_URI_ACAP_DEFAULT_PORT },
+    { "ftp",      APR_URI_FTP_DEFAULT_PORT },
+    { "gopher",   APR_URI_GOPHER_DEFAULT_PORT },
+    { "http",     APR_URI_HTTP_DEFAULT_PORT },
+    { "https",    APR_URI_HTTPS_DEFAULT_PORT },
+    { "imap",     APR_URI_IMAP_DEFAULT_PORT },
+    { "ldap",     APR_URI_LDAP_DEFAULT_PORT },
+    { "nfs",      APR_URI_NFS_DEFAULT_PORT },
+    { "nntp",     APR_URI_NNTP_DEFAULT_PORT },
+    { "pop",      APR_URI_POP_DEFAULT_PORT },
+    { "prospero", APR_URI_PROSPERO_DEFAULT_PORT },
+    { "rtsp",     APR_URI_RTSP_DEFAULT_PORT },
+    { "sip",      APR_URI_SIP_DEFAULT_PORT },
+    { "snews",    APR_URI_SNEWS_DEFAULT_PORT },
+    { "ssh",      APR_URI_SSH_DEFAULT_PORT },
+    { "telnet",   APR_URI_TELNET_DEFAULT_PORT },
+    { "tip",      APR_URI_TIP_DEFAULT_PORT },
+    { "wais",     APR_URI_WAIS_DEFAULT_PORT },
+    { "z39.50r",  APR_URI_WAIS_DEFAULT_PORT },
+    { "z39.50s",  APR_URI_WAIS_DEFAULT_PORT },
+    /* case-insensitive */
+    { "HTTP",     APR_URI_HTTP_DEFAULT_PORT },
+    { "Https",    APR_URI_HTTPS_DEFAULT_PORT },
+    { "Prospero", APR_URI_PROSPERO_DEFAULT_PORT },
+    { "sSh",      APR_URI_SSH_DEFAULT_PORT },
+    { "Z39.50R",  APR_URI_WAIS_DEFAULT_PORT },
+    /* unknown */
+    { "",         0 },
+    { "h",        0 },
+    { "htt",      0 },
+    { "httpx",    0 },
+    { "https2",   0 },
+    { "shttp",    0 },
+    { "z39.50",   0 },
+    { "z39.50x",  0 },
+    { "file",     0 },
+    { "mailto",   0 },
+    { "unknown",  0 },
+};
+
+static void test_port_of_scheme(abts_case *tc, void *data)
+{
+    apr_size_t i;
+
+    for (i = 0; i < sizeof(pos_tests) / sizeof(pos_tests[0]); i++) {
+        const struct pos_test *t = &pos_tests[i];
+        char msg[64];
+
+        apr_snprintf(msg, sizeof(msg), "scheme \"%s\"", t->scheme);
+        ABTS_ASSERT(tc, msg, apr_uri_port_of_scheme(t->scheme) == t->port);
+    }
+    ABTS_INT_EQUAL(tc, 0, apr_uri_port_of_scheme(NULL));
+}
+
 abts_suite *testuri(abts_suite *suite)
 {
     suite = ADD_SUITE(suite);
 
     abts_run_test(suite, test_aup, NULL);
     abts_run_test(suite, test_uph, NULL);
+    abts_run_test(suite, test_port_of_scheme, NULL);
 
     return suite;
 }

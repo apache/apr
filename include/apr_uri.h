@@ -119,10 +119,11 @@ struct apr_uri_t {
 
 /* apr_uri.c */
 /**
- * Return the default port for a given scheme.  The schemes recognized are
- * http, ftp, https, gopher, wais, nntp, snews, and prospero
+ * Return the default port for a given scheme (case-insensitive).  The
+ * schemes recognized are those of the APR_URI_*_DEFAULT_PORT definitions
+ * above, plus z39.50r and z39.50s (the WAIS port).
  * @param scheme_str The string that contains the current scheme
- * @return The default port for this scheme
+ * @return The default port for this scheme, 0 if unknown or NULL
  */
 APR_DECLARE(apr_port_t) apr_uri_port_of_scheme(const char *scheme_str);
 
