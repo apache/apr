@@ -31,7 +31,8 @@
 static char *socket_name = NULL;
 static int   socket_type = APR_INET;
 
-static void launch_child(abts_case *tc, apr_proc_t *proc, const char *arg1, apr_pool_t *p)
+static apr_status_t launch_child(abts_case *tc, apr_proc_t *proc,
+                                 const char *arg1, apr_pool_t *p)
 {
     apr_procattr_t *procattr;
     const char *args[4];
@@ -57,6 +58,7 @@ static void launch_child(abts_case *tc, apr_proc_t *proc, const char *arg1, apr_
     rv = apr_proc_create(proc, TESTBINPATH "sockchild" EXTENSION, args, NULL,
                          procattr, p);
     APR_ASSERT_SUCCESS(tc, "Couldn't launch program", rv);
+    return rv;
 }
 
 static int wait_child(abts_case *tc, apr_proc_t *proc)
@@ -215,7 +217,10 @@ static void test_send(abts_case *tc, void *data)
     sock = setup_socket(tc);
     if (!sock) return;
 
-    launch_child(tc, &proc, "read", p);
+    if (launch_child(tc, &proc, "read", p) != APR_SUCCESS) {
+        apr_socket_close(sock);
+        return;
+    }
 
     rv = apr_socket_accept(&sock2, sock, p);
     APR_ASSERT_SUCCESS(tc, "Problem with receiving connection", rv);
@@ -248,7 +253,10 @@ static void test_recv(abts_case *tc, void *data)
     sock = setup_socket(tc);
     if (!sock) return;
 
-    launch_child(tc, &proc, "write", p);
+    if (launch_child(tc, &proc, "write", p) != APR_SUCCESS) {
+        apr_socket_close(sock);
+        return;
+    }
 
     rv = apr_socket_accept(&sock2, sock, p);
     APR_ASSERT_SUCCESS(tc, "Problem with receiving connection", rv);
@@ -282,7 +290,10 @@ static void test_atreadeof(abts_case *tc, void *data)
     sock = setup_socket(tc);
     if (!sock) return;
 
-    launch_child(tc, &proc, "write", p);
+    if (launch_child(tc, &proc, "write", p) != APR_SUCCESS) {
+        apr_socket_close(sock);
+        return;
+    }
 
     rv = apr_socket_accept(&sock2, sock, p);
     APR_ASSERT_SUCCESS(tc, "Problem with receiving connection", rv);
@@ -307,7 +318,10 @@ static void test_atreadeof(abts_case *tc, void *data)
     rv = apr_socket_close(sock2);
     APR_ASSERT_SUCCESS(tc, "Problem closing connected socket", rv);
 
-    launch_child(tc, &proc, "close", p);
+    if (launch_child(tc, &proc, "close", p) != APR_SUCCESS) {
+        apr_socket_close(sock);
+        return;
+    }
 
     rv = apr_socket_accept(&sock2, sock, p);
     APR_ASSERT_SUCCESS(tc, "Problem with receiving connection", rv);
@@ -342,7 +356,10 @@ static void test_timeout(abts_case *tc, void *data)
     sock = setup_socket(tc);
     if (!sock) return;
 
-    launch_child(tc, &proc, "read", p);
+    if (launch_child(tc, &proc, "read", p) != APR_SUCCESS) {
+        apr_socket_close(sock);
+        return;
+    }
 
     rv = apr_socket_accept(&sock2, sock, p);
     APR_ASSERT_SUCCESS(tc, "Problem with receiving connection", rv);
@@ -580,7 +597,10 @@ static void test_nonblock_inheritance(abts_case *tc, void *data)
     rv = apr_socket_opt_set(sock, APR_SO_NONBLOCK, 1);
     APR_ASSERT_SUCCESS(tc, "Could not make listening socket nonblocking", rv);
 
-    launch_child(tc, &proc, "write_after_delay", p);
+    if (launch_child(tc, &proc, "write_after_delay", p) != APR_SUCCESS) {
+        apr_socket_close(sock);
+        return;
+    }
 
     tries = 10;
     while (tries--) {
