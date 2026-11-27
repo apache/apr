@@ -199,6 +199,12 @@ struct apr_pollcb_provider_t {
 /* The pollset provider of a method, NULL if not available (pollset.c) */
 const apr_pollset_provider_t *apr_pollset_provider(apr_pollset_method_e method);
 
+/* The requested events a method must honor, apr_pollset_add() and
+ * apr_pollcb_add() failing with APR_ENOTIMPL otherwise (rather than
+ * ignoring them as the others)
+ */
+#define APR_POLL_STRICT_REQEVENTS (APR_POLLONESHOT)
+
 /*
  * Private functions used for the implementation of both apr_pollcb_* and
  * apr_pollset_*

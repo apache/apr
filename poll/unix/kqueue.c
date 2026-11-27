@@ -25,6 +25,21 @@
 
 #ifdef HAVE_KQUEUE
 
+/* APR_POLLONESHOT: EV_DISPATCH disables the filter once returned, keeping it
+ * registered for the next EV_ADD|EV_ENABLE; EV_ONESHOT (deleted once
+ * returned, re-added by the next EV_ADD) where EV_DISPATCH is missing.
+ */
+#ifdef EV_DISPATCH
+#define KQUEUE_ONESHOT (EV_ENABLE | EV_DISPATCH)
+#else
+#define KQUEUE_ONESHOT EV_ONESHOT
+#endif
+
+static apr_uint16_t get_kqueue_add_flags(apr_int16_t reqevents)
+{
+    return (reqevents & APR_POLLONESHOT) ? EV_ADD | KQUEUE_ONESHOT : EV_ADD;
+}
+
 static apr_int16_t get_kqueue_revent(apr_int16_t event, apr_int16_t flags)
 {
     apr_int16_t rv = 0;
@@ -139,24 +154,52 @@ static apr_status_t impl_pollset_create(apr_pollset_t *pollset,
     return APR_SUCCESS;
 }
 
+/* Take the element of a descriptor off the query ring if it's there, for
+ * the add to reuse it rather than leak it: a one-shot descriptor added
+ * again stays registered (disarmed), so its element is still on the ring.
+ * Returns NULL otherwise.  Called with the ring lock held.
+ */
+static pfd_elem_t *take_query_elem(apr_pollset_t *pollset,
+                                   const apr_pollfd_t *descriptor)
+{
+    pfd_elem_t *ep;
+
+    for (ep = APR_RING_FIRST(&(pollset->p->query_ring));
+         ep != APR_RING_SENTINEL(&(pollset->p->query_ring), pfd_elem_t, link);
+         ep = APR_RING_NEXT(ep, link)) {
+        if (ep->pfd.desc.s == descriptor->desc.s) {
+            APR_RING_REMOVE(ep, link);
+            return ep;
+        }
+    }
+    return NULL;
+}
+
 static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
                                      const apr_pollfd_t *descriptor)
 {
     apr_os_sock_t fd;
     apr_status_t rv = APR_SUCCESS;
     pfd_elem_t *elem = NULL;
+    int reused = 0;
     void *udata = (void *)descriptor;
     struct kevent events[2];
     int nevents = 0;
+    apr_uint16_t flags = get_kqueue_add_flags(descriptor->reqevents);
 
     if (!(pollset->flags & APR_POLLSET_NOCOPY)) {
         pollset_lock_rings();
 
-        if (!APR_RING_EMPTY(&(pollset->p->free_ring), pfd_elem_t, link)) {
+        if (descriptor->reqevents & APR_POLLONESHOT) {
+            elem = take_query_elem(pollset, descriptor);
+            reused = (elem != NULL);
+        }
+        if (!elem && !APR_RING_EMPTY(&(pollset->p->free_ring), pfd_elem_t,
+                                     link)) {
             elem = APR_RING_FIRST(&(pollset->p->free_ring));
             APR_RING_REMOVE(elem, link);
         }
-        else {
+        else if (!elem) {
             elem = (pfd_elem_t *) apr_palloc(pollset->pool, sizeof(pfd_elem_t));
             APR_RING_ELEM_INIT(elem, link);
         }
@@ -173,11 +216,11 @@ static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
     }
 
     if (descriptor->reqevents & APR_POLLIN) {
-        EV_SET(&events[nevents], fd, EVFILT_READ, EV_ADD, 0, 0, udata);
+        EV_SET(&events[nevents], fd, EVFILT_READ, flags, 0, 0, udata);
         nevents++;
     }
     if (descriptor->reqevents & APR_POLLOUT) {
-        EV_SET(&events[nevents], fd, EVFILT_WRITE, EV_ADD, 0, 0, udata);
+        EV_SET(&events[nevents], fd, EVFILT_WRITE, flags, 0, 0, udata);
         nevents++;
     }
 
@@ -187,7 +230,7 @@ static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
     }
 
     if (!(pollset->flags & APR_POLLSET_NOCOPY)) {
-        if (rv == APR_SUCCESS) {
+        if (rv == APR_SUCCESS || reused) {
             APR_RING_INSERT_TAIL(&(pollset->p->query_ring), elem, pfd_elem_t, link);
         }
         else {
@@ -276,6 +319,14 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
 
     ret = kevent(pollset->p->kqueue_fd, NULL, 0, pollset->p->ke_set,
                  pollset->p->setsize, tvptr);
+
+    /* A copying pollset's elements are copied with the ring lock held, so
+     * that none is rewritten by an add (re-armed one-shot) nor recycled by
+     * another poller (dead ring) meanwhile.
+     */
+    if (!(pollset->flags & APR_POLLSET_NOCOPY)) {
+        pollset_lock_rings();
+    }
     if (ret < 0) {
         rv = apr_get_netos_error();
     }
@@ -317,8 +368,6 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
     }
 
     if (!(pollset->flags & APR_POLLSET_NOCOPY)) {
-        pollset_lock_rings();
-
         /* Shift all PFDs in the Dead Ring to the Free Ring */
         APR_RING_CONCAT(&(pollset->p->free_ring), &(pollset->p->dead_ring),
                         pfd_elem_t, link);
@@ -330,7 +379,7 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
 }
 
 /* The reqevents honored (apr_poll_method_options()), APR_POLLPRI not */
-#define KQUEUE_OPTIONS (APR_POLLIN | APR_POLLOUT)
+#define KQUEUE_OPTIONS (APR_POLLIN | APR_POLLOUT | APR_POLLONESHOT)
 
 static const apr_pollset_provider_t impl = {
     impl_pollset_create,
@@ -396,6 +445,7 @@ static apr_status_t impl_pollcb_add(apr_pollcb_t *pollcb,
     apr_status_t rv = APR_SUCCESS;
     struct kevent events[2];
     int nevents = 0;
+    apr_uint16_t flags = get_kqueue_add_flags(descriptor->reqevents);
 
     if (descriptor->desc_type == APR_POLL_SOCKET) {
         fd = descriptor->desc.s->socketdes;
@@ -405,11 +455,11 @@ static apr_status_t impl_pollcb_add(apr_pollcb_t *pollcb,
     }
 
     if (descriptor->reqevents & APR_POLLIN) {
-        EV_SET(&events[nevents], fd, EVFILT_READ, EV_ADD, 0, 0, descriptor);
+        EV_SET(&events[nevents], fd, EVFILT_READ, flags, 0, 0, descriptor);
         nevents++;
     }
     if (descriptor->reqevents & APR_POLLOUT) {
-        EV_SET(&events[nevents], fd, EVFILT_WRITE, EV_ADD, 0, 0, descriptor);
+        EV_SET(&events[nevents], fd, EVFILT_WRITE, flags, 0, 0, descriptor);
         nevents++;
     }
 

@@ -118,6 +118,10 @@ APR_DECLARE(apr_status_t) apr_pollset_destroy(apr_pollset_t *pollset)
 APR_DECLARE(apr_status_t) apr_pollset_add(apr_pollset_t *pollset,
                                           const apr_pollfd_t *descriptor)
 {
+    if (descriptor->reqevents & APR_POLLONESHOT) {
+        /* Not honored (OS2_OPTIONS) */
+        return APR_ENOTIMPL;
+    }
     if (pollset->nelts == pollset->nalloc) {
         return APR_ENOMEM;
     }

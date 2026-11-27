@@ -207,6 +207,10 @@ APR_DECLARE(apr_status_t) apr_pollcb_create(apr_pollcb_t **pollcb,
 APR_DECLARE(apr_status_t) apr_pollcb_add(apr_pollcb_t *pollcb,
                                          apr_pollfd_t *descriptor)
 {
+    if (descriptor->reqevents & APR_POLL_STRICT_REQEVENTS
+                              & ~pollcb->provider->options) {
+        return APR_ENOTIMPL;
+    }
     return (*pollcb->provider->add)(pollcb, descriptor);
 }
 

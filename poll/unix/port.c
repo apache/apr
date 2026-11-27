@@ -402,16 +402,23 @@ static apr_status_t poll_begin(apr_pollset_t *pollset)
 
 /* After port_getn() returned it, with the ring lock held: if the element is
  * still on the query ring, move it to the add ring for re-association with
- * the event port later.  (It may have already been moved to the dead ring
- * by a call to pollset_remove on another thread.)
+ * the event port later, or to the dead ring for an APR_POLLONESHOT one (not
+ * re-associated until added again).  (It may have already been moved to the
+ * dead ring by a call to pollset_remove on another thread.)
  */
 static void poll_fired(apr_pollset_t *pollset, pfd_elem_t *ep)
 {
     if (ep->on_query_ring) {
         APR_RING_REMOVE(ep, link);
         ep->on_query_ring = 0;
-        APR_RING_INSERT_TAIL(&(pollset->p->add_ring), ep,
-                             pfd_elem_t, link);
+        if (ep->pfd.reqevents & APR_POLLONESHOT) {
+            APR_RING_INSERT_TAIL(&(pollset->p->dead_ring), ep,
+                                 pfd_elem_t, link);
+        }
+        else {
+            APR_RING_INSERT_TAIL(&(pollset->p->add_ring), ep,
+                                 pfd_elem_t, link);
+        }
     }
 }
 
@@ -487,7 +494,7 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
 }
 
 /* The reqevents honored (apr_poll_method_options()) */
-#define PORT_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT)
+#define PORT_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT | APR_POLLONESHOT)
 
 static const apr_pollset_provider_t impl = {
     impl_pollset_create,
@@ -617,7 +624,12 @@ static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
             if (rv) {
                 return rv;
             }
-            rv = apr_pollcb_add(pollcb, pollfd);
+            /* Re-associate it (fired ones are dissociated by the port),
+             * unless one-shot: then it's the next apr_pollcb_add()'s.
+             */
+            if (!(pollfd->reqevents & APR_POLLONESHOT)) {
+                rv = apr_pollcb_add(pollcb, pollfd);
+            }
         }
     }
 
