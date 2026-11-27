@@ -40,10 +40,16 @@
 typedef ULONG nfds_t; /* WSAPoll()'s */
 #endif
 
+/* A disarmed APR_POLLONESHOT descriptor's fd, ignored by poll() and
+ * WSAPoll() (negative)
+ */
+#define DISARMED_FD ((apr_os_sock_t)-1)
+
 /* poll() with a timeout in microseconds (negative for no timeout): ppoll() is
  * precise to the microsecond where available, poll() and WSAPoll() take
  * milliseconds (the timeout rounded up then). WSAPoll() requires at least one
- * socket: an empty set sleeps for the timeout.
+ * valid socket: a set empty or with all its descriptors disarmed sleeps for
+ * the timeout.
  */
 static int do_poll(struct pollfd *fds, nfds_t nfds,
                    apr_interval_time_t timeout)
@@ -59,7 +65,12 @@ static int do_poll(struct pollfd *fds, nfds_t nfds,
     return ppoll(fds, nfds, tsp, NULL);
 #else
 #ifdef WIN32
-    if (nfds == 0) {
+    nfds_t i;
+
+    for (i = 0; i < nfds && fds[i].fd == DISARMED_FD; i++) {
+        continue;
+    }
+    if (i == nfds) {
         if (timeout > 0) {
             apr_sleep(timeout);
         }
@@ -389,11 +400,6 @@ static apr_status_t impl_pollset_remove(apr_pollset_t *pollset,
     pollset_unlock(pollset);
     return APR_NOTFOUND;
 }
-
-/* A disarmed APR_POLLONESHOT descriptor's fd, ignored by poll() and
- * WSAPoll() (negative)
- */
-#define DISARMED_FD ((apr_os_sock_t)-1)
 
 /* Fill in the results (at most max) from the nfds polled fds of query (the
  * pollset's own arrays or a copy of them): the descriptors still in the

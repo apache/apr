@@ -406,17 +406,17 @@ static apr_status_t impl_pollset_remove(apr_pollset_t * pollset,
     return APR_NOTFOUND;
 }
 
-static int do_select(int maxfd, apr_uint32_t nelts, fd_set *readset,
-                     fd_set *writeset, fd_set *exceptset,
-                     apr_interval_time_t timeout)
+static int do_select(int maxfd, fd_set *readset, fd_set *writeset,
+                     fd_set *exceptset, apr_interval_time_t timeout)
 {
     struct timeval tv, *tvptr;
 
 #ifdef WIN32
     /* On Win32, select() must be presented with at least one socket to
-     * poll on, or select() will return WSAEINVAL.
+     * poll on, or select() will return WSAEINVAL: none when the pollset is
+     * empty or its APR_POLLONESHOT descriptors are all disarmed.
      */
-    if (nelts == 0) {
+    if (!readset->fd_count && !writeset->fd_count && !exceptset->fd_count) {
         if (timeout > 0) {
             apr_sleep(timeout);
         }
@@ -527,7 +527,7 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
 #endif
     pollset_unlock(pollset);
 
-    rs = do_select(maxfd, nelts, &readset, &writeset, &exceptset, timeout);
+    rs = do_select(maxfd, &readset, &writeset, &exceptset, timeout);
 
     pollset_lock(pollset);
 #if APR_HAS_THREADS
