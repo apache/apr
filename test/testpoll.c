@@ -21,6 +21,8 @@
 #include "apr_lib.h"
 #include "apr_network_io.h"
 #include "apr_poll.h"
+#include "apr_thread_proc.h"
+#include "apr_time.h"
 
 #if defined(__linux__)
 #include "arch/unix/apr_private.h"
@@ -861,6 +863,101 @@ static void pollcb_wakeup(abts_case *tc, void *data)
     ABTS_INT_EQUAL(tc, APR_EINTR, rv);
 }
 
+/* The pollset methods, those not available here are skipped */
+static const apr_pollset_method_e pollset_methods[] = {
+    APR_POLLSET_SELECT, APR_POLLSET_KQUEUE, APR_POLLSET_PORT,
+    APR_POLLSET_EPOLL, APR_POLLSET_POLL, APR_POLLSET_AIO_MSGQ
+};
+#define NUM_POLLSET_METHODS \
+    (sizeof(pollset_methods) / sizeof(pollset_methods[0]))
+
+#if APR_HAS_THREADS
+struct threadsafe_poller {
+    apr_pollset_t *pollset;
+    apr_file_t *rd;
+    int got;
+};
+
+static void * APR_THREAD_FUNC threadsafe_poll(apr_thread_t *thd, void *data)
+{
+    struct threadsafe_poller *poller = data;
+    apr_time_t deadline = apr_time_now() + apr_time_from_sec(5);
+    const apr_pollfd_t *descriptors;
+    apr_int32_t num, i;
+    apr_status_t rv;
+
+    /* Until the pipe added meanwhile is returned (APR_EINTR when the poll
+     * is interrupted for it to be polled), or the deadline.
+     */
+    while (!poller->got && apr_time_now() < deadline) {
+        rv = apr_pollset_poll(poller->pollset, apr_time_from_msec(100),
+                              &num, &descriptors);
+        for (i = 0; rv == APR_SUCCESS && i < num; i++) {
+            if (descriptors[i].desc.f == poller->rd) {
+                poller->got = 1;
+            }
+        }
+    }
+    apr_thread_exit(thd, APR_SUCCESS);
+    return NULL;
+}
+
+static void threadsafe_method(abts_case *tc, apr_pollset_method_e m, int *n)
+{
+    apr_status_t rv, retval;
+    struct threadsafe_poller poller;
+    apr_thread_t *thd;
+    apr_pollfd_t pfd;
+    apr_file_t *wr;
+    apr_size_t len = 1;
+
+    rv = apr_pollset_create_ex(&poller.pollset, 2, p,
+                               APR_POLLSET_THREADSAFE | APR_POLLSET_WAKEABLE |
+                               APR_POLLSET_NODEFAULT, m);
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+    ++*n;
+    poller.got = 0;
+
+    rv = apr_file_pipe_create(&poller.rd, &wr, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_file_write(wr, "x", &len);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    rv = apr_thread_create(&thd, NULL, threadsafe_poll, &poller, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    apr_sleep(apr_time_from_msec(20)); /* let it poll */
+
+    /* Added while the other thread polls */
+    pfd.desc_type = APR_POLL_FILE;
+    pfd.reqevents = APR_POLLIN;
+    pfd.desc.f = poller.rd;
+    pfd.client_data = NULL;
+    rv = apr_pollset_add(poller.pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    apr_thread_join(&retval, thd);
+    ABTS_INT_EQUAL(tc, 1, poller.got);
+
+    apr_file_close(poller.rd);
+    apr_file_close(wr);
+    apr_pollset_destroy(poller.pollset);
+}
+
+static void pollset_threadsafe(abts_case *tc, void *data)
+{
+    int i, n = 0;
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        threadsafe_method(tc, pollset_methods[i], &n);
+    }
+    if (!n) {
+        ABTS_NOT_IMPL(tc, "APR_POLLSET_THREADSAFE not supported");
+    }
+}
+#endif
+
 #define JUSTSLEEP_DELAY apr_time_from_msec(200)
 #if HAVE_EPOLL_WAIT_RELIABLE_TIMEOUT
 #define JUSTSLEEP_ENOUGH(ts, te) \
@@ -971,6 +1068,9 @@ abts_suite *testpoll(abts_suite *suite)
     abts_run_test(suite, timeout_pollin_pollcb, NULL);
     abts_run_test(suite, pollset_wakeup, NULL);
     abts_run_test(suite, pollcb_wakeup, NULL);
+#if APR_HAS_THREADS
+    abts_run_test(suite, pollset_threadsafe, NULL);
+#endif
     abts_run_test(suite, close_all_sockets, NULL);
     abts_run_test(suite, pollset_default, NULL);
     abts_run_test(suite, pollcb_default, NULL);
