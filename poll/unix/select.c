@@ -173,13 +173,19 @@ struct apr_pollset_private_t
 };
 
 #if APR_HAS_THREADS
-#define pollset_lock(ps) \
-    if ((ps)->p->lock) apr_thread_mutex_lock((ps)->p->lock)
-#define pollset_unlock(ps) \
-    if ((ps)->p->lock) apr_thread_mutex_unlock((ps)->p->lock)
+#define pollset_lock(ps) do { \
+    if ((ps)->p->lock) { \
+        apr_thread_mutex_lock((ps)->p->lock); \
+    } \
+} while (0)
+#define pollset_unlock(ps) do { \
+    if ((ps)->p->lock) { \
+        apr_thread_mutex_unlock((ps)->p->lock); \
+    } \
+} while (0)
 #else
-#define pollset_lock(ps)
-#define pollset_unlock(ps)
+#define pollset_lock(ps)    do { } while (0)
+#define pollset_unlock(ps)  do { } while (0)
 #endif
 
 static int is_wakeup_desc(apr_pollset_t *pollset, const apr_pollfd_t *desc)

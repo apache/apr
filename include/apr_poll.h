@@ -265,11 +265,11 @@ APR_DECLARE(apr_status_t) apr_pollset_remove(apr_pollset_t *pollset,
  *                signalled or until apr_pollset_wakeup() has been called.
  * @param num Number of signalled descriptors (output parameter)
  * @param descriptors Array of signalled descriptors (output parameter)
- * @return APR_SUCCESS with the signalled descriptors, or with *num zero when
- *         the events that came back were consumed internally (those of a
- *         descriptor removed meanwhile), the caller then polling again;
- *         APR_EINTR when the wakeup came alone (see below); APR_TIMEUP only
- *         when the timeout elapsed; or an error.
+ * @return APR_SUCCESS: *num descriptors are signalled, possibly none if the
+ *         only events were for descriptors removed meanwhile (poll again);
+ *         APR_EINTR: woken up with no signalled descriptor (see below);
+ *         APR_TIMEUP: the timeout elapsed with no signalled descriptor;
+ *         or another error.
  * @remark APR_EINTR will be returned if the pollset has been created with
  *         APR_POLLSET_WAKEABLE, apr_pollset_wakeup() has been called while
  *         waiting for activity, and there were no signalled descriptors at the
