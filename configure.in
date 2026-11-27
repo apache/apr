@@ -1061,7 +1061,7 @@ AC_SUBST(threads)
 AC_SUBST(have_sigsuspend)
 AC_SUBST(have_sigwait)
 
-AC_CHECK_FUNCS(poll kqueue port_create)
+AC_CHECK_FUNCS(poll ppoll kqueue port_create)
 
 # Check for the Linux epoll interface; epoll* may be available in libc
 # but return ENOSYS on a pre-2.6 kernel, so do a run-time check.
@@ -1093,6 +1093,35 @@ int main(int argc, const char *argv[])
 
 if test "$apr_cv_epoll_create1" = "yes"; then
    AC_DEFINE([HAVE_EPOLL_CREATE1], 1, [Define if epoll_create1 function is supported])
+fi
+
+# epoll_pwait2() (Linux 5.11+) takes a timespec timeout (microseconds rather
+# than epoll_wait()'s milliseconds)
+AC_CACHE_CHECK([for epoll_pwait2 support], [apr_cv_epoll_pwait2],
+[AC_TRY_RUN([
+#include <sys/epoll.h>
+#include <time.h>
+#include <unistd.h>
+
+int main(int argc, const char *argv[])
+{
+    struct epoll_event events[1];
+    struct timespec ts = {0, 0};
+    int fd;
+
+#ifdef HAVE_EPOLL_CREATE1
+    fd = epoll_create1(0);
+#else
+    fd = epoll_create(1);
+#endif
+    if (fd < 0) {
+        return 1;
+    }
+    return epoll_pwait2(fd, events, 1, &ts, NULL) != 0;
+}], [apr_cv_epoll_pwait2=yes], [apr_cv_epoll_pwait2=no], [apr_cv_epoll_pwait2=no])])
+
+if test "$apr_cv_epoll_pwait2" = "yes"; then
+   AC_DEFINE([HAVE_EPOLL_PWAIT2], 1, [Define if epoll_pwait2 is supported])
 fi
 
 AC_CACHE_CHECK([whether epoll_wait has a reliable timeout (min)],
