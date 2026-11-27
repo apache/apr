@@ -769,13 +769,18 @@ static apr_status_t asio_pollset_poll(apr_pollset_t *pollset,
     return rv;
 }  /* end of asio_pollset_poll */
 
+/* The reqevents honored (apr_poll_method_options()) */
+#define ASIO_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT)
+
 static const apr_pollset_provider_t impl = {
     asio_pollset_create,
     asio_pollset_add,
     asio_pollset_remove,
     asio_pollset_poll,
     asio_pollset_cleanup,
-    "asio"
+    "asio",
+    APR_POLLSET_AIO_MSGQ,
+    ASIO_OPTIONS
 };
 
 const apr_pollset_provider_t *apr_pollset_provider_aio_msgq = &impl;

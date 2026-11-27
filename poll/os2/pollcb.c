@@ -85,7 +85,12 @@ APR_DECLARE(apr_status_t) apr_pollcb_poll(apr_pollcb_t *pollcb,
 
 APR_DECLARE(const char *) apr_pollcb_method_name(apr_pollcb_t *pollcb)
 {
-    return "poll";
+    return "select";
+}
+
+APR_DECLARE(apr_poll_method_e) apr_pollcb_method_get(apr_pollcb_t *pollcb)
+{
+    return APR_POLLSET_SELECT;
 }
 
 

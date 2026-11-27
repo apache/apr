@@ -104,3 +104,45 @@ APR_DECLARE(apr_status_t) apr_poll(apr_pollfd_t *aprset, apr_int32_t num,
 
     return APR_SUCCESS;
 }
+
+/* The reqevents honored (apr_poll_method_options()) */
+#define OS2_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT)
+
+APR_DECLARE(apr_poll_method_e) apr_poll_method_get(void)
+{
+    return APR_POLLSET_SELECT;
+}
+
+APR_DECLARE(apr_poll_method_e) apr_poll_method_default(void)
+{
+    return APR_POLLSET_SELECT;
+}
+
+APR_DECLARE(const char *) apr_poll_method_name(apr_poll_method_e method)
+{
+    switch (method) {
+    case APR_POLLSET_DEFAULT:
+    case APR_POLLSET_SELECT:
+        return "select";
+    case APR_POLLSET_KQUEUE:
+        return "kqueue";
+    case APR_POLLSET_PORT:
+        return "port";
+    case APR_POLLSET_EPOLL:
+        return "epoll";
+    case APR_POLLSET_POLL:
+        return "poll";
+    case APR_POLLSET_AIO_MSGQ:
+        return "asio";
+    default:
+        return "unknown";
+    }
+}
+
+APR_DECLARE(apr_int16_t) apr_poll_method_options(apr_poll_method_e method)
+{
+    if (method == APR_POLLSET_DEFAULT || method == APR_POLLSET_SELECT) {
+        return OS2_OPTIONS;
+    }
+    return 0;
+}

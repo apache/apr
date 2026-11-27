@@ -521,13 +521,18 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
     return rv;
 }
 
+/* The reqevents honored (apr_poll_method_options()) */
+#define SELECT_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT)
+
 static const apr_pollset_provider_t impl = {
     impl_pollset_create,
     impl_pollset_add,
     impl_pollset_remove,
     impl_pollset_poll,
     NULL,
-    "select"
+    "select",
+    APR_POLLSET_SELECT,
+    SELECT_OPTIONS
 };
 
 const apr_pollset_provider_t *apr_pollset_provider_select = &impl;

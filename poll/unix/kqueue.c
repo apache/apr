@@ -329,13 +329,18 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
     return rv;
 }
 
+/* The reqevents honored (apr_poll_method_options()), APR_POLLPRI not */
+#define KQUEUE_OPTIONS (APR_POLLIN | APR_POLLOUT)
+
 static const apr_pollset_provider_t impl = {
     impl_pollset_create,
     impl_pollset_add,
     impl_pollset_remove,
     impl_pollset_poll,
     impl_pollset_cleanup,
-    "kqueue"
+    "kqueue",
+    APR_POLLSET_KQUEUE,
+    KQUEUE_OPTIONS
 };
 
 const apr_pollset_provider_t *apr_pollset_provider_kqueue = &impl;
@@ -506,7 +511,9 @@ static const apr_pollcb_provider_t impl_cb = {
     impl_pollcb_remove,
     impl_pollcb_poll,
     impl_pollcb_cleanup,
-    "kqueue"
+    "kqueue",
+    APR_POLLSET_KQUEUE,
+    KQUEUE_OPTIONS
 };
 
 const apr_pollcb_provider_t *apr_pollcb_provider_kqueue = &impl_cb;
