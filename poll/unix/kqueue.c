@@ -35,9 +35,101 @@
 #define KQUEUE_ONESHOT EV_ONESHOT
 #endif
 
+/* APR_POLLET: EV_CLEAR resets the filter's state once returned, so it's
+ * returned again only on a new condition.
+ */
 static apr_uint16_t get_kqueue_add_flags(apr_int16_t reqevents)
 {
-    return (reqevents & APR_POLLONESHOT) ? EV_ADD | KQUEUE_ONESHOT : EV_ADD;
+    if (reqevents & APR_POLLONESHOT) {
+        return EV_ADD | KQUEUE_ONESHOT;
+    }
+    if (reqevents & APR_POLLET) {
+        return EV_ADD | EV_ENABLE | EV_CLEAR;
+    }
+    return EV_ADD;
+}
+
+/* Queue a delete (EV_RECEIPT), else submit it alone (see
+ * add_kqueue_filters())
+ */
+#ifdef EV_RECEIPT
+#define KQUEUE_DEL_NEXT(kq, changes, n) ((n)++)
+#else
+#define KQUEUE_DEL_NEXT(kq, changes, n) \
+    ((void)kevent((kq), &(changes)[(n)], 1, NULL, 0, NULL))
+#endif
+
+/* Register the filters of fd for reqevents. Adding a one-shot or edge-triggered
+ * descriptor again changes its events as with epoll (EPOLL_CTL_MOD), so:
+ * - a filter of an event not requested anymore is deleted, else it would stay
+ *   armed with this udata (which its caller may then reuse or free),
+ * - EV_ADD on an existing filter only changes its udata and enables it,
+ *   keeping the flags it was created with (EV_DISPATCH, EV_CLEAR), so the
+ *   filters of an edge-triggered descriptor are deleted first (e.g. it was
+ *   one-shot before).
+ * A delete fails with ENOENT for a filter not registered, which mustn't stop
+ * the adds: with EV_RECEIPT all the changes go in one kevent() call, each
+ * reporting its own result (no pending event returned), the deletes' ENOENT
+ * ignored; without it a failing change may stop the following ones, so each
+ * delete is submitted alone before the adds (KQUEUE_DEL_NEXT()).
+ * Returns 0, or -1 with errno set.
+ */
+static int add_kqueue_filters(int kq, apr_os_sock_t fd, apr_int16_t reqevents,
+                              void *udata)
+{
+    struct kevent changes[4];
+    apr_uint16_t flags = get_kqueue_add_flags(reqevents);
+    int n = 0, first_add;
+
+    if (reqevents & (APR_POLLET | APR_POLLONESHOT)) {
+        int et = (reqevents & APR_POLLET) != 0;
+#ifdef EV_RECEIPT
+        apr_uint16_t del = EV_DELETE | EV_RECEIPT;
+        flags |= EV_RECEIPT;
+#else
+        apr_uint16_t del = EV_DELETE;
+#endif
+        if (et || !(reqevents & APR_POLLIN)) {
+            EV_SET(&changes[n], fd, EVFILT_READ, del, 0, 0, NULL);
+            KQUEUE_DEL_NEXT(kq, changes, n);
+        }
+        if (et || !(reqevents & APR_POLLOUT)) {
+            EV_SET(&changes[n], fd, EVFILT_WRITE, del, 0, 0, NULL);
+            KQUEUE_DEL_NEXT(kq, changes, n);
+        }
+    }
+    first_add = n;
+    if (reqevents & APR_POLLIN) {
+        EV_SET(&changes[n], fd, EVFILT_READ, flags, 0, 0, udata);
+        n++;
+    }
+    if (reqevents & APR_POLLOUT) {
+        EV_SET(&changes[n], fd, EVFILT_WRITE, flags, 0, 0, udata);
+        n++;
+    }
+    if (n == 0) {
+        return 0;
+    }
+
+#ifdef EV_RECEIPT
+    if (flags & EV_RECEIPT) {
+        struct kevent receipts[4];
+        int i, ret = kevent(kq, changes, n, receipts, n, NULL);
+        if (ret < 0) {
+            return -1;
+        }
+        /* One receipt per change, in order, its flags being EV_ERROR only */
+        for (i = 0; i < ret; i++) {
+            if ((receipts[i].flags & EV_ERROR) && receipts[i].data
+                && !(i < first_add && receipts[i].data == ENOENT)) {
+                errno = (int)receipts[i].data;
+                return -1;
+            }
+        }
+        return 0;
+    }
+#endif
+    return kevent(kq, changes, n, NULL, 0, NULL);
 }
 
 static apr_int16_t get_kqueue_revent(apr_int16_t event, apr_int16_t flags)
@@ -155,8 +247,9 @@ static apr_status_t impl_pollset_create(apr_pollset_t *pollset,
 }
 
 /* Take the element of a descriptor off the query ring if it's there, for
- * the add to reuse it rather than leak it: a one-shot descriptor added
- * again stays registered (disarmed), so its element is still on the ring.
+ * the add to reuse it rather than leak it: a one-shot (disarmed) or
+ * edge-triggered descriptor added again is still registered, so its element
+ * is still on the ring.
  * Returns NULL otherwise.  Called with the ring lock held.
  */
 static pfd_elem_t *take_query_elem(apr_pollset_t *pollset,
@@ -183,14 +276,11 @@ static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
     pfd_elem_t *elem = NULL;
     int reused = 0;
     void *udata = (void *)descriptor;
-    struct kevent events[2];
-    int nevents = 0;
-    apr_uint16_t flags = get_kqueue_add_flags(descriptor->reqevents);
 
     if (!(pollset->flags & APR_POLLSET_NOCOPY)) {
         pollset_lock_rings();
 
-        if (descriptor->reqevents & APR_POLLONESHOT) {
+        if (descriptor->reqevents & (APR_POLLONESHOT | APR_POLLET)) {
             elem = take_query_elem(pollset, descriptor);
             reused = (elem != NULL);
         }
@@ -215,17 +305,8 @@ static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
         fd = descriptor->desc.f->filedes;
     }
 
-    if (descriptor->reqevents & APR_POLLIN) {
-        EV_SET(&events[nevents], fd, EVFILT_READ, flags, 0, 0, udata);
-        nevents++;
-    }
-    if (descriptor->reqevents & APR_POLLOUT) {
-        EV_SET(&events[nevents], fd, EVFILT_WRITE, flags, 0, 0, udata);
-        nevents++;
-    }
-
-    if (nevents && kevent(pollset->p->kqueue_fd, events, nevents, NULL, 0,
-                          NULL) == -1) {
+    if (add_kqueue_filters(pollset->p->kqueue_fd, fd, descriptor->reqevents,
+                           udata) == -1) {
         rv = apr_get_netos_error();
     }
 
@@ -379,7 +460,7 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
 }
 
 /* The reqevents honored (apr_poll_method_options()), APR_POLLPRI not */
-#define KQUEUE_OPTIONS (APR_POLLIN | APR_POLLOUT | APR_POLLONESHOT)
+#define KQUEUE_OPTIONS (APR_POLLIN | APR_POLLOUT | APR_POLLONESHOT | APR_POLLET)
 
 static const apr_pollset_provider_t impl = {
     impl_pollset_create,
@@ -443,9 +524,6 @@ static apr_status_t impl_pollcb_add(apr_pollcb_t *pollcb,
 {
     apr_os_sock_t fd;
     apr_status_t rv = APR_SUCCESS;
-    struct kevent events[2];
-    int nevents = 0;
-    apr_uint16_t flags = get_kqueue_add_flags(descriptor->reqevents);
 
     if (descriptor->desc_type == APR_POLL_SOCKET) {
         fd = descriptor->desc.s->socketdes;
@@ -454,16 +532,8 @@ static apr_status_t impl_pollcb_add(apr_pollcb_t *pollcb,
         fd = descriptor->desc.f->filedes;
     }
 
-    if (descriptor->reqevents & APR_POLLIN) {
-        EV_SET(&events[nevents], fd, EVFILT_READ, flags, 0, 0, descriptor);
-        nevents++;
-    }
-    if (descriptor->reqevents & APR_POLLOUT) {
-        EV_SET(&events[nevents], fd, EVFILT_WRITE, flags, 0, 0, descriptor);
-        nevents++;
-    }
-
-    if (nevents && kevent(pollcb->fd, events, nevents, NULL, 0, NULL) == -1) {
+    if (add_kqueue_filters(pollcb->fd, fd, descriptor->reqevents,
+                           descriptor) == -1) {
         rv = apr_get_netos_error();
     }
 

@@ -207,6 +207,11 @@ APR_DECLARE(apr_status_t) apr_pollcb_create(apr_pollcb_t **pollcb,
 APR_DECLARE(apr_status_t) apr_pollcb_add(apr_pollcb_t *pollcb,
                                          apr_pollfd_t *descriptor)
 {
+    const apr_int16_t et_oneshot = APR_POLLET | APR_POLLONESHOT;
+
+    if ((descriptor->reqevents & et_oneshot) == et_oneshot) {
+        return APR_EINVAL;
+    }
     if (descriptor->reqevents & APR_POLL_STRICT_REQEVENTS
                               & ~pollcb->provider->options) {
         return APR_ENOTIMPL;

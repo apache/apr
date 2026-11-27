@@ -70,6 +70,8 @@ static unsigned get_epoll_event(apr_int16_t event)
 #endif
     if (event & APR_POLLONESHOT)
         rv |= EPOLLONESHOT;
+    if (event & APR_POLLET)
+        rv |= EPOLLET;
     /* APR_POLLNVAL is not handled by epoll.  EPOLLERR and EPOLLHUP are return-only */
 
     return rv;
@@ -189,8 +191,9 @@ static apr_status_t impl_pollset_create(apr_pollset_t *pollset,
 }
 
 /* Take the element of a descriptor off the query ring if it's there, for
- * the add to reuse it rather than leak it: a one-shot descriptor added
- * again stays registered (disarmed), so its element is still on the ring.
+ * the add to reuse it rather than leak it: a one-shot (disarmed) or
+ * edge-triggered descriptor added again is still registered, so its element
+ * is still on the ring.
  * Returns NULL otherwise.  Called with the ring lock held.
  */
 static pfd_elem_t *take_query_elem(apr_pollset_t *pollset,
@@ -226,7 +229,7 @@ static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
     else {
         pollset_lock_rings();
 
-        if (descriptor->reqevents & APR_POLLONESHOT) {
+        if (descriptor->reqevents & (APR_POLLONESHOT | APR_POLLET)) {
             elem = take_query_elem(pollset, descriptor);
             reused = (elem != NULL);
         }
@@ -246,10 +249,11 @@ static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
         int fd = (descriptor->desc_type == APR_POLL_SOCKET)
                  ? descriptor->desc.s->socketdes
                  : descriptor->desc.f->filedes;
-        if (descriptor->reqevents & APR_POLLONESHOT) {
-            /* One-shot descriptors stay registered once added, NOCOPY
-             * pollset or not (disarmed when returned or removed), so try to
-             * re-arm first (one syscall).
+        if (descriptor->reqevents & (APR_POLLONESHOT | APR_POLLET)) {
+            /* One-shot and edge-triggered descriptors stay registered once
+             * added, NOCOPY pollset or not (disarmed when removed, one-shot
+             * ones when returned too), so try to re-arm first (one syscall);
+             * adding them again also changes their events.
              */
             ret = epoll_ctl(pollset->p->epoll_fd, EPOLL_CTL_MOD, fd, &ev);
             if (ret != 0 && errno == ENOENT) {
@@ -259,7 +263,9 @@ static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
         else {
             ret = epoll_ctl(pollset->p->epoll_fd, EPOLL_CTL_ADD, fd, &ev);
             if (ret != 0 && errno == EEXIST) {
-                /* Removed while one-shot, it's still registered (disarmed) */
+                /* Removed while one-shot or edge-triggered, it's still
+                 * registered (disarmed)
+                 */
                 ret = epoll_ctl(pollset->p->epoll_fd, EPOLL_CTL_MOD, fd, &ev);
             }
         }
@@ -295,13 +301,15 @@ static apr_status_t impl_pollset_remove(apr_pollset_t *pollset,
              ? descriptor->desc.s->socketdes
              : descriptor->desc.f->filedes;
 
-    if (descriptor->reqevents & APR_POLLONESHOT) {
+    if (descriptor->reqevents & (APR_POLLONESHOT | APR_POLLET)) {
         /* Disarm but keep it registered, re-armed by the next add (MOD):
          * no events but those always reported (ERR/HUP), at most once
-         * (one-shot) and ignored by impl_pollset_poll() (NULL data). A
-         * copying pollset's element still goes to the dead ring below.
+         * (one-shot or edge-triggered) and ignored by impl_pollset_poll()
+         * (NULL data). A copying pollset's element still goes to the dead
+         * ring below.
          */
-        ev.events = EPOLLONESHOT;
+        ev.events = (descriptor->reqevents & APR_POLLONESHOT) ? EPOLLONESHOT
+                                                              : EPOLLET;
         ev.data.ptr = NULL;
         ret = epoll_ctl(pollset->p->epoll_fd, EPOLL_CTL_MOD, fd, &ev);
     }
@@ -414,9 +422,10 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
 /* The reqevents honored (apr_poll_method_options()) */
 #ifdef EPOLLEXCLUSIVE
 #define EPOLL_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT | APR_POLLEXCL \
-                       | APR_POLLONESHOT)
+                       | APR_POLLONESHOT | APR_POLLET)
 #else
-#define EPOLL_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT | APR_POLLONESHOT)
+#define EPOLL_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT \
+                       | APR_POLLONESHOT | APR_POLLET)
 #endif
 
 static const apr_pollset_provider_t impl = {
@@ -495,9 +504,11 @@ static apr_status_t impl_pollcb_add(apr_pollcb_t *pollcb,
     fd = (descriptor->desc_type == APR_POLL_SOCKET)
          ? descriptor->desc.s->socketdes
          : descriptor->desc.f->filedes;
-    if (descriptor->reqevents & APR_POLLONESHOT) {
-        /* One-shot descriptors stay registered once added (disarmed when
-         * returned or removed), so try to re-arm first (one syscall).
+    if (descriptor->reqevents & (APR_POLLONESHOT | APR_POLLET)) {
+        /* One-shot and edge-triggered descriptors stay registered once
+         * added (disarmed when removed, one-shot ones when returned too), so
+         * try to re-arm first (one syscall); adding them again also changes
+         * their events.
          */
         ret = epoll_ctl(pollcb->fd, EPOLL_CTL_MOD, fd, &ev);
         if (ret != 0 && errno == ENOENT) {
@@ -507,7 +518,9 @@ static apr_status_t impl_pollcb_add(apr_pollcb_t *pollcb,
     else {
         ret = epoll_ctl(pollcb->fd, EPOLL_CTL_ADD, fd, &ev);
         if (ret != 0 && errno == EEXIST) {
-            /* Removed while one-shot, it's still registered (disarmed) */
+            /* Removed while one-shot or edge-triggered, it's still
+             * registered (disarmed)
+             */
             ret = epoll_ctl(pollcb->fd, EPOLL_CTL_MOD, fd, &ev);
         }
     }
@@ -528,15 +541,17 @@ static apr_status_t impl_pollcb_remove(apr_pollcb_t *pollcb,
                                   */
     int ret;
 
-    if (descriptor->reqevents & APR_POLLONESHOT) {
+    if (descriptor->reqevents & (APR_POLLONESHOT | APR_POLLET)) {
         /* Disarm but keep it registered, re-armed by the next add (MOD):
          * no events but those always reported (ERR/HUP), at most once
-         * (one-shot) and ignored by impl_pollcb_poll() (NULL data).
+         * (one-shot or edge-triggered) and ignored by impl_pollcb_poll()
+         * (NULL data).
          */
         int fd = (descriptor->desc_type == APR_POLL_SOCKET)
                  ? descriptor->desc.s->socketdes
                  : descriptor->desc.f->filedes;
-        ev.events = EPOLLONESHOT;
+        ev.events = (descriptor->reqevents & APR_POLLONESHOT) ? EPOLLONESHOT
+                                                              : EPOLLET;
         ev.data.ptr = NULL;
         ret = epoll_ctl(pollcb->fd, EPOLL_CTL_MOD, fd, &ev);
         return (ret < 0) ? APR_NOTFOUND : APR_SUCCESS;
@@ -580,7 +595,7 @@ static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
             apr_pollfd_t *pollfd = (apr_pollfd_t *)(pollcb->pollset.epoll[i].data.ptr);
 
             if (!pollfd) {
-                continue; /* disarmed one-shot (ERR/HUP) */
+                continue; /* disarmed (ERR/HUP) */
             }
             if ((pollcb->flags & APR_POLLSET_WAKEABLE) &&
                 pollfd->desc_type == APR_POLL_FILE &&

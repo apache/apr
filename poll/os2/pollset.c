@@ -118,7 +118,12 @@ APR_DECLARE(apr_status_t) apr_pollset_destroy(apr_pollset_t *pollset)
 APR_DECLARE(apr_status_t) apr_pollset_add(apr_pollset_t *pollset,
                                           const apr_pollfd_t *descriptor)
 {
-    if (descriptor->reqevents & APR_POLLONESHOT) {
+    const apr_int16_t et_oneshot = APR_POLLET | APR_POLLONESHOT;
+
+    if ((descriptor->reqevents & et_oneshot) == et_oneshot) {
+        return APR_EINVAL;
+    }
+    if (descriptor->reqevents & et_oneshot) {
         /* Not honored (OS2_OPTIONS) */
         return APR_ENOTIMPL;
     }
