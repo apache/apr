@@ -132,7 +132,12 @@ static int add_kqueue_filters(int kq, apr_os_sock_t fd, apr_int16_t reqevents,
     return kevent(kq, changes, n, NULL, 0, NULL);
 }
 
-static apr_int16_t get_kqueue_revent(apr_int16_t event, apr_int16_t flags)
+/* EV_EOF: the peer shut down its writing side (read filter) or the
+ * connection is closed (write filter), APR_POLLHUP either way, and
+ * APR_POLLRDHUP too on the read filter when requested.
+ */
+static apr_int16_t get_kqueue_revent(apr_int16_t event, apr_int16_t flags,
+                                     apr_int16_t reqevents)
 {
     apr_int16_t rv = 0;
 
@@ -140,8 +145,11 @@ static apr_int16_t get_kqueue_revent(apr_int16_t event, apr_int16_t flags)
         rv |= APR_POLLIN;
     else if (event == EVFILT_WRITE)
         rv |= APR_POLLOUT;
-    if (flags & EV_EOF)
+    if (flags & EV_EOF) {
         rv |= APR_POLLHUP;
+        if (event == EVFILT_READ && (reqevents & APR_POLLRDHUP))
+            rv |= APR_POLLRDHUP;
+    }
     /* APR_POLLPRI, APR_POLLERR, and APR_POLLNVAL are not handled by this
      * implementation.
      * TODO: See if EV_ERROR + certain system errors in the returned data field
@@ -436,7 +444,8 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
                 pollset->p->result_set[j] = *fd;
                 pollset->p->result_set[j].rtnevents =
                         get_kqueue_revent(pollset->p->ke_set[i].filter,
-                                          pollset->p->ke_set[i].flags);
+                                          pollset->p->ke_set[i].flags,
+                                          fd->reqevents);
                 j++;
             }
         }
@@ -460,7 +469,8 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
 }
 
 /* The reqevents honored (apr_poll_method_options()), APR_POLLPRI not */
-#define KQUEUE_OPTIONS (APR_POLLIN | APR_POLLOUT | APR_POLLONESHOT | APR_POLLET)
+#define KQUEUE_OPTIONS (APR_POLLIN | APR_POLLOUT | APR_POLLONESHOT \
+                        | APR_POLLET | APR_POLLRDHUP)
 
 static const apr_pollset_provider_t impl = {
     impl_pollset_create,
@@ -612,7 +622,8 @@ static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
             }
 
             pollfd->rtnevents = get_kqueue_revent(pollcb->pollset.ke[i].filter,
-                                                  pollcb->pollset.ke[i].flags);
+                                                  pollcb->pollset.ke[i].flags,
+                                                  pollfd->reqevents);
 
             rv = func(baton, pollfd);
 

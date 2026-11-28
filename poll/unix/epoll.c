@@ -72,6 +72,10 @@ static unsigned get_epoll_event(apr_int16_t event)
         rv |= EPOLLONESHOT;
     if (event & APR_POLLET)
         rv |= EPOLLET;
+#ifdef EPOLLRDHUP
+    if (event & APR_POLLRDHUP)
+        rv |= EPOLLRDHUP;
+#endif
     /* APR_POLLNVAL is not handled by epoll.  EPOLLERR and EPOLLHUP are return-only */
 
     return rv;
@@ -91,6 +95,10 @@ static apr_int16_t get_epoll_revent(unsigned event)
         rv |= APR_POLLERR;
     if (event & EPOLLHUP)
         rv |= APR_POLLHUP;
+#ifdef EPOLLRDHUP
+    if (event & EPOLLRDHUP)
+        rv |= APR_POLLRDHUP;
+#endif
     /* APR_POLLNVAL is not handled by epoll. */
 
     return rv;
@@ -421,12 +429,18 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
 
 /* The reqevents honored (apr_poll_method_options()) */
 #ifdef EPOLLEXCLUSIVE
-#define EPOLL_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT | APR_POLLEXCL \
-                       | APR_POLLONESHOT | APR_POLLET)
+#define EPOLL_OPTIONS_EXCL APR_POLLEXCL
 #else
-#define EPOLL_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT \
-                       | APR_POLLONESHOT | APR_POLLET)
+#define EPOLL_OPTIONS_EXCL 0
 #endif
+#ifdef EPOLLRDHUP
+#define EPOLL_OPTIONS_RDHUP APR_POLLRDHUP
+#else
+#define EPOLL_OPTIONS_RDHUP 0
+#endif
+#define EPOLL_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT \
+                       | APR_POLLONESHOT | APR_POLLET \
+                       | EPOLL_OPTIONS_EXCL | EPOLL_OPTIONS_RDHUP)
 
 static const apr_pollset_provider_t impl = {
     impl_pollset_create,

@@ -203,7 +203,8 @@ const apr_pollset_provider_t *apr_pollset_provider(apr_pollset_method_e method);
  * apr_pollcb_add() failing with APR_ENOTIMPL otherwise (rather than
  * ignoring them as the others)
  */
-#define APR_POLL_STRICT_REQEVENTS (APR_POLLONESHOT | APR_POLLET)
+#define APR_POLL_STRICT_REQEVENTS \
+    (APR_POLLONESHOT | APR_POLLET | APR_POLLRDHUP)
 
 /*
  * Private functions used for the implementation of both apr_pollcb_* and

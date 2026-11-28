@@ -123,7 +123,7 @@ APR_DECLARE(apr_status_t) apr_pollset_add(apr_pollset_t *pollset,
     if ((descriptor->reqevents & et_oneshot) == et_oneshot) {
         return APR_EINVAL;
     }
-    if (descriptor->reqevents & et_oneshot) {
+    if (descriptor->reqevents & (et_oneshot | APR_POLLRDHUP)) {
         /* Not honored (OS2_OPTIONS) */
         return APR_ENOTIMPL;
     }

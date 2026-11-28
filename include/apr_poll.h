@@ -58,6 +58,9 @@ extern "C" {
 #define APR_POLLET    0x200     /**< Edge-triggered: returned when a
                                  *   condition becomes true, not while it
                                  *   stays so (see apr_pollset_add()) */
+#define APR_POLLRDHUP 0x400     /**< Peer's half-close, requested with and
+                                 *   returned with APR_POLLIN (see
+                                 *   apr_pollset_add()) */
 /** @} */
 
 /**
@@ -254,6 +257,11 @@ APR_DECLARE(apr_status_t) apr_pollset_destroy(apr_pollset_t *pollset);
  *         made edge-triggered by adding it again, but an edge-triggered one
  *         must be removed before being added one-shot (with kqueue, adding
  *         it again one-shot keeps it edge-triggered).
+ * @remark APR_POLLRDHUP, requested with APR_POLLIN, is returned with it
+ *         once the peer has shut down its writing side, the data sent
+ *         before possibly still to be read (a read then returns the end of
+ *         file after them).  APR_ENOTIMPL is returned where the pollset's
+ *         method doesn't honor APR_POLLRDHUP (see apr_poll_method_options()).
  */
 APR_DECLARE(apr_status_t) apr_pollset_add(apr_pollset_t *pollset,
                                           const apr_pollfd_t *descriptor);
@@ -382,9 +390,9 @@ APR_DECLARE(const char *) apr_poll_method_name(apr_poll_method_e method);
  * zero if the method is not available on this platform.
  * @param method The method
  * @remark apr_pollset_add() and apr_pollcb_add() fail with APR_ENOTIMPL
- *         for APR_POLLONESHOT or APR_POLLET not honored by their method;
- *         the other events not honored (e.g. APR_POLLPRI, APR_POLLEXCL) are
- *         ignored.
+ *         for APR_POLLONESHOT, APR_POLLET or APR_POLLRDHUP not honored by
+ *         their method; the other events not honored (e.g. APR_POLLPRI,
+ *         APR_POLLEXCL) are ignored, as by apr_poll().
  * @remark For apr_poll(), use apr_poll_method_options(apr_poll_method_get()),
  *         APR_POLLONESHOT and APR_POLLET not applying.
  */

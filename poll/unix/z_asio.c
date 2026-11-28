@@ -216,6 +216,10 @@ static apr_int16_t get_event(apr_int16_t event)
         rv |= POLLHUP;
     if (event & APR_POLLNVAL)
         rv |= POLLNVAL;
+#ifdef POLLRDHUP
+    if (event & APR_POLLRDHUP)
+        rv |= POLLRDHUP;
+#endif
 
     DBG(4, "exiting\n");
     return rv;
@@ -239,6 +243,10 @@ static apr_int16_t get_revent(apr_int16_t event)
         rv |= APR_POLLHUP;
     if (event & POLLNVAL)
         rv |= APR_POLLNVAL;
+#ifdef POLLRDHUP
+    if (event & POLLRDHUP)
+        rv |= APR_POLLRDHUP;
+#endif
 
     DBG(4, "exiting\n");
     return rv;
@@ -830,7 +838,13 @@ static apr_status_t asio_pollset_poll(apr_pollset_t *pollset,
 }  /* end of asio_pollset_poll */
 
 /* The reqevents honored (apr_poll_method_options()) */
-#define ASIO_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT | APR_POLLONESHOT)
+#ifdef POLLRDHUP
+#define ASIO_OPTIONS_RDHUP APR_POLLRDHUP
+#else
+#define ASIO_OPTIONS_RDHUP 0
+#endif
+#define ASIO_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT \
+                      | APR_POLLONESHOT | ASIO_OPTIONS_RDHUP)
 
 static const apr_pollset_provider_t impl = {
     asio_pollset_create,

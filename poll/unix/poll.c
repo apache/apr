@@ -99,6 +99,10 @@ static apr_int16_t get_event(apr_int16_t event)
         rv |= POLLPRI;
     if (event & APR_POLLOUT)
         rv |= POLLOUT;
+#ifdef POLLRDHUP
+    if (event & APR_POLLRDHUP)
+        rv |= POLLRDHUP;
+#endif
     /* POLLERR, POLLHUP, and POLLNVAL aren't valid as requested events */
 
     return rv;
@@ -120,6 +124,10 @@ static apr_int16_t get_revent(apr_int16_t event)
         rv |= APR_POLLHUP;
     if (event & POLLNVAL)
         rv |= APR_POLLNVAL;
+#ifdef POLLRDHUP
+    if (event & POLLRDHUP)
+        rv |= APR_POLLRDHUP;
+#endif
 
     return rv;
 }
@@ -504,7 +512,13 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
 }
 
 /* The reqevents honored (apr_poll_method_options()) */
-#define POLL_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT | APR_POLLONESHOT)
+#ifdef POLLRDHUP
+#define POLL_OPTIONS_RDHUP APR_POLLRDHUP
+#else
+#define POLL_OPTIONS_RDHUP 0
+#endif
+#define POLL_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT \
+                      | APR_POLLONESHOT | POLL_OPTIONS_RDHUP)
 
 static const apr_pollset_provider_t impl = {
     impl_pollset_create,
