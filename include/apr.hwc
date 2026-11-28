@@ -91,6 +91,10 @@
 #if defined(_MSC_VER)
 #define APR_INLINE  __inline
 #define APR_HAS_INLINE          1
+#elif defined(__cplusplus) \
+      || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L)
+#define APR_INLINE  inline
+#define APR_HAS_INLINE          1
 #else  /* !_MSC_VER */
 #define APR_INLINE
 #define APR_HAS_INLINE          0
@@ -105,6 +109,28 @@
 #endif /* !__GNUC__ */
 #ifndef __has_attribute
 #define __has_attribute(__x)    0
+#endif
+
+/* A function inlined whenever it can be, even when not optimizing (e.g.
+ * timing safe code): static APR_INLINE_ALWAYS ... (APR_INLINE otherwise)
+ */
+#if __has_attribute(always_inline)
+#define APR_INLINE_ALWAYS       APR_INLINE __attribute__((always_inline))
+#elif defined(_MSC_VER)
+#define APR_INLINE_ALWAYS       __forceinline
+#else
+#define APR_INLINE_ALWAYS       APR_INLINE
+#endif
+
+/* A function never inlined (e.g. a slow path kept out of its callers):
+ * static APR_INLINE_NEVER ... (nothing where not available)
+ */
+#if __has_attribute(noinline)
+#define APR_INLINE_NEVER        __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define APR_INLINE_NEVER        __declspec(noinline)
+#else
+#define APR_INLINE_NEVER
 #endif
 
 #define APR_HAVE_ARPA_INET_H    0

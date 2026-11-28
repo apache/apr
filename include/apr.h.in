@@ -47,7 +47,8 @@
 /* So that we can use inline on some critical functions, and use
  * GNUC attributes (such as to get -Wall warnings for printf-like
  * functions).  Both __inline__ and __attribute__ exist for gcc >= 2.7,
- * other !__GNUC__ compilers may provide __attribute__ still.
+ * other !__GNUC__ compilers may provide __attribute__ still, and inline
+ * with C99 or C++, else the keyword configure found (if any).
  *
  * We've since discovered that the gcc shipped with NeXT systems
  * as "cc" is completely broken.  It claims to be __GNUC__ and so
@@ -61,8 +62,14 @@
 #define APR_INLINE  __inline__
 #define APR_HAS_INLINE          1
 #else  /* !__GNUC__ */
-#define APR_INLINE
-#define APR_HAS_INLINE          0
+#if defined(__cplusplus) \
+    || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L)
+#define APR_INLINE  inline
+#define APR_HAS_INLINE          1
+#else  /* C89: the compiler's keyword found by configure, if any */
+#define APR_INLINE              @apr_inline@
+#define APR_HAS_INLINE          @apr_has_inline@
+#endif
 /* __has_attribute should always be a pre-defined macro, but not
  * necessarily __attribute__ (e.g. builtin), so check for both to
  * avoid overriding __attribute__.
@@ -73,6 +80,28 @@
 #endif /* !__GNUC__ */
 #ifndef __has_attribute
 #define __has_attribute(__x)    0
+#endif
+
+/* A function inlined whenever it can be, even when not optimizing (e.g.
+ * timing safe code): static APR_INLINE_ALWAYS ... (APR_INLINE otherwise)
+ */
+#if __has_attribute(always_inline)
+#define APR_INLINE_ALWAYS       APR_INLINE __attribute__((always_inline))
+#elif defined(_MSC_VER)
+#define APR_INLINE_ALWAYS       __forceinline
+#else
+#define APR_INLINE_ALWAYS       APR_INLINE
+#endif
+
+/* A function never inlined (e.g. a slow path kept out of its callers):
+ * static APR_INLINE_NEVER ... (nothing where not available)
+ */
+#if __has_attribute(noinline)
+#define APR_INLINE_NEVER        __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define APR_INLINE_NEVER        __declspec(noinline)
+#else
+#define APR_INLINE_NEVER
 #endif
 
 #define APR_HAVE_ARPA_INET_H     @arpa_ineth@
