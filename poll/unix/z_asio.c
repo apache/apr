@@ -374,12 +374,7 @@ static apr_status_t posix_add(apr_pollset_t      *pollset,
     }
 
     priv->query_set[i] = *descriptor;
-    if (descriptor->desc_type == APR_POLL_SOCKET) {
-        fd = descriptor->desc.s->socketdes;
-    }
-    else {
-        fd = descriptor->desc.f->filedes;
-    }
+    fd = poll_desc_fd(descriptor);
 
     priv->pollset[i].fd = fd;
 
@@ -837,13 +832,6 @@ static apr_status_t asio_pollset_poll(apr_pollset_t *pollset,
     return rv;
 }  /* end of asio_pollset_poll */
 
-static int is_wakeup_desc(apr_pollset_t *pollset, const apr_pollfd_t *desc)
-{
-    return ((pollset->flags & APR_POLLSET_WAKEABLE) &&
-            desc->desc_type == APR_POLL_FILE &&
-            desc->desc.f == pollset->wakeup_pipe[0]);
-}
-
 /* apr_pollset_poller_poll() without APR_POLLSET_THREADSAFE (a single thread
  * polling): poll() the arrays in place.
  */
@@ -872,9 +860,8 @@ static apr_status_t posix_poller_poll(apr_pollset_t *pollset,
         if (priv->pollset[i].revents == 0) {
             continue;
         }
-        if (is_wakeup_desc(pollset, &priv->query_set[i])) {
-            apr_poll_drain_wakeup_pipe(&pollset->wakeup_set,
-                                       pollset->wakeup_pipe);
+        if (pollset_is_wakeup(pollset, &priv->query_set[i])) {
+            pollset_drain_wakeup(pollset);
             woken = 1;
             continue;
         }
@@ -954,9 +941,8 @@ static apr_status_t asio_pollset_poller_poll(apr_pollset_poller_t *poller,
             APR_RING_INSERT_TAIL(&(priv->free_ring), elem, asio_elem_t, link);
         }
         else if (elem->state == ASIO_INIT) {
-            if (is_wakeup_desc(pollset, &elem->pfd)) {
-                apr_poll_drain_wakeup_pipe(&pollset->wakeup_set,
-                                           pollset->wakeup_pipe);
+            if (pollset_is_wakeup(pollset, &elem->pfd)) {
+                pollset_drain_wakeup(pollset);
                 woken = 1;
                 asio_reissue(elem);
             }

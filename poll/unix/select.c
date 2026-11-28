@@ -190,28 +190,6 @@ struct apr_pollset_private_t
 #define pollset_unlock(ps)  do { } while (0)
 #endif
 
-static int is_wakeup_desc(apr_pollset_t *pollset, const apr_pollfd_t *desc)
-{
-#if WAKEUP_USES_PIPE
-    return ((pollset->flags & APR_POLLSET_WAKEABLE) &&
-            desc->desc_type == APR_POLL_FILE &&
-            desc->desc.f == pollset->wakeup_pipe[0]);
-#else
-    return ((pollset->flags & APR_POLLSET_WAKEABLE) &&
-            desc->desc_type == APR_POLL_SOCKET &&
-            desc->desc.s == pollset->wakeup_socket[0]);
-#endif
-}
-
-static void drain_wakeup(apr_pollset_t *pollset)
-{
-#if WAKEUP_USES_PIPE
-    apr_poll_drain_wakeup_pipe(&pollset->wakeup_set, pollset->wakeup_pipe);
-#else
-    apr_poll_drain_wakeup_socket(&pollset->wakeup_set, pollset->wakeup_socket);
-#endif
-}
-
 static apr_status_t get_desc_fd(const apr_pollfd_t *desc, apr_os_sock_t *fd)
 {
     if (desc->desc_type == APR_POLL_SOCKET) {
@@ -351,7 +329,7 @@ set_fd:
      * polled from the next call.
      */
     wakeup = (pollset->p->polling && (pollset->flags & APR_POLLSET_WAKEABLE)
-              && !is_wakeup_desc(pollset, descriptor));
+              && !pollset_is_wakeup(pollset, descriptor));
 #endif
 
     pollset_unlock(pollset);
@@ -461,9 +439,9 @@ static apr_int32_t get_results(apr_pollset_t *pollset,
             !FD_ISSET(fd, exceptset)) {
             continue;
         }
-        if (is_wakeup_desc(pollset, &query[i])) {
+        if (pollset_is_wakeup(pollset, &query[i])) {
             if (woken) {
-                drain_wakeup(pollset);
+                pollset_drain_wakeup(pollset);
                 *woken = 1;
             }
             continue;

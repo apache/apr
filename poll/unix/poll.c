@@ -55,13 +55,8 @@ static int do_poll(struct pollfd *fds, nfds_t nfds,
                    apr_interval_time_t timeout)
 {
 #if defined(HAVE_PPOLL)
-    struct timespec ts, *tsp = NULL;
+    struct timespec ts, *tsp = poll_timespec(timeout, &ts);
 
-    if (timeout >= 0) {
-        ts.tv_sec = (time_t)apr_time_sec(timeout);
-        ts.tv_nsec = (long)apr_time_usec(timeout) * 1000;
-        tsp = &ts;
-    }
     return ppoll(fds, nfds, tsp, NULL);
 #else
 #ifdef WIN32
@@ -246,28 +241,6 @@ struct apr_pollset_private_t
 #define pollset_unlock(ps)  do { } while (0)
 #endif
 
-static int is_wakeup_desc(apr_pollset_t *pollset, const apr_pollfd_t *desc)
-{
-#if WAKEUP_USES_PIPE
-    return ((pollset->flags & APR_POLLSET_WAKEABLE) &&
-            desc->desc_type == APR_POLL_FILE &&
-            desc->desc.f == pollset->wakeup_pipe[0]);
-#else
-    return ((pollset->flags & APR_POLLSET_WAKEABLE) &&
-            desc->desc_type == APR_POLL_SOCKET &&
-            desc->desc.s == pollset->wakeup_socket[0]);
-#endif
-}
-
-static void drain_wakeup(apr_pollset_t *pollset)
-{
-#if WAKEUP_USES_PIPE
-    apr_poll_drain_wakeup_pipe(&pollset->wakeup_set, pollset->wakeup_pipe);
-#else
-    apr_poll_drain_wakeup_socket(&pollset->wakeup_set, pollset->wakeup_socket);
-#endif
-}
-
 static apr_status_t impl_pollset_create(apr_pollset_t *pollset,
                                         apr_uint32_t size,
                                         apr_pool_t *p,
@@ -366,7 +339,7 @@ static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
      * polled from the next call.
      */
     wakeup = (pollset->p->polling && (pollset->flags & APR_POLLSET_WAKEABLE)
-              && !is_wakeup_desc(pollset, descriptor));
+              && !pollset_is_wakeup(pollset, descriptor));
 #endif
 
     pollset_unlock(pollset);
@@ -427,9 +400,9 @@ static apr_int32_t get_results(apr_pollset_t *pollset,
         if (fds[i].revents == 0) {
             continue;
         }
-        if (is_wakeup_desc(pollset, &query[i])) {
+        if (pollset_is_wakeup(pollset, &query[i])) {
             if (woken) {
-                drain_wakeup(pollset);
+                pollset_drain_wakeup(pollset);
                 *woken = 1;
             }
             continue;
@@ -583,8 +556,8 @@ static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
         if ((k = find_fd(pollset, fds[i].fd, i)) < 0) {
             continue; /* removed or disarmed meanwhile */
         }
-        if (is_wakeup_desc(pollset, &pollset->p->query_set[k])) {
-            drain_wakeup(pollset);
+        if (pollset_is_wakeup(pollset, &pollset->p->query_set[k])) {
+            pollset_drain_wakeup(pollset);
             woken = 1;
             continue;
         }
@@ -739,21 +712,10 @@ static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
             if (pollcb->pollset.ps[i].revents != 0) {
                 apr_pollfd_t *pollfd = pollcb->copyset[i];
 
-#if WAKEUP_USES_PIPE
-                if ((pollcb->flags & APR_POLLSET_WAKEABLE) &&
-                    pollfd->desc_type == APR_POLL_FILE &&
-                    pollfd->desc.f == pollcb->wakeup_pipe[0]) {
-                    apr_poll_drain_wakeup_pipe(&pollcb->wakeup_set, pollcb->wakeup_pipe);
+                if (pollcb_is_wakeup(pollcb, pollfd)) {
+                    pollcb_drain_wakeup(pollcb);
                     return APR_EINTR;
                 }
-#else
-                if ((pollcb->flags & APR_POLLSET_WAKEABLE) &&
-                    pollfd->desc_type == APR_POLL_SOCKET &&
-                    pollfd->desc.s == pollcb->wakeup_socket[0]) {
-                    apr_poll_drain_wakeup_socket(&pollcb->wakeup_set, pollcb->wakeup_socket);
-                    return APR_EINTR;
-                }
-#endif
                 if (pollfd->reqevents & APR_POLLONESHOT) {
                     /* Disarmed until re-added */
                     pollcb->pollset.ps[i].fd = DISARMED_FD;
