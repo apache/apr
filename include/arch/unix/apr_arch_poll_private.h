@@ -110,6 +110,7 @@ struct pfd_elem_t {
     apr_pollfd_t pfd;
 #ifdef HAVE_PORT_CREATE
    int on_query_ring;
+   int rearmed; /* see poll_fired() */
 #endif
 };
 
