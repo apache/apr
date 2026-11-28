@@ -86,6 +86,15 @@ typedef apr_int32_t apr_short_interval_time_t;
  */
 APR_DECLARE(apr_time_t) apr_time_now(void);
 
+/**
+ * @return the time of a monotonic clock, in microseconds from an unspecified
+ *         origin: only the difference between two values is meaningful, and
+ *         it never jumps with changes of the system time
+ * @remark Where APR_HAS_MONOTONIC_TIME is 0 no monotonic clock is used, this
+ *         is apr_time_now().
+ */
+APR_DECLARE(apr_time_t) apr_time_monotonic(void);
+
 /** @see apr_time_exp_t */
 typedef struct apr_time_exp_t apr_time_exp_t;
 

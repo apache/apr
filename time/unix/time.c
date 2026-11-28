@@ -68,6 +68,31 @@ APR_DECLARE(apr_time_t) apr_time_now(void)
     return tv.tv_sec * (apr_time_t)APR_USEC_PER_SEC + (apr_time_t)tv.tv_usec;
 }
 
+APR_DECLARE(apr_time_t) apr_time_monotonic(void)
+{
+#if defined(OS2)
+    /* The timer's ticks at its frequency (per second) */
+    QWORD ticks = {0, 0};
+    ULONG freq = 0;
+    apr_uint64_t t;
+
+    if (DosTmrQueryFreq(&freq) || !freq) {
+        return 0;
+    }
+    (void)DosTmrQueryTime(&ticks);
+    t = ((apr_uint64_t)ticks.ulHi << 32) | ticks.ulLo;
+    return (apr_time_t)(t / freq * APR_USEC_PER_SEC + t % freq * APR_USEC_PER_SEC / freq);
+#elif defined(HAVE_CLOCK_MONOTONIC)
+    struct timespec ts = {0, 0};
+
+    /* Checked by configure: it can't fail */
+    (void)clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * (apr_time_t)APR_USEC_PER_SEC + (apr_time_t)(ts.tv_nsec / 1000);
+#else
+    return apr_time_now();
+#endif
+}
+
 static void explode_time(apr_time_exp_t *xt, apr_time_t t,
                          apr_int32_t offset, int use_localtime)
 {

@@ -97,6 +97,25 @@ APR_DECLARE(apr_time_t) apr_time_now(void)
     return aprtime;
 }
 
+APR_DECLARE(apr_time_t) apr_time_monotonic(void)
+{
+    LARGE_INTEGER freq, now;
+    LONGLONG secs, rest;
+
+    /* Both always succeed (Windows XP and later), the frequency being
+     * fixed at boot
+     */
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&now);
+
+    /* Whole seconds, then the remainder's microseconds, so that the
+     * multiplication can't overflow
+     */
+    secs = now.QuadPart / freq.QuadPart;
+    rest = now.QuadPart % freq.QuadPart;
+    return (apr_time_t)(secs * APR_USEC_PER_SEC + rest * APR_USEC_PER_SEC / freq.QuadPart);
+}
+
 APR_DECLARE(apr_status_t) apr_time_exp_gmt(apr_time_exp_t *result,
                                            apr_time_t input)
 {
