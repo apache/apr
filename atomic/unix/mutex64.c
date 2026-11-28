@@ -150,7 +150,8 @@ APR_DECLARE(int) apr_atomic_dec64(volatile apr_uint64_t *mem)
 
     MUTEX_UNLOCK(mutex);
 
-    return new;
+    /* Whether the new value is non-zero, not the value truncated to int */
+    return new != 0;
 }
 
 APR_DECLARE(apr_uint64_t) apr_atomic_cas64(volatile apr_uint64_t *mem, apr_uint64_t with,

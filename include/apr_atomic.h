@@ -157,7 +157,8 @@ APR_DECLARE(apr_uint64_t) apr_atomic_inc64(volatile apr_uint64_t *mem);
 /**
  * atomically decrement an apr_uint64_t by 1
  * @param mem pointer to the atomic value
- * @return zero if the value becomes zero on decrement, otherwise non-zero
+ * @return 0 if the value becomes zero on decrement, otherwise 1 (not the new
+ *         value, which an int can't hold)
  */
 APR_DECLARE(int) apr_atomic_dec64(volatile apr_uint64_t *mem);
 
