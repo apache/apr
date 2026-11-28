@@ -111,6 +111,7 @@ struct pfd_elem_t {
 #ifdef HAVE_PORT_CREATE
    int on_query_ring;
    int rearmed; /* see poll_fired() */
+   int dead;    /* see release_elem() */
 #endif
 };
 
@@ -173,11 +174,23 @@ struct apr_pollcb_t {
     const apr_pollcb_provider_t *provider;
 };
 
+struct apr_pollset_poller_t {
+    apr_pollset_t *pollset;
+    apr_int32_t max;
+    apr_pollfd_t *results;      /* max */
+    void *buf;                  /* the method's (provider->poller_create()) */
+};
+
 struct apr_pollset_provider_t {
     apr_status_t (*create)(apr_pollset_t *, apr_uint32_t, apr_pool_t *, apr_uint32_t);
     apr_status_t (*add)(apr_pollset_t *, const apr_pollfd_t *);
     apr_status_t (*remove)(apr_pollset_t *, const apr_pollfd_t *);
     apr_status_t (*poll)(apr_pollset_t *, apr_interval_time_t, apr_int32_t *, const apr_pollfd_t **);
+    /* NOCOPY pollsets only, poller_poll NULL if not supported (APR_ENOTIMPL),
+     * poller_create NULL if the poller needs no buffer
+     */
+    apr_status_t (*poller_create)(apr_pollset_poller_t *, apr_pool_t *);
+    apr_status_t (*poller_poll)(apr_pollset_poller_t *, apr_interval_time_t, apr_int32_t *);
     apr_status_t (*cleanup)(apr_pollset_t *);
     const char *name;
     apr_poll_method_e method;

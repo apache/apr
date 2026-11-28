@@ -560,6 +560,59 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
     return rv;
 }
 
+/* apr_pollset_poller_poll(): select copies of the sets (taken under the
+ * lock), the ready descriptors found in the pollset's own query set.
+ */
+static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
+                                             apr_interval_time_t timeout,
+                                             apr_int32_t *num)
+{
+    apr_pollset_t *pollset = poller->pollset;
+    fd_set readset, writeset, exceptset;
+    int rs, maxfd;
+    apr_status_t rv;
+
+    pollset_lock(pollset);
+    maxfd = pollset->p->maxfd;
+    memcpy(&readset, &(pollset->p->readset), sizeof(fd_set));
+    memcpy(&writeset, &(pollset->p->writeset), sizeof(fd_set));
+    memcpy(&exceptset, &(pollset->p->exceptset), sizeof(fd_set));
+#if APR_HAS_THREADS
+    pollset->p->polling++;
+#endif
+    pollset_unlock(pollset);
+
+    rs = do_select(maxfd, &readset, &writeset, &exceptset, timeout);
+
+    pollset_lock(pollset);
+#if APR_HAS_THREADS
+    pollset->p->polling--;
+#endif
+    if (rs < 0) {
+        rv = apr_get_netos_error();
+    }
+    else if (rs == 0) {
+        rv = APR_TIMEUP;
+    }
+    else {
+        int woken = 0;
+
+        /* The descriptors still in the pollset (a removed one isn't, one
+         * added meanwhile is returned if its fd was polled ready)
+         */
+        *num = get_results(pollset, &readset, &writeset, &exceptset,
+                           pollset->p->query_set, pollset->nelts, &woken,
+                           poller->results, poller->max);
+        /* EINTR for the wakeup alone, SUCCESS with no descriptor for the
+         * events consumed here
+         */
+        rv = (*num || !woken) ? APR_SUCCESS : APR_EINTR;
+    }
+    pollset_unlock(pollset);
+
+    return rv;
+}
+
 /* The reqevents honored (apr_poll_method_options()) */
 #define SELECT_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT | APR_POLLONESHOT)
 
@@ -568,6 +621,8 @@ static const apr_pollset_provider_t impl = {
     impl_pollset_add,
     impl_pollset_remove,
     impl_pollset_poll,
+    NULL,
+    impl_pollset_poller_poll,
     NULL,
     "select",
     APR_POLLSET_SELECT,

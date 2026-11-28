@@ -1523,6 +1523,97 @@ static void pollset_threadsafe(abts_case *tc, void *data)
 }
 #endif
 
+static void poller_method(abts_case *tc, apr_pollset_method_e m,
+                          int use_pipe, int *n)
+{
+    apr_status_t rv;
+    apr_pollset_t *pollset;
+    apr_pollset_poller_t *poller;
+    apr_pollfd_t pfd;
+    readable_t r;
+    apr_int32_t num;
+    const apr_pollfd_t *descriptors;
+
+    rv = apr_pollset_create_ex(&pollset, 2, p,
+                               APR_POLLSET_WAKEABLE | APR_POLLSET_NOCOPY |
+                               APR_POLLSET_NODEFAULT, m);
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+    rv = apr_pollset_poller_create(&poller, pollset, 4, p);
+    if (rv == APR_ENOTIMPL) {
+        apr_pollset_destroy(pollset);
+        return;
+    }
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ++*n;
+
+    /* At least one result */
+    rv = apr_pollset_poller_create(&poller, pollset, 0, p);
+    ABTS_INT_EQUAL(tc, APR_EINVAL, rv);
+    rv = apr_pollset_poller_create(&poller, pollset, 4, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    /* Nothing signalled */
+    num = -1;
+    rv = apr_pollset_poller_poll(poller, 0, &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_TIMEUP, rv);
+    ABTS_INT_EQUAL(tc, 0, num);
+
+    /* The wakeup alone interrupts it (APR_EINTR), once (drained) */
+    rv = apr_pollset_wakeup(pollset);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poller_poll(poller, -1, &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_EINTR, rv);
+    ABTS_INT_EQUAL(tc, 0, num);
+    rv = apr_pollset_poller_poll(poller, 0, &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_TIMEUP, rv);
+    rv = apr_pollset_poll(pollset, 0, &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_TIMEUP, rv);
+
+    /* A signalled descriptor is returned in the poller's array */
+    make_readable(tc, &r, &pfd, use_pipe);
+    pfd.reqevents = APR_POLLIN;
+    pfd.client_data = &r;
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    rv = apr_pollset_poller_poll(poller, apr_time_from_sec(1), &num,
+                                 &descriptors);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, num);
+    ABTS_INT_EQUAL(tc, pfd.desc_type, descriptors[0].desc_type);
+    ABTS_PTR_EQUAL(tc, &r, descriptors[0].client_data);
+    ABTS_ASSERT(tc, "POLLIN", descriptors[0].rtnevents & APR_POLLIN);
+
+    close_readable(&r);
+    apr_pollset_destroy(pollset);
+
+    /* Not supported without APR_POLLSET_NOCOPY */
+    rv = apr_pollset_create_ex(&pollset, 1, p, APR_POLLSET_NODEFAULT, m);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poller_create(&poller, pollset, 4, p);
+    ABTS_INT_EQUAL(tc, APR_ENOTIMPL, rv);
+    rv = apr_pollset_poller_create(&poller, pollset, 0, p);
+    ABTS_INT_EQUAL(tc, APR_EINVAL, rv);
+    apr_pollset_destroy(pollset);
+}
+
+static void pollset_poller(abts_case *tc, void *data)
+{
+    int i, n = 0;
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        poller_method(tc, pollset_methods[i], 0, &n);
+#if APR_FILES_AS_SOCKETS
+        poller_method(tc, pollset_methods[i], 1, &n);
+#endif
+    }
+    if (!n) {
+        ABTS_NOT_IMPL(tc, "pollset pollers not supported");
+    }
+}
+
 /* Stores the events of the descriptor returned by apr_pollcb_poll() */
 static apr_status_t rdhup_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
 {
@@ -1859,6 +1950,7 @@ abts_suite *testpoll(abts_suite *suite)
 #if APR_HAS_THREADS
     abts_run_test(suite, pollset_threadsafe, NULL);
 #endif
+    abts_run_test(suite, pollset_poller, NULL);
     abts_run_test(suite, methods_options, NULL);
     abts_run_test(suite, pollset_rdhup, NULL);
     abts_run_test(suite, pollcb_rdhup, NULL);

@@ -468,6 +468,69 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
     return rv;
 }
 
+/* apr_pollset_poller_poll(): the events and results in the poller's arrays
+ * (a NOCOPY pollset's udata are the caller's descriptors), the wakeup pipe
+ * drained.
+ */
+static apr_status_t impl_pollset_poller_create(apr_pollset_poller_t *poller,
+                                               apr_pool_t *p)
+{
+    poller->buf = apr_palloc(p, poller->max * sizeof(struct kevent));
+    return APR_SUCCESS;
+}
+
+static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
+                                             apr_interval_time_t timeout,
+                                             apr_int32_t *num)
+{
+    apr_pollset_t *pollset = poller->pollset;
+    apr_pollfd_t *results = poller->results;
+    struct kevent *events = poller->buf;
+    struct timespec tv, *tvptr;
+    int ret, i, j, woken = 0;
+
+    *num = 0;
+
+    if (timeout < 0) {
+        tvptr = NULL;
+    }
+    else {
+        tv.tv_sec = (long) apr_time_sec(timeout);
+        tv.tv_nsec = (long) apr_time_usec(timeout) * 1000;
+        tvptr = &tv;
+    }
+
+    ret = kevent(pollset->p->kqueue_fd, NULL, 0, events, poller->max, tvptr);
+    if (ret < 0) {
+        return apr_get_netos_error();
+    }
+    if (ret == 0) {
+        return APR_TIMEUP;
+    }
+
+    for (i = 0, j = 0; i < ret; i++) {
+        const apr_pollfd_t *fd = (apr_pollfd_t *)events[i].udata;
+
+        if ((pollset->flags & APR_POLLSET_WAKEABLE) &&
+            fd->desc_type == APR_POLL_FILE &&
+            fd->desc.f == pollset->wakeup_pipe[0]) {
+            apr_poll_drain_wakeup_pipe(&pollset->wakeup_set,
+                                       pollset->wakeup_pipe);
+            woken = 1;
+            continue;
+        }
+        results[j] = *fd;
+        results[j].rtnevents = get_kqueue_revent(events[i].filter,
+                                                 events[i].flags,
+                                                 fd->reqevents);
+        j++;
+    }
+
+    *num = j;
+    /* EINTR for the wakeup alone */
+    return (j || !woken) ? APR_SUCCESS : APR_EINTR;
+}
+
 /* The reqevents honored (apr_poll_method_options()), APR_POLLPRI not */
 #define KQUEUE_OPTIONS (APR_POLLIN | APR_POLLOUT | APR_POLLONESHOT \
                         | APR_POLLET | APR_POLLRDHUP)
@@ -477,6 +540,8 @@ static const apr_pollset_provider_t impl = {
     impl_pollset_add,
     impl_pollset_remove,
     impl_pollset_poll,
+    impl_pollset_poller_create,
+    impl_pollset_poller_poll,
     impl_pollset_cleanup,
     "kqueue",
     APR_POLLSET_KQUEUE,

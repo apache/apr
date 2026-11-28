@@ -333,3 +333,24 @@ APR_DECLARE(apr_poll_method_e) apr_pollset_method_get(apr_pollset_t *pollset)
 {
     return APR_POLLSET_SELECT;
 }
+
+APR_DECLARE(apr_status_t) apr_pollset_poller_create(apr_pollset_poller_t **poller,
+                                                    apr_pollset_t *pollset,
+                                                    apr_int32_t max,
+                                                    apr_pool_t *p)
+{
+    *poller = NULL;
+    if (max <= 0) {
+        return APR_EINVAL;
+    }
+    return APR_ENOTIMPL;
+}
+
+APR_DECLARE(apr_status_t) apr_pollset_poller_poll(apr_pollset_poller_t *poller,
+                                                  apr_interval_time_t timeout,
+                                                  apr_int32_t *num,
+                                                  const apr_pollfd_t **descriptors)
+{
+    *num = 0;
+    return APR_ENOTIMPL;
+}

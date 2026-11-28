@@ -427,6 +427,61 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
     return rv;
 }
 
+/* apr_pollset_poller_poll(): the events and results in the poller's arrays
+ * (a NOCOPY pollset's data.ptr are the caller's descriptors), the wakeup pipe
+ * drained.
+ */
+static apr_status_t impl_pollset_poller_create(apr_pollset_poller_t *poller,
+                                               apr_pool_t *p)
+{
+    poller->buf = apr_palloc(p, poller->max * sizeof(struct epoll_event));
+    return APR_SUCCESS;
+}
+
+static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
+                                             apr_interval_time_t timeout,
+                                             apr_int32_t *num)
+{
+    apr_pollset_t *pollset = poller->pollset;
+    apr_pollfd_t *results = poller->results;
+    struct epoll_event *events = poller->buf;
+    int ret, i, j, woken = 0;
+
+    *num = 0;
+
+    ret = do_epoll_wait(pollset->p->epoll_fd, events, poller->max, timeout);
+    if (ret < 0) {
+        return apr_get_netos_error();
+    }
+    if (ret == 0) {
+        return APR_TIMEUP;
+    }
+
+    for (i = 0, j = 0; i < ret; i++) {
+        const apr_pollfd_t *fdptr = events[i].data.ptr;
+        if (!fdptr) {
+            continue; /* disarmed (ERR/HUP) */
+        }
+        if ((pollset->flags & APR_POLLSET_WAKEABLE) &&
+            fdptr->desc_type == APR_POLL_FILE &&
+            fdptr->desc.f == pollset->wakeup_pipe[0]) {
+            apr_poll_drain_wakeup_pipe(&pollset->wakeup_set,
+                                       pollset->wakeup_pipe);
+            woken = 1;
+            continue;
+        }
+        results[j] = *fdptr;
+        results[j].rtnevents = get_epoll_revent(events[i].events);
+        j++;
+    }
+
+    *num = j;
+    /* EINTR for the wakeup alone, SUCCESS with no descriptor for the events
+     * of disarmed descriptors
+     */
+    return (j || !woken) ? APR_SUCCESS : APR_EINTR;
+}
+
 /* The reqevents honored (apr_poll_method_options()) */
 #ifdef EPOLLEXCLUSIVE
 #define EPOLL_OPTIONS_EXCL APR_POLLEXCL
@@ -447,6 +502,8 @@ static const apr_pollset_provider_t impl = {
     impl_pollset_add,
     impl_pollset_remove,
     impl_pollset_poll,
+    impl_pollset_poller_create,
+    impl_pollset_poller_poll,
     impl_pollset_cleanup,
     "epoll",
     APR_POLLSET_EPOLL,

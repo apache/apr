@@ -837,6 +837,159 @@ static apr_status_t asio_pollset_poll(apr_pollset_t *pollset,
     return rv;
 }  /* end of asio_pollset_poll */
 
+static int is_wakeup_desc(apr_pollset_t *pollset, const apr_pollfd_t *desc)
+{
+    return ((pollset->flags & APR_POLLSET_WAKEABLE) &&
+            desc->desc_type == APR_POLL_FILE &&
+            desc->desc.f == pollset->wakeup_pipe[0]);
+}
+
+/* apr_pollset_poller_poll() without APR_POLLSET_THREADSAFE (a single thread
+ * polling): poll() the arrays in place.
+ */
+static apr_status_t posix_poller_poll(apr_pollset_t *pollset,
+                                      apr_interval_time_t timeout,
+                                      apr_int32_t max,
+                                      apr_pollfd_t *results,
+                                      apr_int32_t *num)
+{
+    int ret, woken = 0;
+    apr_uint32_t i;
+    apr_int32_t j;
+    apr_pollset_private_t *priv = pollset->p;
+
+    if (timeout > 0) {
+        timeout = (timeout + 999) / 1000;
+    }
+    ret = poll(priv->pollset, pollset->nelts, timeout);
+    if (ret < 0) {
+        return apr_get_netos_error();
+    }
+    if (ret == 0) {
+        return APR_TIMEUP;
+    }
+    for (i = 0, j = 0; i < pollset->nelts && j < max; i++) {
+        if (priv->pollset[i].revents == 0) {
+            continue;
+        }
+        if (is_wakeup_desc(pollset, &priv->query_set[i])) {
+            apr_poll_drain_wakeup_pipe(&pollset->wakeup_set,
+                                       pollset->wakeup_pipe);
+            woken = 1;
+            continue;
+        }
+        if (priv->query_set[i].reqevents & APR_POLLONESHOT) {
+            /* Disarmed until re-added (a negative fd is ignored) */
+            priv->pollset[i].fd = -1;
+        }
+        results[j] = priv->query_set[i];
+        results[j].rtnevents = get_revent(priv->pollset[i].revents);
+        j++;
+    }
+    *num = j;
+    /* EINTR for the wakeup alone */
+    return (j || !woken) ? APR_SUCCESS : APR_EINTR;
+}
+
+/* With the ring lock held: re-issue the async poll of elem (completed) */
+static void asio_reissue(asio_elem_t *elem)
+{
+    elem->state = ASIO_INIT;
+    elem->a.aio_cflags &= ~AIO_OK2COMPIMD; /* not OK to complete inline */
+    if (0 != asyncio(&elem->a)) {
+        /* not polled anymore, the next add re-issues it */
+        elem->state = ASIO_DISARMED;
+    }
+}
+
+/* apr_pollset_poller_poll(): msgrcv() delivers each completion to a single
+ * thread, so the pollers wait in msgrcv() without the ring lock, then handle
+ * what they received with it held: the results copied (the wakeup pipe
+ * drained), the completed requests re-issued (APR_POLLONESHOT ones disarmed,
+ * re-issued by the next add), the removed elements recycled (as by
+ * asio_pollset_poll(), their last message being received once).
+ */
+static apr_status_t asio_pollset_poller_poll(apr_pollset_poller_t *poller,
+                                             apr_interval_time_t timeout,
+                                             apr_int32_t *num)
+{
+    DBG_BUFF
+    apr_pollset_t *pollset = poller->pollset;
+    apr_pollfd_t *results = poller->results;
+    apr_int32_t max = poller->max;
+    int ret, woken = 0, got = 0;
+    apr_int32_t j = 0;
+    struct asio_msgbuf_t msg_buff;
+    struct timespec tv;
+    apr_status_t rv = APR_SUCCESS;
+    apr_pollset_private_t *priv = pollset->p;
+
+    *num = 0;
+
+    if (!(pollset->flags & APR_POLLSET_THREADSAFE)) {
+        return posix_poller_poll(pollset, timeout, max, results, num);
+    }
+
+    if (timeout >= 0) {
+        tv.tv_sec  = apr_time_sec(timeout);
+        tv.tv_nsec = apr_time_usec(timeout) * 1000;
+    } else {
+        tv.tv_sec = INT_MAX;  /* block until something is ready */
+        tv.tv_nsec = 0;
+    }
+
+    ret = __msgrcv_timed(priv->msg_q, &msg_buff, sizeof(asio_elem_t *), 0,
+                         NULL, &tv);
+    if (ret <= 0) {
+        rv = (errno == EAGAIN) ? APR_TIMEUP : errno;
+    }
+
+    pollset_lock_rings();
+    while (ret > 0) {
+        asio_elem_t *elem = msg_buff.msg_elem;
+
+        got = 1;
+        if (elem->state == ASIO_REMOVED) {
+            /* Its last message, received here only: recycled */
+            APR_RING_INSERT_TAIL(&(priv->free_ring), elem, asio_elem_t, link);
+        }
+        else if (elem->state == ASIO_INIT) {
+            if (is_wakeup_desc(pollset, &elem->pfd)) {
+                apr_poll_drain_wakeup_pipe(&pollset->wakeup_set,
+                                           pollset->wakeup_pipe);
+                woken = 1;
+                asio_reissue(elem);
+            }
+            else {
+                results[j] = elem->pfd;
+                results[j].rtnevents = get_revent(elem->os_pfd.revents);
+                j++;
+                if (elem->pfd.reqevents & APR_POLLONESHOT) {
+                    elem->state = ASIO_DISARMED;
+                }
+                else {
+                    asio_reissue(elem);
+                }
+            }
+        }
+        if (j >= max) {
+            break;
+        }
+        ret = msgrcv(priv->msg_q, &msg_buff, sizeof(asio_elem_t *), 0,
+                     IPC_NOWAIT);
+    }
+    pollset_unlock_rings();
+
+    *num = j;
+    if (j) {
+        return APR_SUCCESS;
+    }
+    if (woken) {
+        return APR_EINTR; /* the wakeup alone */
+    }
+    return got ? APR_SUCCESS : rv; /* SUCCESS: events consumed here */
+}
+
 /* The reqevents honored (apr_poll_method_options()) */
 #ifdef POLLRDHUP
 #define ASIO_OPTIONS_RDHUP APR_POLLRDHUP
@@ -851,6 +1004,8 @@ static const apr_pollset_provider_t impl = {
     asio_pollset_add,
     asio_pollset_remove,
     asio_pollset_poll,
+    NULL,
+    asio_pollset_poller_poll,
     asio_pollset_cleanup,
     "asio",
     APR_POLLSET_AIO_MSGQ,
