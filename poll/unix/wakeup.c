@@ -150,7 +150,7 @@ void apr_poll_drain_wakeup_pipe(volatile apr_uint32_t *wakeup_set, apr_file_t **
 void apr_poll_drain_wakeup_socket(volatile apr_uint32_t *wakeup_set, apr_socket_t **wakeup_socket)
 {
     char ch;
-    apr_size_t len;
+    apr_size_t len = 1;
 
     (void)apr_socket_recv(wakeup_socket[0], &ch, &len);
     apr_atomic_set32(wakeup_set, 0);
