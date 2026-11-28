@@ -27,7 +27,10 @@ apr_status_t apr_atomic_init(apr_pool_t *p)
 #endif
 }
 
-apr_uint32_t apr_atomic_add32(volatile apr_uint32_t *mem, apr_uint32_t val)
+/* With an inlined body, rather than calling (maybe interposed) exported
+ * functions
+ */
+static APR_INLINE apr_uint32_t atomic_add32(volatile apr_uint32_t *mem, apr_uint32_t val)
 {
     apr_uint32_t old, new_val;
 
@@ -36,6 +39,11 @@ apr_uint32_t apr_atomic_add32(volatile apr_uint32_t *mem, apr_uint32_t val)
         new_val = old + val;
     } while (__cs(&old, (cs_t *)mem, new_val));
     return old;
+}
+
+apr_uint32_t apr_atomic_add32(volatile apr_uint32_t *mem, apr_uint32_t val)
+{
+    return atomic_add32(mem, val);
 }
 
 void apr_atomic_sub32(volatile apr_uint32_t *mem, apr_uint32_t val)
@@ -50,7 +58,7 @@ void apr_atomic_sub32(volatile apr_uint32_t *mem, apr_uint32_t val)
 
 apr_uint32_t apr_atomic_inc32(volatile apr_uint32_t *mem)
 {
-    return apr_atomic_add32(mem, 1);
+    return atomic_add32(mem, 1);
 }
 
 int apr_atomic_dec32(volatile apr_uint32_t *mem)

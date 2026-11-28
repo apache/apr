@@ -37,13 +37,21 @@ APR_DECLARE(void) apr_atomic_set32(volatile apr_uint32_t *mem, apr_uint32_t val)
     *mem = val;
 }
 
-APR_DECLARE(apr_uint32_t) apr_atomic_add32(volatile apr_uint32_t *mem, apr_uint32_t val)
+/* With an inlined body, rather than calling (maybe interposed) exported
+ * functions
+ */
+static APR_INLINE apr_uint32_t atomic_add32(volatile apr_uint32_t *mem, apr_uint32_t val)
 {
     asm volatile ("lock; xaddl %0,%1"
                   : "=r" (val), "=m" (*mem)
                   : "0" (val), "m" (*mem)
                   : "memory", "cc");
     return val;
+}
+
+APR_DECLARE(apr_uint32_t) apr_atomic_add32(volatile apr_uint32_t *mem, apr_uint32_t val)
+{
+    return atomic_add32(mem, val);
 }
 
 APR_DECLARE(void) apr_atomic_sub32(volatile apr_uint32_t *mem, apr_uint32_t val)
@@ -56,7 +64,7 @@ APR_DECLARE(void) apr_atomic_sub32(volatile apr_uint32_t *mem, apr_uint32_t val)
 
 APR_DECLARE(apr_uint32_t) apr_atomic_inc32(volatile apr_uint32_t *mem)
 {
-    return apr_atomic_add32(mem, 1);
+    return atomic_add32(mem, 1);
 }
 
 APR_DECLARE(int) apr_atomic_dec32(volatile apr_uint32_t *mem)
