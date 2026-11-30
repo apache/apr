@@ -1,6 +1,10 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.7.7
 
+  *) apr_skiplist: Keep the random state used for node heights in each
+     skiplist, so that threads using different skiplists no longer race on
+     it.  [Jim Jagielski]
+
   *) apr_wait_for_io_or_timeout: Fix integer overflow for larger timeout values.
      PR 69542 [Alejandro Perez <alejandroperezpestana99@gmail.com>]
 
