@@ -51,6 +51,24 @@
 
 #include <assert.h>
 
+#if APR_HAS_MICROSOFT_LDAPSDK
+#include <windows.h>
+#include <winldap.h>
+#include <winber.h>
+#include <wincrypt.h>
+#include <schnlsp.h>
+#include <ncrypt.h>
+#pragma comment(lib, "Wldap32.lib")
+#pragma comment(lib, "Crypt32.lib")
+#pragma comment(lib, "Ncrypt.lib")
+#ifndef LBER_CLASS_CONTEXT
+#define LBER_CLASS_CONTEXT 0x80UL
+#endif
+#ifndef LBER_CONSTRUCTED
+#define LBER_CONSTRUCTED   0x20UL
+#endif
+#endif
+
 /* Older APIs don't define this from RFC4520 */
 #ifndef LDAP_MOD_INCREMENT
 #define LDAP_MOD_INCREMENT 3
@@ -96,7 +114,6 @@ typedef struct apr_ldap_prepare_t {
     apr_ldap_prepare_cb cb;
     void *ctx;
 } apr_ldap_prepare_t;
-
 
 typedef struct apr_ldap_result_t {
     apr_pool_t *pool;
@@ -367,6 +384,172 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_initialise(apr_pool_t *pool,
     return APR_SUCCESS;
 }
 
+#if APR_HAS_MICROSOFT_LDAPSDK
+
+/*
+ * On Windows we default to using certificates
+ * and keys from both the user store and the local
+ * machine store.
+ */
+
+/* Enumerate certificates directly from the Smart Card KSP into an in-memory store */
+static HCERTSTORE OpenSmartCardMemoryStore(void)
+{
+    NCRYPT_PROV_HANDLE hProv = 0;
+    NCryptKeyName *pKeyName = NULL;
+    PVOID pEnumState = NULL;
+    HCERTSTORE hMemStore = NULL;
+
+    if (NCryptOpenStorageProvider(&hProv, MS_SMART_CARD_KEY_STORAGE_PROVIDER, 0) != ERROR_SUCCESS) {
+        return NULL;
+    }
+
+    hMemStore = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL);
+    if (!hMemStore) {
+        NCryptFreeObject(hProv);
+        return NULL;
+    }
+
+    /* Enumerate all key containers currently present on inserted smartcards */
+    while (NCryptEnumKeys(hProv, NULL, &pKeyName, &pEnumState, 0) == ERROR_SUCCESS) {
+        NCRYPT_KEY_HANDLE hKey = 0;
+
+        if (NCryptOpenKey(hProv, &hKey, pKeyName->pszName, pKeyName->dwLegacyKeySpec, 0) == ERROR_SUCCESS) {
+            DWORD cbCert = 0;
+
+            /* Read the X.509 certificate stored inside this smartcard key container */
+            if (NCryptGetProperty(hKey, NCRYPT_CERTIFICATE_PROPERTY, NULL, 0, &cbCert, 0) == ERROR_SUCCESS && cbCert > 0) {
+                BYTE *pbCert = (BYTE *)HeapAlloc(GetProcessHeap(), 0, cbCert);
+                if (pbCert) {
+                    if (NCryptGetProperty(hKey, NCRYPT_CERTIFICATE_PROPERTY, pbCert, cbCert, &cbCert, 0) == ERROR_SUCCESS) {
+                        PCCERT_CONTEXT pCertCtx = NULL;
+
+                        if (CertAddEncodedCertificateToStore(
+                            hMemStore,
+                            X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+                            pbCert,
+                            cbCert,
+                            CERT_STORE_ADD_REPLACE_EXISTING,
+                            &pCertCtx) && pCertCtx) {
+                        /* Link the certificate context to its Smart Card KSP key container */
+                            CRYPT_KEY_PROV_INFO kpi;
+                            ZeroMemory(&kpi, sizeof(kpi));
+                            kpi.pwszContainerName = pKeyName->pszName;
+                            kpi.pwszProvName = MS_SMART_CARD_KEY_STORAGE_PROVIDER;
+                            kpi.dwProvType = 0; /* 0 = CNG KSP */
+                            kpi.dwFlags = 0;
+                            kpi.dwKeySpec = 0;
+
+                            CertSetCertificateContextProperty(pCertCtx, CERT_KEY_PROV_INFO_PROP_ID, 0, &kpi);
+                            CertFreeCertificateContext(pCertCtx);
+                        }
+                    }
+                    HeapFree(GetProcessHeap(), 0, pbCert);
+                }
+            }
+            NCryptFreeObject(hKey);
+        }
+        NCryptFreeBuffer(pKeyName);
+        pKeyName = NULL;
+    }
+
+    if (pEnumState) {
+        NCryptFreeBuffer(pEnumState);
+    }
+    NCryptFreeObject(hProv);
+
+    return hMemStore;
+}
+
+BOOLEAN _cdecl CombinedClientCertCallback(
+    PLDAP Connection,
+    PSecPkgContext_IssuerListInfoEx trusted_CAs,
+    PCCERT_CONTEXT *ppCertificate)
+{
+    HCERTSTORE hCollection = NULL;
+    HCERTSTORE hUserStore = NULL;
+    HCERTSTORE hMachineStore = NULL;
+    HCERTSTORE hSmartCardStore = NULL;
+    CERT_CHAIN_FIND_BY_ISSUER_PARA findPara;
+    PCCERT_CHAIN_CONTEXT pChainContext = NULL;
+    PCCERT_CONTEXT pSelectedCert = NULL;
+
+    if (!ppCertificate) {
+        return FALSE;
+    }
+    *ppCertificate = NULL;
+
+    /* Create an in-memory collection store */
+    hCollection = CertOpenStore(CERT_STORE_PROV_COLLECTION, 0, 0, 0, NULL);
+    if (!hCollection) {
+        return FALSE;
+    }
+
+    /* Open Current User "MY" store and add it first (higher priority) */
+    hUserStore = CertOpenStore(CERT_STORE_PROV_SYSTEM_A, 0, 0,
+        CERT_SYSTEM_STORE_CURRENT_USER | CERT_STORE_READONLY_FLAG,
+        "MY");
+    if (hUserStore) {
+        CertAddStoreToCollection(hCollection, hUserStore, 0, 0);
+        CertCloseStore(hUserStore, 0);
+    }
+
+    /* Open Local Machine "MY" store and add it second (fallback priority) */
+    hMachineStore = CertOpenStore(CERT_STORE_PROV_SYSTEM_A, 0, 0,
+        CERT_SYSTEM_STORE_LOCAL_MACHINE | CERT_STORE_READONLY_FLAG,
+        "MY");
+    if (hMachineStore) {
+        CertAddStoreToCollection(hCollection, hMachineStore, 0, 0);
+        CertCloseStore(hMachineStore, 0);
+    }
+
+    /* 3. Add Smart Card KSP memory store (catches cards even when CertPropSvc is off) */
+    hSmartCardStore = OpenSmartCardMemoryStore();
+    if (hSmartCardStore) {
+        CertAddStoreToCollection(hCollection, hSmartCardStore, 0, 0);
+        CertCloseStore(hSmartCardStore, 0);
+    }
+
+    /* Search across both stores using the server's trusted_CAs list */
+    ZeroMemory(&findPara, sizeof(findPara));
+    findPara.cbSize = sizeof(findPara);
+    findPara.pszUsageIdentifier = szOID_PKIX_KP_CLIENT_AUTH;
+    if (trusted_CAs && trusted_CAs->cIssuers > 0) {
+        findPara.cIssuer = trusted_CAs->cIssuers;
+        findPara.rgIssuer = trusted_CAs->aIssuers;
+    }
+
+    while ((pChainContext = CertFindChainInStore(hCollection,
+           X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+           0,
+           CERT_CHAIN_FIND_BY_ISSUER,
+           &findPara, pChainContext)) != NULL) {
+
+        if (pChainContext->cChain > 0 && pChainContext->rgpChain[0]->cElement > 0) {
+            PCCERT_CONTEXT pLeafCert = pChainContext->rgpChain[0]->rgpElement[0]->pCertContext;
+            DWORD cbData = 0;
+
+            /* Ensure the certificate has an accessible private key (CAPI or CNG) */
+            if (CertGetCertificateContextProperty(pLeafCert, CERT_KEY_PROV_INFO_PROP_ID, NULL, &cbData) ||
+                CertGetCertificateContextProperty(pLeafCert, CERT_NCRYPT_KEY_HANDLE_PROP_ID, NULL, &cbData)) {
+                pSelectedCert = CertDuplicateCertificateContext(pLeafCert);
+                CertFreeCertificateChain(pChainContext);
+                break;
+            }
+        }
+    }
+
+    CertCloseStore(hCollection, 0);
+
+    if (pSelectedCert) {
+        *ppCertificate = pSelectedCert;
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
+#endif
 
 static apr_status_t option_set_uri(apr_ldap_t *ldap, const char *uri,
                                    apu_err_t *err)
@@ -398,7 +581,7 @@ static apr_status_t option_set_uri(apr_ldap_t *ldap, const char *uri,
         secure = apr_ldap_is_ldaps_url(uri);
 
 #if APR_HAS_MICROSOFT_LDAPSDK
-        ld = ldap_sslinit((char *)urld->lud_host, urld->lud_port, secure);
+        ld = ldap_sslinit(urld->lud_host, urld->lud_port, secure);
 #else
         ld = ldap_init((char *)urld->lud_host, urld->lud_port);
 #endif
@@ -906,13 +1089,14 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_option_get(apr_pool_t *pool, apr_ldap_t 
     }
     case APR_LDAP_OPT_RESULT_CODE: {
 
-#ifdef LDAP_OPT_RESULT_CODE
-        rc = ldap_get_option(ldap ? ldap->ld : NULL, LDAP_OPT_RESULT_CODE, &outvalue->result);
-#else
-#ifdef LDAP_OPT_ERROR_NUMBER
+#if APR_HAS_MICROSOFT_LDAPSDK
+        outvalue->result = LdapGetLastError();
+#elif defined(LDAP_OPT_ERROR_NUMBER)
         rc = ldap_get_option(ldap ? ldap->ld : NULL, LDAP_OPT_ERROR_NUMBER, &outvalue->result);
-#endif
-#endif
+#elif defined(LDAP_OPT_RESULT_CODE)
+        rc = ldap_get_option(ldap ? ldap->ld : NULL, LDAP_OPT_RESULT_CODE, &outvalue->result);
+#endif 
+
         break;
     }
     case APR_LDAP_OPT_TLS_CERT: {
@@ -1179,6 +1363,16 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_option_set(apr_pool_t *pool, apr_ldap_t 
             int i = LDAP_OPT_X_TLS_NEVER;
             result->rc = ldap_set_option(NULL, LDAP_OPT_X_TLS_REQUIRE_CERT, &i);
         }
+#elif APR_HAS_MICROSOFT_LDAPSDK
+        if (invalue->verify) {
+            result->rc = ldap_set_option(ldap ? ldap->ld : NULL,
+                                         LDAP_OPT_CLIENT_CERTIFICATE,
+                                         (void *)&CombinedClientCertCallback);
+        }
+        else {
+            result->rc = ldap_set_option(ldap ? ldap->ld : NULL,
+                                         LDAP_OPT_CLIENT_CERTIFICATE, NULL);
+        }
 #else
         result->reason = "LDAP: SSL/TLS not yet supported by APR on this "
                          "version of the OpenLDAP toolkit";
@@ -1417,6 +1611,27 @@ static apr_status_t ldap_memfree_cleanup(void *dptr)
 
     return APR_SUCCESS;
 }
+#elif APR_HAS_MICROSOFT_LDAPSDK
+static apr_status_t ldap_berval_cleanup(void *dptr)
+{
+    if (dptr) {
+
+        struct berval *val = dptr;
+
+        ber_bvfree(val);
+    }
+
+    return APR_SUCCESS;
+}
+
+static apr_status_t ldap_memfree_cleanup(void *dptr)
+{
+    if (dptr) {
+        ldap_memfree(dptr);
+    }
+
+    return APR_SUCCESS;
+}
 #endif
 
 static apr_status_t apr_ldap_control_parse(apr_pool_t *pool,
@@ -1554,6 +1769,125 @@ static apr_status_t apr_ldap_control_parse(apr_pool_t *pool,
             continue;
         }
 
+#elif APR_HAS_MICROSOFT_LDAPSDK
+
+        if (!strcmp(ctl->ldctl_oid, LDAP_SERVER_RESP_SORT_OID)) {
+
+            ULONG result = 0;
+            PCHAR attr = NULL;
+
+            err->rc = ldap_parse_sort_control(ldap->ld, ctls, &result, &attr);
+
+            if (err->rc != LDAP_SUCCESS) {
+                err->msg = ldap_err2string(err->rc);
+                err->reason = "LDAP: ldap_parse_sort_control failed";
+                return apr_ldap_status(err->rc);
+            }
+
+            c->type = APR_LDAP_CONTROL_SORT_RESPONSE;
+
+            if (attr) {
+                apr_pool_cleanup_register(pool, attr, ldap_memfree_cleanup,
+                                          apr_pool_cleanup_null);
+            }
+
+            c->c.sortrs.attribute = (const char *)attr;
+            c->c.sortrs.result = apr_ldap_status(result);
+
+            apr_hash_set(cs, ctl->ldctl_oid, APR_HASH_KEY_STRING, c);
+
+            continue;
+        }
+
+        if (!strcmp(ctl->ldctl_oid, LDAP_PAGED_RESULT_OID_STRING)) {
+
+            ULONG count = 0;
+            PBERVAL cookie = NULL;
+
+            err->rc = ldap_parse_page_control(ldap->ld, ctls, &count, &cookie);
+
+            if (err->rc != LDAP_SUCCESS) {
+                err->msg = ldap_err2string(err->rc);
+                err->reason = "LDAP: ldap_parse_page_control failed";
+                return apr_ldap_status(err->rc);
+            }
+
+            c->type = APR_LDAP_CONTROL_PAGE_RESPONSE;
+
+            if (cookie && cookie->bv_val) {
+                apr_buffer_mem_set(&c->c.pagers.cookie, cookie->bv_val, cookie->bv_len);
+
+                apr_pool_cleanup_register(pool, cookie, ldap_berval_cleanup,
+                                          apr_pool_cleanup_null);
+            }
+            else {
+                if (cookie) {
+                    ber_bvfree(cookie);
+                }
+                apr_buffer_mem_set(&c->c.pagers.cookie, NULL, 0);
+            }
+
+            c->c.pagers.count = (apr_size_t)count;
+
+            apr_hash_set(cs, ctl->ldctl_oid, APR_HASH_KEY_STRING, c);
+
+            continue;
+        }
+
+        if (!strcmp(ctl->ldctl_oid, LDAP_CONTROL_VLVRESPONSE)) {
+
+            BerElement *ber;
+            ber_int_t target_posp = 0;
+            ber_int_t list_countp = 0;
+            ber_int_t result = 0;
+            PBERVAL context = NULL;
+            ber_tag_t tag;
+
+            ber = ber_init(&ctl->ldctl_value);
+            if (!ber) {
+                return APR_ENOMEM;
+            }
+
+            tag = ber_scanf(ber, "{iie", &target_posp, &list_countp, &result);
+            if (tag != LBER_ERROR) {
+                ber_len_t len = 0;
+                if (ber_peek_tag(ber, &len) == 0x04UL) {
+                    tag = ber_scanf(ber, "O}", &context);
+                }
+                else {
+                    tag = ber_scanf(ber, "}");
+                }
+            }
+
+            ber_free(ber, 1);
+
+            if (tag == LBER_ERROR) {
+                err->reason = "LDAP: BER decoding failed for VLV response control";
+                return APR_EINVAL;
+            }
+
+            c->type = APR_LDAP_CONTROL_VLV_RESPONSE;
+
+            c->c.vlvrs.offset = (apr_size_t)target_posp;
+            c->c.vlvrs.count = (apr_size_t)list_countp;
+
+            if (context) {
+                apr_buffer_mem_set(&c->c.vlvrs.context, context->bv_val, context->bv_len);
+
+                apr_pool_cleanup_register(pool, context, ldap_berval_cleanup,
+                                          apr_pool_cleanup_null);
+            }
+            else {
+                apr_buffer_mem_set(&c->c.vlvrs.context, NULL, 0);
+            }
+
+            c->c.vlvrs.result = apr_ldap_status(result);
+
+            apr_hash_set(cs, ctl->ldctl_oid, APR_HASH_KEY_STRING, c);
+
+            continue;
+        }
+
 #endif
 
         /* not recognised, return raw value */
@@ -1623,6 +1957,30 @@ static apr_status_t apr_ldap_control_create(apr_pool_t *pool,
             cs[i] = c;
 
             break;
+#elif APR_HAS_MICROSOFT_LDAPSDK
+
+            PLDAPControlA c = NULL;
+
+            ULONG pagesize = (ULONG)control->c.pagerq.size;
+            BERVAL cookie;
+
+            cookie.bv_val = (PCHAR)apr_buffer_mem(&control->c.pagerq.cookie, NULL);
+            cookie.bv_len = TO_BV_LEN(apr_buffer_len(&control->c.pagerq.cookie));
+
+            err->rc = ldap_create_page_control(ldap->ld, pagesize, &cookie, control->critical ? 1 : 0, &c);
+
+            if (err->rc != LDAP_SUCCESS) {
+                err->msg = ldap_err2stringA(err->rc);
+                err->reason = "LDAP: ldap_create_page_control failed";
+                return apr_ldap_status(err->rc);
+            }
+
+            apr_pool_cleanup_register(pool, c, ldap_control_cleanup,
+                                      apr_pool_cleanup_null);
+
+            cs[i] = c;
+
+            break;
 #else
             err->reason = "LDAP: page control not supported";
             return APR_ENOTIMPL;
@@ -1664,6 +2022,49 @@ static apr_status_t apr_ldap_control_create(apr_pool_t *pool,
 
             if (err->rc != LDAP_SUCCESS) {
                 err->msg = ldap_err2string(err->rc);
+                err->reason = "LDAP: ldap_create_sort_control failed";
+                return apr_ldap_status(err->rc);
+            }
+
+            apr_pool_cleanup_register(pool, c, ldap_control_cleanup,
+                                      apr_pool_cleanup_null);
+
+            cs[i] = c;
+
+            break;
+#elif APR_HAS_MICROSOFT_LDAPSDK
+
+            PLDAPControl c = NULL;
+            PLDAPSortKey *sks;
+
+            apr_array_header_t *keys = control->c.sortrq.keys;
+
+            int j;
+
+            if (!keys || !keys->nelts) {
+                err->reason = "LDAP: no sort control keys specified";
+                return APR_EINVAL;
+            }
+
+            sks = apr_pcalloc(pool, (keys->nelts + 1) * sizeof(PLDAPSortKey));
+
+            for (j = 0; j < keys->nelts; ++j) {
+
+                apr_ldap_control_sortkey_t *sortkey = &APR_ARRAY_IDX(keys, j, apr_ldap_control_sortkey_t);
+
+                PLDAPSortKey sk = apr_pcalloc(pool, sizeof(LDAPSortKey));
+
+                sk->sk_attrtype = (PCHAR)sortkey->attribute;
+                sk->sk_matchruleoid = (PCHAR)sortkey->order;
+                sk->sk_reverseorder = sortkey->direction == APR_LDAP_CONTROL_SORT_REVERSE ? 1 : 0;
+
+                sks[j] = sk;
+            }
+
+            err->rc = ldap_create_sort_control(ldap->ld, sks, control->critical ? 1 : 0, &c);
+
+            if (err->rc != LDAP_SUCCESS) {
+                err->msg = ldap_err2stringA(err->rc);
                 err->reason = "LDAP: ldap_create_sort_control failed";
                 return apr_ldap_status(err->rc);
             }
@@ -1725,6 +2126,82 @@ static apr_status_t apr_ldap_control_create(apr_pool_t *pool,
 
             apr_pool_cleanup_register(pool, c, ldap_control_cleanup,
                                       apr_pool_cleanup_null);
+
+            cs[i] = c;
+
+            break;
+#elif APR_HAS_MICROSOFT_LDAPSDK
+
+            PLDAPControlA c;
+            BerElement *ber;
+            PBERVAL bv = NULL;
+            int rc;
+
+            ber = ber_alloc_t(LBER_USE_DER);
+            if (!ber) {
+                return APR_ENOMEM;
+            }
+
+            /* Encode SEQUENCE { beforeCount, afterCount, target CHOICE, [contextID] } */
+            if (apr_buffer_is_null(&control->c.vlvrq.attrvalue)) {
+                /* target = byOffset [0] SEQUENCE { offset, contentCount } */
+                if (apr_buffer_is_null(&control->c.vlvrq.context)) {
+                    rc = ber_printf(ber, "{iit{ii}}",
+                                    (ber_int_t)control->c.vlvrq.before,
+                                    (ber_int_t)control->c.vlvrq.after,
+                                    (ber_tag_t)(LBER_CONSTRUCTED | LBER_CLASS_CONTEXT | 0),
+                                    (ber_int_t)control->c.vlvrq.offset,
+                                    (ber_int_t)control->c.vlvrq.count);
+                }
+                else {
+                    rc = ber_printf(ber, "{iit{ii}o}",
+                                    (ber_int_t)control->c.vlvrq.before,
+                                    (ber_int_t)control->c.vlvrq.after,
+                                    (ber_tag_t)(LBER_CONSTRUCTED | LBER_CLASS_CONTEXT | 0),
+                                    (ber_int_t)control->c.vlvrq.offset,
+                                    (ber_int_t)control->c.vlvrq.count,
+                                    (char *)apr_buffer_mem(&control->c.vlvrq.context, NULL),
+                                    TO_BV_LEN(apr_buffer_len(&control->c.vlvrq.context)));
+                }
+            }
+            else {
+                /* target = greaterThanOrEqual [1] OCTET STRING (primitive context tag 0x81) */
+                if (apr_buffer_is_null(&control->c.vlvrq.context)) {
+                    rc = ber_printf(ber, "{iito}",
+                                    (ber_int_t)control->c.vlvrq.before,
+                                    (ber_int_t)control->c.vlvrq.after,
+                                    (ber_tag_t)(LBER_CLASS_CONTEXT | 1),
+                                    (char *)apr_buffer_mem(&control->c.vlvrq.attrvalue, NULL),
+                                    TO_BV_LEN(apr_buffer_len(&control->c.vlvrq.attrvalue)));
+                }
+                else {
+                    rc = ber_printf(ber, "{iitoo}",
+                                    (ber_int_t)control->c.vlvrq.before,
+                                    (ber_int_t)control->c.vlvrq.after,
+                                    (ber_tag_t)(LBER_CLASS_CONTEXT | 1),
+                                    (char *)apr_buffer_mem(&control->c.vlvrq.attrvalue, NULL),
+                                    TO_BV_LEN(apr_buffer_len(&control->c.vlvrq.attrvalue)),
+                                    (char *)apr_buffer_mem(&control->c.vlvrq.context, NULL),
+                                    TO_BV_LEN(apr_buffer_len(&control->c.vlvrq.context)));
+                }
+            }
+
+            if (rc == -1 || ber_flatten(ber, &bv) == -1) {
+                ber_free(ber, 1);
+                err->reason = "LDAP: BER encoding failed for VLV control";
+                return APR_EGENERAL;
+            }
+
+            ber_free(ber, 1);
+
+            /* Allocate LDAPControlA from the APR pool so no special WinLDAP free is needed */
+            c = apr_pcalloc(pool, sizeof(LDAPControlA));
+            c->ldctl_oid = LDAP_CONTROL_VLVREQUEST; /* "2.16.840.1.113730.3.4.9" */
+            c->ldctl_iscritical = control->critical ? 1 : 0;
+            c->ldctl_value.bv_len = bv->bv_len;
+            c->ldctl_value.bv_val = apr_pmemdup(pool, bv->bv_val, bv->bv_len);
+
+            ber_bvfree(bv);
 
             cs[i] = c;
 
@@ -1968,6 +2445,46 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_process(apr_pool_t *pool,
             }
 
             break;
+#elif APR_HAS_MICROSOFT_LDAPSDK
+
+            struct berval *cred = NULL;
+
+            char *matcheddn = NULL;
+            char *errmsg = NULL;
+            LDAPControl **serverctrls = NULL;
+            int rc;
+
+            err->rc = ldap_parse_result(ldap->ld, res->message, &rc, &matcheddn, &errmsg,
+                            NULL, &serverctrls, 0);
+
+            err->rc = err->rc != LDAP_SUCCESS ? err->rc : rc;
+            err->msg = ldap_err2string(err->rc);
+            err->reason = apr_pstrdup(pool, errmsg);
+
+            /* we got a response, send the news, good or bad */
+            if (res->cb.bind) {
+                status = res->cb.bind(ldap, apr_ldap_status(err->rc),
+                             NULL, NULL, res->ctx, err);
+            }
+            else {
+                status = apr_ldap_status(err->rc);
+            }
+
+            apr_ldap_result_remove(ldap, res);
+
+            if (matcheddn) {
+                ldap_memfree(matcheddn);
+            }
+
+            if (errmsg) {
+                ldap_memfree(errmsg);
+            }
+
+            if (serverctrls) {
+                ldap_controls_free(serverctrls);
+            }
+
+            break;
 #else
 
             /*
@@ -1988,18 +2505,23 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_process(apr_pool_t *pool,
             char *matcheddn = NULL;
             char *errmsg = NULL;
             LDAPControl **serverctrls = NULL;
+            apr_hash_t *controls = NULL;
             int rc;
 
             err->rc = ldap_parse_result(ldap->ld, res->message, &rc, &matcheddn, &errmsg,
                                         NULL, &serverctrls, 0);
 
-            err->rc = rc != LDAP_SUCCESS ? rc : err->rc;
-            err->msg = ldap_err2string(err->rc);
-            err->reason = "LDAP compare: ldap_parse_result()";
+            status = apr_ldap_control_parse(res->pool, ldap, serverctrls, &controls, err);
+
+            if (APR_SUCCESS == status) {
+                err->rc = err->rc != LDAP_SUCCESS ? err->rc : rc;
+                err->msg = ldap_err2string(err->rc);
+                err->reason = apr_pstrdup(pool, errmsg);
+            }
 
             if (res->cb.compare) {
                 status = res->cb.compare(ldap, apr_ldap_status(err->rc),
-                                         matcheddn, (apr_ldap_control_t **)serverctrls,
+                                         matcheddn, controls,
                                          res->ctx, err);
             }
             else {
@@ -2039,16 +2561,18 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_process(apr_pool_t *pool,
             status = apr_ldap_control_parse(res->pool, ldap, serverctrls, &controls, err);
 
             if (APR_SUCCESS == status) {
-                err->rc = rc != LDAP_SUCCESS ? rc : err->rc;
+                err->rc = err->rc != LDAP_SUCCESS ? err->rc : rc;
                 err->msg = ldap_err2string(err->rc);
-                err->reason = "LDAP search: ldap_parse_result()";
-                status = apr_ldap_status(err->rc);
+                err->reason = apr_pstrdup(pool, errmsg);
             }
 
             if (res->cb.search) {
                 status = res->cb.search(ldap, status, 0,
                                         matcheddn, controls,
                                         res->ctx, err);
+            }
+            else {
+                status = apr_ldap_status(err->rc);
             }
 
             apr_ldap_result_remove(ldap, res);
@@ -2074,18 +2598,23 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_process(apr_pool_t *pool,
             char *matcheddn = NULL;
             char *errmsg = NULL;
             LDAPControl **serverctrls = NULL;
+            apr_hash_t *controls = NULL;
             int rc;
 
             err->rc = ldap_parse_result(ldap->ld, res->message, &rc, &matcheddn, &errmsg,
                                         NULL, &serverctrls, 0);
 
-            err->rc = rc != LDAP_SUCCESS ? rc : err->rc;
-            err->msg = ldap_err2string(err->rc);
-            err->reason = "LDAP add: ldap_parse_result()";
+            status = apr_ldap_control_parse(res->pool, ldap, serverctrls, &controls, err);
+
+            if (APR_SUCCESS == status) {
+                err->rc = err->rc != LDAP_SUCCESS ? err->rc : rc;
+                err->msg = ldap_err2string(err->rc);
+                err->reason = apr_pstrdup(pool, errmsg);
+            }
 
             if (res->cb.add) {
                 status = res->cb.add(ldap, apr_ldap_status(err->rc),
-                                         matcheddn, (apr_ldap_control_t **)serverctrls,
+                                         matcheddn, controls,
                                          res->ctx, err);
             }
             else {
@@ -2116,18 +2645,23 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_process(apr_pool_t *pool,
             char *matcheddn = NULL;
             char *errmsg = NULL;
             LDAPControl **serverctrls = NULL;
+            apr_hash_t *controls = NULL;
             int rc;
 
             err->rc = ldap_parse_result(ldap->ld, res->message, &rc, &matcheddn, &errmsg,
                                         NULL, &serverctrls, 0);
 
-            err->rc = rc != LDAP_SUCCESS ? rc : err->rc;
-            err->msg = ldap_err2string(err->rc);
-            err->reason = "LDAP modify: ldap_parse_result()";
+            status = apr_ldap_control_parse(res->pool, ldap, serverctrls, &controls, err);
+
+            if (APR_SUCCESS == status) {
+                err->rc = err->rc != LDAP_SUCCESS ? err->rc : rc;
+                err->msg = ldap_err2string(err->rc);
+                err->reason = apr_pstrdup(pool, errmsg);
+            }
 
             if (res->cb.modify) {
                 status = res->cb.modify(ldap, apr_ldap_status(err->rc),
-                                        matcheddn, (apr_ldap_control_t **)serverctrls,
+                                        matcheddn, controls,
                                         res->ctx, err);
             }
             else {
@@ -2158,18 +2692,23 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_process(apr_pool_t *pool,
             char *matcheddn = NULL;
             char *errmsg = NULL;
             LDAPControl **serverctrls = NULL;
+            apr_hash_t *controls = NULL;
             int rc;
 
             err->rc = ldap_parse_result(ldap->ld, res->message, &rc, &matcheddn, &errmsg,
                                         NULL, &serverctrls, 0);
 
-            err->rc = rc != LDAP_SUCCESS ? rc : err->rc;
-            err->msg = ldap_err2string(err->rc);
-            err->reason = "LDAP rename: ldap_parse_result()";
+            status = apr_ldap_control_parse(res->pool, ldap, serverctrls, &controls, err);
+
+            if (APR_SUCCESS == status) {
+                err->rc = err->rc != LDAP_SUCCESS ? err->rc : rc;
+                err->msg = ldap_err2string(err->rc);
+                err->reason = apr_pstrdup(pool, errmsg);
+            }
 
             if (res->cb.rename) {
                 status = res->cb.rename(ldap, apr_ldap_status(err->rc),
-                                        matcheddn, (apr_ldap_control_t **)serverctrls,
+                                        matcheddn, controls,
                                         res->ctx, err);
             }
             else {
@@ -2200,18 +2739,23 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_process(apr_pool_t *pool,
             char *matcheddn = NULL;
             char *errmsg = NULL;
             LDAPControl **serverctrls = NULL;
+            apr_hash_t *controls = NULL;
             int rc;
 
             err->rc = ldap_parse_result(ldap->ld, res->message, &rc, &matcheddn, &errmsg,
                                         NULL, &serverctrls, 0);
 
-            err->rc = rc != LDAP_SUCCESS ? rc : err->rc;
-            err->msg = ldap_err2string(err->rc);
-            err->reason = "LDAP delete: ldap_parse_result()";
+            status = apr_ldap_control_parse(res->pool, ldap, serverctrls, &controls, err);
+
+            if (APR_SUCCESS == status) {
+                err->rc = err->rc != LDAP_SUCCESS ? err->rc : rc;
+                err->msg = ldap_err2string(err->rc);
+                err->reason = apr_pstrdup(pool, errmsg);
+            }
 
             if (res->cb.delete) {
                 status = res->cb.delete(ldap, apr_ldap_status(err->rc),
-                                        matcheddn, (apr_ldap_control_t **)serverctrls,
+                                        matcheddn, controls,
                                         res->ctx, err);
             }
             else {
@@ -2239,15 +2783,35 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_process(apr_pool_t *pool,
 
             /* handle extended operation */
 
+            char *matcheddn = NULL;
+            char *errmsg = NULL;
+            LDAPControl **serverctrls = NULL;
+            apr_hash_t *controls = NULL;
+            int rc;
+
             char *roid = NULL;
             struct berval *rd = NULL;
             apr_buffer_t rdata;
 
-            err->rc = ldap_parse_extended_result(ldap->ld, res->message, &roid,
-                                        &rd, 0);
+            /* parse the result to get any errors */
+            err->rc = ldap_parse_result(ldap->ld, res->message, &rc, &matcheddn, &errmsg,
+                            NULL, &serverctrls, 0);
 
-            err->msg = ldap_err2string(err->rc);
-            err->reason = "LDAP extended operation: ldap_parse_result()";
+            status = apr_ldap_control_parse(res->pool, ldap, serverctrls, &controls, err);
+
+            if (APR_SUCCESS == status) {
+                err->rc = err->rc != LDAP_SUCCESS ? err->rc : rc;
+                err->msg = ldap_err2string(err->rc);
+                err->reason = apr_pstrdup(pool, errmsg);
+            }
+
+            /* parse the extended result */
+            if (LDAP_SUCCESS == err->rc) {
+                err->rc = ldap_parse_extended_result(ldap->ld, res->message, &roid,
+                                            &rd, 0);
+
+                err->msg = ldap_err2string(err->rc);
+            }
 
             if (rd) {
                 apr_buffer_mem_set(&rdata, rd->bv_val, rd->bv_len);
@@ -2265,6 +2829,18 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_process(apr_pool_t *pool,
 
             apr_ldap_result_remove(ldap, res);
 
+            if (matcheddn) {
+                ldap_memfree(matcheddn);
+            }
+
+            if (errmsg) {
+                ldap_memfree(errmsg);
+            }
+
+            if (serverctrls) {
+                ldap_controls_free(serverctrls);
+            }
+
             break;
         }
         default:
@@ -2275,7 +2851,20 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_process(apr_pool_t *pool,
 
     /* we're done with this task, is there more work outstanding? */
     if (APR_SUCCESS == status && apr_skiplist_size(ldap->results)) {
-        return APR_WANT_READ;
+
+        /* Our subtle greedy ldap_result() might have read some extra
+         * results which will be sitting unprocessed. Try and process
+         * them here with a zero timeout. As soon as we get a timedout,
+         * that means greedy messages are processed and it is safe to
+         * poll for another read.
+         */
+
+        status = apr_ldap_result(pool, ldap, 0, err);
+
+        if (APR_ETIMEDOUT == status) {
+            /* buffers are empty, we're ready for next result */
+            return APR_WANT_READ;
+        }
     }
 
     /* otherwise we're done */
@@ -2297,6 +2886,8 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_result(apr_pool_t *pool,
 
     apr_status_t status = APR_SUCCESS;
 
+    int msgtype;
+
 #if APR_HAS_MICROSOFT_LDAPSDK
     LDAP_TIMEVAL tv, *tvptr;
 #else
@@ -2312,29 +2903,39 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_result(apr_pool_t *pool,
         tvptr = &tv;
     }
 
-    err->rc = ldap_result(ld, LDAP_RES_ANY, LDAP_MSG_ONE, tvptr, &msg);
-    if (err->rc == -1) {
+#if APR_HAS_MICROSOFT_LDAPSDK
+    /* The formal Microsoft definition of ldap_result() returns an
+     * unsigned long, where at the same time -1 is a possible
+     * return value. Perform two casts in an effort to keep the
+     * -1 from being mangled.
+     */
+    msgtype = (int)(LONG)ldap_result(ld, LDAP_RES_ANY,
+                                     LDAP_MSG_ONE, tvptr, &msg);
+#else
+    msgtype = ldap_result(ld, LDAP_RES_ANY, LDAP_MSG_ONE, tvptr, &msg);
+#endif
+    if (msgtype == -1) {
         err->reason = "LDAP: ldap_result() retrieval failed";
 
 // FIXME - trigger the skiplist now, we know this connection is toast
 
-#ifdef LDAP_OPT_ERROR_NUMBER
+#if APR_HAS_MICROSOFT_LDAPSDK
+        err->rc = LdapGetLastError();
+#elif defined(LDAP_OPT_ERROR_NUMBER)
         ldap_get_option(ld, LDAP_OPT_ERROR_NUMBER, &err->rc);
-#endif 
-#ifdef LDAP_OPT_RESULT_CODE
+#elif defined(LDAP_OPT_RESULT_CODE)
         ldap_get_option(ld, LDAP_OPT_RESULT_CODE, &err->rc);
 #endif 
         err->msg = ldap_err2string(err->rc);
 
         return apr_ldap_status(err->rc);
     }
-    else if (err->rc == 0) {
+    else if (msgtype == 0) {
         err->reason = "LDAP: ldap_result() timed out";
         err->rc = LDAP_TIMEOUT;
         err->msg = ldap_err2string(err->rc);
         return APR_ETIMEDOUT;
     }
-
 
 #if APR_HAS_MICROSOFT_LDAPSDK
     find.msgid = msg->lm_msgid;
@@ -2348,7 +2949,7 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_result(apr_pool_t *pool,
 
         /* we expect this message, fire off the relevant callback */
 
-        switch(err->rc) {
+        switch(msgtype) {
         case LDAP_RES_BIND: {
 
             /*
@@ -2544,7 +3145,17 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_result(apr_pool_t *pool,
 
     /* we're done with this task, is there more work outstanding? */
     if (APR_SUCCESS == status && apr_skiplist_size(ldap->results)) {
-        return APR_WANT_READ;
+
+        /* we have a subtle problem - ldap_result() is greedy, so if
+         * we return APR_WANT_READ here we may end up with a starved
+         * socket.
+         *
+         * Instead we return an APR_WANT_WRITE, which triggers
+         * apr_ldap_process(), which in turn calls us back with a
+         * zero timer, allowing us to process any subsequent greedy
+         * responses.
+         */
+        return APR_WANT_WRITE;
     }
 
     /* otherwise we're done */
@@ -2778,7 +3389,6 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_bind(apr_pool_t *pool, apr_ldap_t *ldap,
         /* No mechanism means we want a simple bind */
 
         const char *dn;
-        struct berval cred;
 
         apr_ldap_bind_interact_t interaction;
 
@@ -2818,31 +3428,58 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_bind(apr_pool_t *pool, apr_ldap_t *ldap,
             return payload.status;
         }
 
-        if (!apr_buffer_is_null(&interaction.result)) {
-            cred.bv_val = (char *)apr_buffer_mem(&interaction.result, NULL);
-            cred.bv_len = TO_BV_LEN(apr_buffer_len(&interaction.result));
-        } else {
-            cred.bv_val = "";
-            cred.bv_len = 0;
-        }
-
-        /*
-         * ldap_simple_bind() is deprecated, so use ldap_sasl_bind() instead. In this
-         * mode mechanism is null, the username is passed in the dn, and the
-         * password is passed as a buffer to cred.
-         */
 
 #if APR_HAS_MICROSOFT_LDAPSDK
-        err->rc = ldap_sasl_bind(ldap->ld, (char *)dn, NULL, &cred,
-                                 NULL, NULL, &msgid);
+
+        {
+            char *pwd = NULL;
+
+            if (!apr_buffer_is_null(&interaction.result)) {
+                pwd = apr_buffer_pstrdup(pool, &interaction.result);
+            }
+            else {
+                pwd = "";
+            }
+
+            msgid = ldap_simple_bind(ldap->ld, (char *)dn, pwd);
+
+            /* msgid is unsigned on Windows, and yet error is -1 */
+            if (msgid == (ULONG)-1) {
+                err->rc = LdapGetLastError();
+            }
+            else {
+                err->rc = LDAP_SUCCESS;
+            }
+
+        }
+
 #else
-        err->rc = ldap_sasl_bind(ldap->ld, dn, LDAP_SASL_SIMPLE, &cred,
-                                 NULL, NULL, &msgid);
+        {
+            struct berval cred;
+
+            if (!apr_buffer_is_null(&interaction.result)) {
+                cred.bv_val = (char *)apr_buffer_mem(&interaction.result, NULL);
+                cred.bv_len = TO_BV_LEN(apr_buffer_len(&interaction.result));
+            }
+            else {
+                cred.bv_val = "";
+                cred.bv_len = 0;
+            }
+
+            /*
+             * ldap_simple_bind() is deprecated, so use ldap_sasl_bind() instead. In this
+             * mode mechanism is null, the username is passed in the dn, and the
+             * password is passed as a buffer to cred.
+             */
+
+            err->rc = ldap_sasl_bind(ldap->ld, dn, LDAP_SASL_SIMPLE, &cred,
+                                     NULL, NULL, &msgid);
+        }
 #endif
 
         if (err->rc != LDAP_SUCCESS) {
             err->msg = ldap_err2string(err->rc);
-            err->reason = "LDAP: ldap_sasl_bind(SIMPLE) failed";
+            err->reason = "LDAP: simple bind failed";
             return apr_ldap_status(err->rc);
         }
         else {
@@ -2909,6 +3546,133 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_bind(apr_pool_t *pool, apr_ldap_t *ldap,
         else {
             err->msg = ldap_err2string(err->rc);
             err->reason = "LDAP: ldap_sasl_interactive_bind() failed";
+            return apr_ldap_status(err->rc);
+        }
+
+#elif APR_HAS_MICROSOFT_LDAPSDK
+
+        LDAPControl **serverctrls = NULL;
+        apr_hash_t *controls = NULL;
+
+        struct berval cred;
+
+        /* until further notice */
+        cred.bv_val = "";
+        cred.bv_len = 0;
+
+        /* No distinguished name is a SASL bind */
+
+        memset(err, 0, sizeof(*err));
+
+        /* windows left out all the supporting infrastructure for async
+         * binds, so we're doomed to make a synchronous bind at this
+         * point.
+         */
+
+        if (strcasecmp(mech, "GSS-SPNEGO") == 0) {
+            err->rc = ldap_bind_s(ldap->ld, NULL,
+                                  NULL,
+                                  LDAP_AUTH_NEGOTIATE);
+        }
+
+        else if (strcasecmp(mech, "EXTERNAL") == 0) {
+
+            apr_status_t status;
+
+            apr_ldap_bind_interact_t interaction;
+            memset(&interaction, 0, sizeof(interaction));
+
+            interaction.id = APR_LDAP_INTERACT_USER; /* authzid */
+            interaction.prompt = "Authorisation ID";
+
+            if (payload.interact) {
+                status = payload.interact(ldap, 0, &interaction, payload.ctx);
+                if (status != APR_SUCCESS) {
+                    return status;
+                }
+                if (!apr_buffer_is_null(&interaction.result)) {
+                    cred.bv_val = (char *)apr_buffer_mem(&interaction.result, NULL);
+                    cred.bv_len = TO_BV_LEN(apr_buffer_len(&interaction.result));
+                }
+            }
+
+            err->rc = ldap_sasl_bind_s(ldap->ld, "", "EXTERNAL", &cred, NULL, NULL, NULL);
+        }
+
+        /* PLAIN (RFC 4616) - single step: [authzid] \0 [authcid] \0 [passwd] */
+        else if (apr_strnatcasecmp(mech, "PLAIN") == 0) {
+
+            apr_ldap_bind_interact_t authz, authc, pass;
+            const char *z = "", *c = "", *p = "";
+            apr_size_t zlen = 0, clen = 0, plen = 0, total;
+            char *buf;
+
+            apr_status_t status;
+
+            if (!payload.interact) {
+                return APR_EINVAL;
+            }
+
+            memset(&authz, 0, sizeof(authz));
+            authz.id = APR_LDAP_INTERACT_USER;
+            authz.prompt = "Authorisation ID";
+            status = payload.interact(ldap, 0, &authz, payload.ctx);
+            if (status != APR_SUCCESS) {
+                return status;
+            }
+            if (!apr_buffer_is_null(&authz.result)) {
+                z = (const char *)apr_buffer_mem(&authz.result, &zlen);
+            }
+
+            memset(&authc, 0, sizeof(authc));
+            authc.id = APR_LDAP_INTERACT_AUTHNAME;
+            authc.prompt = "Authentication ID";
+            status = payload.interact(ldap, 0, &authc, payload.ctx);
+            if (status != APR_SUCCESS) {
+                return status;
+            }
+            if (!apr_buffer_is_null(&authc.result)) {
+                c = (const char *)apr_buffer_mem(&authc.result, &clen);
+            }
+
+            memset(&pass, 0, sizeof(pass));
+            pass.id = APR_LDAP_INTERACT_PASS;
+            pass.prompt = "Password";
+            status = payload.interact(ldap, 0, &pass, payload.ctx);
+            if (status != APR_SUCCESS) {
+                return status;
+            }
+            if (!apr_buffer_is_null(&pass.result)) {
+                p = (const char *)apr_buffer_mem(&pass.result, &plen);
+            }
+
+            total = zlen + 1 + clen + 1 + plen;
+            buf = apr_palloc(pool, total);
+            if (!buf) {
+                return APR_ENOMEM;
+            }
+
+            memcpy(buf, z, zlen);
+            buf[zlen] = '\0';
+            memcpy(buf + zlen + 1, c, clen);
+            buf[zlen + 1 + clen] = '\0';
+            memcpy(buf + zlen + 1 + clen + 1, p, plen);
+
+            cred.bv_val = buf;
+            cred.bv_len = TO_BV_LEN(total);
+
+            err->rc = ldap_sasl_bind_s(ldap->ld, "", "PLAIN", &cred, NULL, NULL, NULL);
+        }
+
+        err->msg = ldap_err2string(err->rc);
+        err->reason = apr_pstrdup(pool, mech);
+
+        /* we got a response, send the news, good or bad */
+        if (bind_cb) {
+            return bind_cb(ldap, apr_ldap_status(err->rc),
+                         NULL, NULL, bind_ctx, err);
+        }
+        else {
             return apr_ldap_status(err->rc);
         }
 
