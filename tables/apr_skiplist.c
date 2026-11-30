@@ -212,6 +212,20 @@ static apr_status_t skiplist_put_node(apr_skiplist *sl, apr_skiplistnode *m)
     return skiplist_qpush(&sl->nodes_q, m);
 }
 
+static apr_uint32_t skiplisti_seed(const apr_skiplist *sl)
+{
+    apr_uint32_t seed;
+
+#if APR_HAS_RANDOM
+    if (apr_generate_random_bytes((unsigned char *)&seed, sizeof seed)
+            != APR_SUCCESS)
+#endif
+    {
+        seed = (apr_uint32_t)((apr_uintptr_t)sl >> 4) ^ 0x9e3779b9;
+    }
+    return seed ? seed : 1;   /* xorshift32 must not start at 0 */
+}
+
 static apr_status_t skiplisti_init(apr_skiplist **s, apr_pool_t *p)
 {
     apr_skiplist *sl;
@@ -226,10 +240,7 @@ static apr_status_t skiplisti_init(apr_skiplist **s, apr_pool_t *p)
             return APR_ENOMEM;
         }
     }
-    sl->randstate = (apr_uint32_t)((apr_uintptr_t)sl >> 4) ^ 0x9e3779b9;
-    if (!sl->randstate) {
-        sl->randstate = 1;
-    }
+    sl->randstate = skiplisti_seed(sl);
     *s = sl;
     return APR_SUCCESS;
 }
