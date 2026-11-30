@@ -47,6 +47,8 @@ struct apr_skiplist {
     apr_skiplist_q nodes_q,
                    stack_q;
     apr_pool_t *pool;
+    apr_uint32_t randstate;
+    int randbits;
 };
 
 struct apr_skiplistnode {
@@ -60,15 +62,20 @@ struct apr_skiplistnode {
     apr_skiplist *sl;
 };
 
-static int get_b_rand(void)
+/* One random bit for the height of a new node. The state is per list (and
+ * not rand()'s) so that lists used by different threads share nothing. */
+static int get_b_rand(apr_skiplist *sl)
 {
-    static int ph = 32;         /* More bits than we will ever use */
-    static int randseq;
-    if (ph > 31) {              /* Num bits in return of rand() */
-        ph = 0;
-        randseq = rand();
+    if (sl->randbits == 0) {
+        apr_uint32_t x = sl->randstate;    /* xorshift32 */
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        sl->randstate = x;
+        sl->randbits = 32;
     }
-    return randseq & (1 << ph++);
+    sl->randbits--;
+    return (sl->randstate >> sl->randbits) & 1;
 }
 
 typedef struct {
@@ -218,6 +225,10 @@ static apr_status_t skiplisti_init(apr_skiplist **s, apr_pool_t *p)
         if (!sl) {
             return APR_ENOMEM;
         }
+    }
+    sl->randstate = (apr_uint32_t)((apr_uintptr_t)sl >> 4) ^ 0x9e3779b9;
+    if (!sl->randstate) {
+        sl->randstate = 1;
     }
     *s = sl;
     return APR_SUCCESS;
@@ -445,12 +456,12 @@ static apr_skiplistnode *insert_compare(apr_skiplist *sl, void *data,
 
     ch = skiplist_height(sl);
     if (sl->preheight) {
-        while (nh < sl->preheight && get_b_rand()) {
+        while (nh < sl->preheight && get_b_rand(sl)) {
             nh++;
         }
     }
     else {
-        while (nh <= ch && get_b_rand()) {
+        while (nh <= ch && get_b_rand(sl)) {
             nh++;
         }
     }
