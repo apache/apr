@@ -85,15 +85,18 @@ static apr_status_t free_localheap(void *heap) {
     return APR_SUCCESS;
 }
 
-static apr_gid_t worldid = NULL;
+typedef struct {
+    BYTE  Revision;
+    BYTE  SubAuthorityCount;
+    SID_IDENTIFIER_AUTHORITY IdentifierAuthority;
+    DWORD SubAuthority[SID_MAX_SUB_AUTHORITIES];
+} static_sid_t;
 
-static void free_world(void)
+static SID world_sid =
 {
-    if (worldid) {
-        FreeSid(worldid);
-        worldid = NULL;
-    }
-}
+    SID_REVISION, 1, SECURITY_WORLD_SID_AUTHORITY,
+    { SECURITY_WORLD_RID }
+};
 
 /* Left bit shifts from World scope to given scope */
 typedef enum prot_scope_e {
@@ -142,14 +145,6 @@ static void resolve_prot(apr_finfo_t *finfo, apr_int32_t wanted, PACL dacl)
      * This function is only invoked for WinNT,
      * there is no reason for os_level testing here.
      */
-    if ((wanted & APR_FINFO_WPROT) && !worldid) {
-        SID_IDENTIFIER_AUTHORITY SIDAuth = {SECURITY_WORLD_SID_AUTHORITY};
-        if (AllocateAndInitializeSid(&SIDAuth, 1, SECURITY_WORLD_RID,
-                                     0, 0, 0, 0, 0, 0, 0, &worldid))
-            atexit(free_world);
-        else
-            worldid = NULL;
-    }
     if ((wanted & APR_FINFO_UPROT) && (finfo->valid & APR_FINFO_USER)) {
         ident.TrusteeType = TRUSTEE_IS_USER;
         ident.ptstrName = finfo->user;
@@ -175,9 +170,9 @@ static void resolve_prot(apr_finfo_t *finfo, apr_int32_t wanted, PACL dacl)
             finfo->valid |= APR_FINFO_GPROT;
         }
     }
-    if ((wanted & APR_FINFO_WPROT) && (worldid)) {
+    if ((wanted & APR_FINFO_WPROT)) {
         ident.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
-        ident.ptstrName = worldid;
+        ident.ptstrName = (PSID) &world_sid;
         if (GetEffectiveRightsFromAclW(dacl, &ident, &acc) == ERROR_SUCCESS) {
             finfo->protection |= convert_prot(acc, prot_scope_world);
             finfo->valid |= APR_FINFO_WPROT;
