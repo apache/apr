@@ -117,7 +117,7 @@ APR_DECLARE(apr_interval_time_t) apr_time_monotonic(void)
     LARGE_INTEGER now;
 
     if (!qpc_freq) {
-        return (apr_interval_time_t)GetTickCount64() * 1000;
+        return apr_time_from_msec(GetTickCount64());
     }
 
     /* Can't fail once QueryPerformanceFrequency() succeeded */
