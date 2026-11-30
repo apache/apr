@@ -1115,6 +1115,50 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_option_set(apr_pool_t *pool, apr_ldap_t 
         break;
 #endif
 
+    case APR_LDAP_OPT_TLS_URIS: {
+#if defined(LDAP_OPT_X_TLS_URIS)
+
+        apr_array_header_t *tlsuris = invalue->tlsuris;
+        int i = 0;
+
+        char **uris = apr_pcalloc(pool, (tlsuris->nelts + 1) * sizeof(char *));
+
+        for (i = 0; i < tlsuris->nelts; i++) {
+            uris[i] = APR_ARRAY_IDX(tlsuris, i, char *);
+        }
+
+        rc = ldap_set_option(ldap ? ldap->ld : NULL, LDAP_OPT_X_TLS_URIS, uris);
+
+        break;
+#else
+        result->reason = "LDAP: TLS certificate URIs not yet supported by APR on this "
+            "LDAP SDK";
+        result->rc = LDAP_UNWILLING_TO_PERFORM;
+        return APR_ENOTIMPL;
+#endif
+    }
+    case APR_LDAP_OPT_TLS_CACERTURIS: {
+#if defined(LDAP_OPT_X_TLS_CACERTURIS)
+
+        apr_array_header_t *tlscacerturis = invalue->tlscacerturis;
+        int i = 0;
+
+        char **uris = apr_pcalloc(pool, (tlscacerturis->nelts + 1) * sizeof(char *));
+
+        for (i = 0; i < tlscacerturis->nelts; i++) {
+            uris[i] = APR_ARRAY_IDX(tlscacerturis, i, char *);
+        }
+
+        rc = ldap_set_option(ldap ? ldap->ld : NULL, LDAP_OPT_X_TLS_CACERTURIS, uris);
+
+        break;
+#else
+        result->reason = "LDAP: TLS CA certificate URIs not yet supported by APR on this "
+            "LDAP SDK";
+        result->rc = LDAP_UNWILLING_TO_PERFORM;
+        return APR_ENOTIMPL;
+#endif
+    }
     case APR_LDAP_OPT_TLS_CERT:
         rc = option_set_cert(ldap ? ldap->ld : NULL, invalue->certs, result);
         break;
@@ -1264,6 +1308,30 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_connect(apr_pool_t *pool,
         if (err->rc != LDAP_SUCCESS) {
             err->msg = ldap_err2string(err->rc);
             err->reason = "LDAP: Could not set network timeout";
+            return APR_EINVAL;
+        }
+    }
+#endif
+
+#if APR_HAS_OPENLDAP_LDAPSDK
+    {
+        /*
+         * OpenLDAP has a chicken and egg problem. The ldap_initialize() call
+         * that creates the LDAP context also sets the TLS context based on
+         * whether the URI of the LDAP server is ldaps: or not.
+         *
+         * If subsequent updates to that TLS context have been made by
+         * setting certificate URIs and setting verification modes, none of
+         * them will have any effect unless the TLS context is replaced
+         * using LDAP_OPT_X_TLS_NEWCTX.
+         *
+         * We do this just before ldap_connect().
+         */
+        int is_server = 0;
+        err->rc = ldap_set_option(ld, LDAP_OPT_X_TLS_NEWCTX, &is_server);
+        if (err->rc != LDAP_SUCCESS) {
+            err->msg = ldap_err2string(err->rc);
+            err->reason = "LDAP: Could not refresh TLS context";
             return APR_EINVAL;
         }
     }

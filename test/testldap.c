@@ -40,6 +40,11 @@
   * - TESTLDAPS=ldaps://ssl.server:636
   * - TESTLDAPI=/tmp/slapd-server.socket
   *
+  * Digital certificates:
+  *
+  * - TESTLDAPTLSURI="pkcs11:type=cert pkcs11:type=private"
+  * - TESTLDAPTLSCACERTURI=pkcs11:
+  *
   * Simple bind:
   *
   * - TESTLDAP_DN=cn=Directory Manager
@@ -1515,6 +1520,9 @@ static void test_ldaps(abts_case *tc, void *data)
     apr_ldap_opt_t opt;
     apr_status_t status;
 
+    const char *tlsuri = getenv("TESTLDAPTLSURI");
+    const char *tlscacerturi = getenv("TESTLDAPTLSCACERTURI");
+
     const char *testldaps = getenv("TESTLDAPS");
 
     if (!testldaps) {
@@ -1534,7 +1542,45 @@ static void test_ldaps(abts_case *tc, void *data)
     status = apr_ldap_option_set(pool, ldap, APR_LDAP_OPT_URI, &opt, &err);
 
     if (status == APR_SUCCESS) {
-        add_ldap_certs(tc);
+
+        if (tlsuri) {
+            char *last = NULL;
+            char *tok;
+        
+            opt.tlsuris = apr_array_make(p, 1, sizeof(const char *));
+
+            for (tok = apr_strtok(apr_pstrdup(pool, tlsuri), " ", &last);
+                 tok != NULL;
+                 tok = apr_strtok(NULL, " ", &last)) {
+                APR_ARRAY_PUSH(opt.tlsuris, char *) = tok;
+            }
+
+            status = apr_ldap_option_set(pool, ldap, APR_LDAP_OPT_TLS_URIS, &opt, &err);
+            ABTS_TRUE(tc, status == APR_SUCCESS);
+
+            opt.verify = APR_LDAP_VERIFY_ON;
+            status = apr_ldap_option_set(pool, ldap, APR_LDAP_OPT_VERIFY_CERT, &opt, &err);
+            ABTS_TRUE(tc, status == APR_SUCCESS);
+        }
+        else {
+            add_ldap_certs(tc);
+        }
+
+        if (tlscacerturi) {
+            char *last = NULL;
+            char *tok;
+
+            opt.tlscacerturis = apr_array_make(p, 1, sizeof(const char *));
+            
+            for (tok = apr_strtok(apr_pstrdup(pool, tlscacerturi), " ", &last);
+                 tok != NULL;
+                 tok = apr_strtok(NULL, " ", &last)) {
+                APR_ARRAY_PUSH(opt.tlscacerturis, char *) = tok;
+            }
+
+            status = apr_ldap_option_set(pool, ldap, APR_LDAP_OPT_TLS_CACERTURIS, &opt, &err);
+            ABTS_TRUE(tc, status == APR_SUCCESS);
+        }
 
         test_ldap_connection(tc, pool, ldap, "EXTERNAL", bind_interact_external);
         test_ldap_connection(tc, pool, ldap, "PLAIN", bind_interact_plain);

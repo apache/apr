@@ -606,6 +606,19 @@ typedef enum {
  * @see apr_ldap_option_set
  */
 #define APR_LDAP_OPT_TIMEOUT 0x5002
+/**
+ * Certificate and key at the given URIs.
+ * @see apr_ldap_option_get
+ * @see apr_ldap_option_set
+ */
+#define APR_LDAP_OPT_TLS_URIS       0x601c
+/**
+ * CA Certificate at the given URIs.
+ * @see apr_ldap_option_get
+ * @see apr_ldap_option_set
+ */
+#define APR_LDAP_OPT_TLS_CACERTURIS 0x601d
+
 
 /**
  * CA certificate type unknown
@@ -698,6 +711,7 @@ typedef enum {
  * @see apr_ldap_opt_tls_cert_t
  */
 #define APR_LDAP_KEY_TYPE_URI       17
+
 
 
 
@@ -823,6 +837,18 @@ typedef union apr_ldap_opt_t {
      * @see APR_LDAP_OPT_VERIFY_CERT
      */
     apr_ldap_verify_e verify;
+    /**
+     * TLS certificate URIs
+     *
+     * @see APR_LDAP_OPT_TLS_URIS
+     */
+    apr_array_header_t *tlsuris;
+    /**
+     * TLS CA certificate URIs
+     *
+     * @see APR_LDAP_OPT_TLS_CACERTURIS
+     */
+    apr_array_header_t *tlscacerturis;
     /**
      * Alias dereference
      *
