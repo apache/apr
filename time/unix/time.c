@@ -97,11 +97,18 @@ APR_DECLARE(apr_interval_time_t) apr_time_monotonic(void)
     t = ((apr_uint64_t)ticks.ulHi << 32) | ticks.ulLo;
     return apr_time_make(t / timer_freq,
                          t % timer_freq * APR_USEC_PER_SEC / timer_freq);
-#elif defined(HAVE_CLOCK_MONOTONIC)
+#elif defined(HAVE_CLOCK_BOOTTIME) || defined(HAVE_CLOCK_MONOTONIC)
     struct timespec ts = {0, 0};
 
-    /* Checked by configure: it can't fail */
+    /* Checked by configure: it can't fail.  CLOCK_BOOTTIME counts the time
+     * suspended (a network peer doesn't pause meanwhile), CLOCK_MONOTONIC
+     * does or not depending on the system.
+     */
+#if defined(HAVE_CLOCK_BOOTTIME)
+    (void)clock_gettime(CLOCK_BOOTTIME, &ts);
+#else
     (void)clock_gettime(CLOCK_MONOTONIC, &ts);
+#endif
     return apr_time_make(ts.tv_sec, ts.tv_nsec / 1000);
 #else
     return (apr_interval_time_t)apr_time_now();
