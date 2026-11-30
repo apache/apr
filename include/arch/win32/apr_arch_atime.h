@@ -23,6 +23,9 @@
 #include <time.h>
 #endif
 
+/* Choose apr_time_monotonic()'s clock (apr_initialize()) */
+void apr__time_init(void);
+
 struct atime_t {
     apr_pool_t *cntxt;
     apr_time_t currtime;

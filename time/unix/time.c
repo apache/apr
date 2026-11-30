@@ -68,28 +68,43 @@ APR_DECLARE(apr_time_t) apr_time_now(void)
     return tv.tv_sec * (apr_time_t)APR_USEC_PER_SEC + (apr_time_t)tv.tv_usec;
 }
 
-APR_DECLARE(apr_time_t) apr_time_monotonic(void)
+#if defined(OS2)
+/* The timer's frequency (ticks per second), 0 if not available
+ * (apr_time_now() then)
+ */
+static ULONG timer_freq;
+#endif
+
+void apr__time_init(void)
 {
 #if defined(OS2)
-    /* The timer's ticks at its frequency (per second) */
+    if (DosTmrQueryFreq(&timer_freq)) {
+        timer_freq = 0;
+    }
+#endif
+}
+
+APR_DECLARE(apr_interval_time_t) apr_time_monotonic(void)
+{
+#if defined(OS2)
     QWORD ticks = {0, 0};
-    ULONG freq = 0;
     apr_uint64_t t;
 
-    if (DosTmrQueryFreq(&freq) || !freq) {
-        return 0;
+    if (!timer_freq) {
+        return (apr_interval_time_t)apr_time_now(); /* no timer */
     }
     (void)DosTmrQueryTime(&ticks);
     t = ((apr_uint64_t)ticks.ulHi << 32) | ticks.ulLo;
-    return (apr_time_t)(t / freq * APR_USEC_PER_SEC + t % freq * APR_USEC_PER_SEC / freq);
+    return apr_time_make(t / timer_freq,
+                         t % timer_freq * APR_USEC_PER_SEC / timer_freq);
 #elif defined(HAVE_CLOCK_MONOTONIC)
     struct timespec ts = {0, 0};
 
     /* Checked by configure: it can't fail */
     (void)clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec * (apr_time_t)APR_USEC_PER_SEC + (apr_time_t)(ts.tv_nsec / 1000);
+    return apr_time_make(ts.tv_sec, ts.tv_nsec / 1000);
 #else
-    return apr_time_now();
+    return (apr_interval_time_t)apr_time_now();
 #endif
 }
 

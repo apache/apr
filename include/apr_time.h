@@ -92,8 +92,9 @@ APR_DECLARE(apr_time_t) apr_time_now(void);
  *         it never jumps with changes of the system time
  * @remark Where APR_HAS_MONOTONIC_TIME is 0 no monotonic clock is used, this
  *         is apr_time_now().
+ * @remark The clock is chosen by apr_initialize(), to be called first.
  */
-APR_DECLARE(apr_time_t) apr_time_monotonic(void);
+APR_DECLARE(apr_interval_time_t) apr_time_monotonic(void);
 
 /** @see apr_time_exp_t */
 typedef struct apr_time_exp_t apr_time_exp_t;

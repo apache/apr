@@ -298,7 +298,7 @@ static void test_2038(abts_case *tc, void *data)
  */
 static void test_monotonic(abts_case *tc, void *data)
 {
-    apr_time_t t0, t1, t2;
+    apr_interval_time_t t0, t1, t2;
     int i;
 
     t0 = t1 = apr_time_monotonic();
