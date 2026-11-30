@@ -116,18 +116,17 @@ APR_DECLARE(apr_interval_time_t) apr_time_monotonic(void)
 {
     LARGE_INTEGER now;
 
-    if (!qpc_freq) {
+    if (qpc_freq && QueryPerformanceCounter(&now)) {
+        /* Whole seconds, then the remainder's microseconds, so that the
+         * multiplication can't overflow
+        */
+        return apr_time_make(now.QuadPart / qpc_freq,
+                             now.QuadPart % qpc_freq * APR_USEC_PER_SEC / qpc_freq);
+    }
+    else {
+        /* Fallback to GetTickCount64() otherwise. */
         return apr_time_from_msec(GetTickCount64());
     }
-
-    /* Can't fail once QueryPerformanceFrequency() succeeded */
-    (void)QueryPerformanceCounter(&now);
-
-    /* Whole seconds, then the remainder's microseconds, so that the
-     * multiplication can't overflow
-     */
-    return apr_time_make(now.QuadPart / qpc_freq,
-                         now.QuadPart % qpc_freq * APR_USEC_PER_SEC / qpc_freq);
 }
 
 APR_DECLARE(apr_status_t) apr_time_exp_gmt(apr_time_exp_t *result,
