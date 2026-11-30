@@ -23,6 +23,7 @@
 #include "apr_poll.h"
 #include "apr_time.h"
 #include "apr_portable.h"
+#include "apr_atomic.h"
 #include "apr_arch_file_io.h"
 #include "apr_arch_networkio.h"
 #include "apr_arch_poll_private.h"
@@ -216,6 +217,7 @@ static apr_status_t impl_pollset_create(apr_pollset_t *pollset,
         return APR_ENOTIMPL;
     }
 #endif
+
 #ifdef FD_SETSIZE
     if (size > FD_SETSIZE) {
         pollset->p = NULL;
@@ -242,6 +244,30 @@ static apr_status_t impl_pollset_create(apr_pollset_t *pollset,
         pollset->p->poll_query = apr_palloc(p, size * sizeof(apr_pollfd_t));
     }
 #endif
+
+    if (flags & APR_POLLSET_WAKEABLE) {
+
+        apr_status_t rv;
+
+#if WAKEUP_USES_PIPE
+        /* Create wakeup pipe */
+        if ((rv = apr_poll_create_wakeup_pipe(pollset->pool, &pollset->wakeup_pfd,
+                                              pollset->wakeup_pipe))
+                != APR_SUCCESS) {
+            return rv;
+        }
+#else
+        /* Create wakeup socket */
+        if ((rv = apr_poll_create_wakeup_socket(pollset->pool, &pollset->wakeup_pfd,
+                                                pollset->wakeup_socket))
+            != APR_SUCCESS) {
+            return rv;
+        }
+#endif
+        if ((rv = apr_pollset_add(pollset, &pollset->wakeup_pfd)) != APR_SUCCESS) {
+            return rv;
+        }
+    }
 
     return APR_SUCCESS;
 }
@@ -591,6 +617,36 @@ static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
     return rv;
 }
 
+static apr_status_t impl_pollset_wakeup(apr_pollset_t *pollset)
+{
+    if (!(pollset->flags & APR_POLLSET_WAKEABLE))
+        return APR_EINIT;
+
+    if (apr_atomic_cas32(&pollset->wakeup_set, 1, 0) == 0) {
+#if WAKEUP_USES_PIPE
+        return apr_file_putc(1, pollset->wakeup_pipe[1]);
+#else
+        apr_size_t len = 1;
+        return apr_socket_send(pollset->wakeup_socket[1], "\1", &len);
+#endif
+    }
+
+    return APR_SUCCESS;
+}
+
+static apr_status_t impl_pollset_cleanup(apr_pollset_t *pollset)
+{
+    if (pollset->flags & APR_POLLSET_WAKEABLE) {
+#if WAKEUP_USES_PIPE
+        apr_poll_close_wakeup_pipe(pollset->wakeup_pipe);
+#else
+        apr_poll_close_wakeup_socket(pollset->wakeup_socket);
+#endif
+    }
+
+    return APR_SUCCESS;
+}
+
 /* The reqevents honored (apr_poll_method_options()) */
 #define SELECT_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT | APR_POLLONESHOT)
 
@@ -599,9 +655,10 @@ static const apr_pollset_provider_t impl = {
     impl_pollset_add,
     impl_pollset_remove,
     impl_pollset_poll,
+    impl_pollset_wakeup,
     NULL,
     impl_pollset_poller_poll,
-    NULL,
+    impl_pollset_cleanup,
     "select",
     APR_POLLSET_SELECT,
     SELECT_OPTIONS
