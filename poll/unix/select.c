@@ -171,6 +171,8 @@ struct apr_pollset_private_t
     apr_pollfd_t *poll_query;
     /* number of threads in select(), to wake them up on add */
     apr_uint32_t polling;
+    /* number of removals, for poll_error() (only compared, wraps) */
+    apr_uint32_t nremovals;
 #endif
 };
 
@@ -357,6 +359,9 @@ static apr_status_t impl_pollset_remove(apr_pollset_t * pollset,
         if (descriptor->desc.s == pollset->p->query_set[i].desc.s) {
             /* Found an instance of the fd: remove this and any other copies */
             apr_uint32_t dst = i;
+#if APR_HAS_THREADS
+            pollset->p->nremovals++;
+#endif
             apr_uint32_t old_nelts = pollset->nelts;
             pollset->nelts--;
             for (i++; i < old_nelts; i++) {
@@ -477,6 +482,24 @@ static apr_int32_t get_results(apr_pollset_t *pollset,
     return j;
 }
 
+
+/* The error of a failed select(): APR_EINTR, as apr_pollset_remove()
+ * allows, if it's for a descriptor removed from the APR_POLLSET_THREADSAFE
+ * pollset and closed while polled (EBADF, or WSAENOTSOCK on Windows), the
+ * caller then polls the new set.  With the pollset locked.
+ */
+static apr_status_t poll_error(apr_pollset_t *pollset, apr_uint32_t nremovals)
+{
+    apr_status_t rv = apr_get_netos_error();
+#if APR_HAS_THREADS
+    if ((APR_STATUS_IS_ENOTSOCK(rv) || APR_STATUS_IS_EBADF(rv))
+        && pollset->p->nremovals != nremovals) {
+        rv = APR_EINTR;
+    }
+#endif
+    return rv;
+}
+
 static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
                                       apr_interval_time_t timeout,
                                       apr_int32_t *num,
@@ -487,6 +510,7 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
     apr_pollfd_t *query = pollset->p->query_set;
     apr_uint32_t nelts;
     apr_status_t rv = APR_SUCCESS;
+    apr_uint32_t nremovals = 0;
 
     *num = 0;
 
@@ -501,6 +525,7 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
         query = pollset->p->poll_query;
         memcpy(query, pollset->p->query_set, nelts * sizeof(*query));
         pollset->p->polling++;
+        nremovals = pollset->p->nremovals;
     }
 #endif
     pollset_unlock(pollset);
@@ -514,7 +539,7 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
     }
 #endif
     if (rs < 0) {
-        rv = apr_get_netos_error();
+        rv = poll_error(pollset, nremovals);
     }
     else if (rs == 0) {
         rv = APR_TIMEUP;
@@ -549,6 +574,7 @@ static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
     fd_set readset, writeset, exceptset;
     int rs, maxfd;
     apr_status_t rv;
+    apr_uint32_t nremovals = 0;
 
     pollset_lock(pollset);
     maxfd = pollset->p->maxfd;
@@ -557,6 +583,7 @@ static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
     memcpy(&exceptset, &(pollset->p->exceptset), sizeof(fd_set));
 #if APR_HAS_THREADS
     pollset->p->polling++;
+    nremovals = pollset->p->nremovals;
 #endif
     pollset_unlock(pollset);
 
@@ -567,7 +594,7 @@ static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
     pollset->p->polling--;
 #endif
     if (rs < 0) {
-        rv = apr_get_netos_error();
+        rv = poll_error(pollset, nremovals);
     }
     else if (rs == 0) {
         rv = APR_TIMEUP;

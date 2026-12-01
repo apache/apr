@@ -1521,6 +1521,112 @@ static void pollset_threadsafe(abts_case *tc, void *data)
         ABTS_NOT_IMPL(tc, "APR_POLLSET_THREADSAFE not supported");
     }
 }
+
+struct remove_close_poller {
+    apr_pollset_t *pollset;
+    apr_pollset_poller_t *poller; /* else apr_pollset_poll() */
+    volatile int stop;
+    apr_status_t failed;
+};
+
+static void * APR_THREAD_FUNC remove_close_poll(apr_thread_t *thd, void *data)
+{
+    struct remove_close_poller *poller = data;
+    const apr_pollfd_t *descriptors;
+    apr_int32_t num;
+    apr_status_t rv;
+
+    while (!poller->stop) {
+        if (poller->poller) {
+            rv = apr_pollset_poller_poll(poller->poller,
+                                         apr_time_from_msec(10), &num,
+                                         &descriptors);
+        }
+        else {
+            rv = apr_pollset_poll(poller->pollset, apr_time_from_msec(10),
+                                  &num, &descriptors);
+        }
+        if (rv != APR_SUCCESS && rv != APR_EINTR && !APR_STATUS_IS_TIMEUP(rv)
+            && poller->failed == APR_SUCCESS) {
+            poller->failed = rv;
+        }
+    }
+    apr_thread_exit(thd, APR_SUCCESS);
+    return NULL;
+}
+
+/* Sockets added to a THREADSAFE pollset of method m, then removed and closed
+ * while other threads poll it (with apr_pollset_poll(), and a poller where
+ * supported): the polls don't fail (APR_EINTR at worst).
+ */
+static void remove_close_method(abts_case *tc, apr_pollset_method_e m, int *n)
+{
+    struct remove_close_poller pollers[2];
+    apr_thread_t *thds[2];
+    apr_status_t rv, retval;
+    apr_pollset_t *pollset;
+    apr_pollfd_t pfd;
+    int i, nthds = 0;
+
+    rv = apr_pollset_create_ex(&pollset, 4, p,
+                               APR_POLLSET_THREADSAFE | APR_POLLSET_NOCOPY |
+                               APR_POLLSET_NODEFAULT, m);
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+    ++*n;
+
+    memset(pollers, 0, sizeof(pollers));
+    for (i = 0; i < 2; i++) {
+        pollers[i].pollset = pollset;
+        if (i == 1) {
+            rv = apr_pollset_poller_create(&pollers[i].poller, pollset, 4, p);
+            if (rv != APR_SUCCESS) {
+                break;
+            }
+        }
+        rv = apr_thread_create(&thds[i], NULL, remove_close_poll, &pollers[i],
+                               p);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        nthds++;
+    }
+
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.desc_type = APR_POLL_SOCKET;
+    pfd.reqevents = APR_POLLIN;
+    for (i = 0; i < 200; i++) {
+        apr_socket_t *rd, *wr;
+
+        make_socket_pair(tc, &rd, &wr);
+        pfd.desc.s = rd;
+        rv = apr_pollset_add(pollset, &pfd);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        apr_sleep(apr_time_from_msec(1)); /* let them poll it */
+        rv = apr_pollset_remove(pollset, &pfd);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        apr_socket_close(rd);
+        apr_socket_close(wr);
+    }
+
+    for (i = 0; i < nthds; i++) {
+        pollers[i].stop = 1;
+        apr_thread_join(&retval, thds[i]);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, pollers[i].failed);
+    }
+    apr_pollset_destroy(pollset);
+}
+
+static void pollset_threadsafe_remove_close(abts_case *tc, void *data)
+{
+    int i, n = 0;
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        remove_close_method(tc, pollset_methods[i], &n);
+    }
+    if (!n) {
+        ABTS_NOT_IMPL(tc, "APR_POLLSET_THREADSAFE not supported");
+    }
+}
 #endif
 
 static void poller_method(abts_case *tc, apr_pollset_method_e m,
@@ -1949,6 +2055,7 @@ abts_suite *testpoll(abts_suite *suite)
     abts_run_test(suite, pollset_edge_oneshot, NULL);
 #if APR_HAS_THREADS
     abts_run_test(suite, pollset_threadsafe, NULL);
+    abts_run_test(suite, pollset_threadsafe_remove_close, NULL);
 #endif
     abts_run_test(suite, pollset_poller, NULL);
     abts_run_test(suite, methods_options, NULL);
