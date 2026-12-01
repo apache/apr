@@ -690,8 +690,9 @@ static DWORD get_file_type(DWORD device_type)
     }
 }
 
-static apr_status_t resolve_ident(apr_finfo_t *finfo, const WCHAR *wfname,
-                                  apr_int32_t wanted, apr_pool_t *pool)
+static apr_status_t resolve_ident(apr_finfo_t *finfo, const char *fname,
+                                  const WCHAR *wfname, apr_int32_t wanted,
+                                  apr_pool_t *pool)
 {
     HANDLE filehand;
     apr_status_t rv;
@@ -736,9 +737,20 @@ static apr_status_t resolve_ident(apr_finfo_t *finfo, const WCHAR *wfname,
     if (rv != APR_SUCCESS)
         return rv;
 
+    memset(finfo, '\0', sizeof(*finfo));
+    finfo->pool = pool;
+    finfo->fname = apr_pstrdup(pool, fname);
+
     rv = get_file_info_byhandle(finfo, wanted, filehand);
 
     CloseHandle(filehand);
+
+    if (rv != APR_SUCCESS && rv != APR_INCOMPLETE)
+        return rv;
+
+    /* We opened the link itself, not its target */
+    if (wanted & APR_FINFO_LINK)
+        finfo->valid |= APR_FINFO_LINK;
 
     return rv;
 }
@@ -917,7 +929,7 @@ APR_DECLARE(apr_status_t) apr_stat(apr_finfo_t *finfo, const char *fname,
          * on a Junction always returns the junction, opening the target
          * is the only way to resolve the target's attributes.
          */
-        if ((ident_rv = resolve_ident(finfo, wfname, wanted, pool))
+        if ((ident_rv = resolve_ident(finfo, fname, wfname, wanted, pool))
                 == APR_SUCCESS)
             return ident_rv;
         else if (ident_rv == APR_INCOMPLETE)
