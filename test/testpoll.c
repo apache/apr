@@ -2063,7 +2063,7 @@ static void justsleep(abts_case *tc, void *data)
             ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
         }
 
-        rv = apr_pollcb_create_ex(&pollcb, 5, p, 0, methods[0]);
+        rv = apr_pollcb_create_ex(&pollcb, 5, p, 0, methods[i]);
         if (rv != APR_ENOTIMPL) {
             ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
 
