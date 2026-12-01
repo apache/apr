@@ -1720,6 +1720,76 @@ static void pollset_poller(abts_case *tc, void *data)
     }
 }
 
+/* A one-shot descriptor returned (disarmed) by a poller is not returned
+ * again by a poller's next poll returning another descriptor
+ */
+static void poller_disarmed_method(abts_case *tc, apr_pollset_method_e m,
+                                   int *n)
+{
+    apr_status_t rv;
+    apr_pollset_t *pollset;
+    apr_pollset_poller_t *poller;
+    apr_pollfd_t pfds[2];
+    readable_t r[2];
+    apr_int32_t num;
+    const apr_pollfd_t *descriptors;
+    int i;
+
+    if (!oneshot_supported(m)) {
+        return;
+    }
+    rv = apr_pollset_create_ex(&pollset, 2, p,
+                               APR_POLLSET_NOCOPY | APR_POLLSET_NODEFAULT, m);
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+    rv = apr_pollset_poller_create(&poller, pollset, 4, p);
+    if (rv != APR_SUCCESS) {
+        apr_pollset_destroy(pollset);
+        return;
+    }
+    ++*n;
+
+    for (i = 0; i < 2; i++) {
+        make_readable(tc, &r[i], &pfds[i], 0);
+        pfds[i].reqevents = APR_POLLIN | APR_POLLONESHOT;
+        pfds[i].client_data = &r[i];
+    }
+    rv = apr_pollset_add(pollset, &pfds[0]);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poller_poll(poller, apr_time_from_sec(1), &num,
+                                 &descriptors);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, num);
+    ABTS_PTR_EQUAL(tc, &r[0], descriptors[0].client_data);
+
+    /* The first one is disarmed (still readable), the second one ready */
+    rv = apr_pollset_add(pollset, &pfds[1]);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poller_poll(poller, apr_time_from_sec(1), &num,
+                                 &descriptors);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, num);
+    ABTS_PTR_EQUAL(tc, &r[1], descriptors[0].client_data);
+
+    for (i = 0; i < 2; i++) {
+        close_readable(&r[i]);
+    }
+    apr_pollset_destroy(pollset);
+}
+
+static void pollset_poller_disarmed(abts_case *tc, void *data)
+{
+    int i, n = 0;
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        poller_disarmed_method(tc, pollset_methods[i], &n);
+    }
+    if (!n) {
+        ABTS_NOT_IMPL(tc, "one-shot pollset pollers not supported");
+    }
+}
+
 /* Stores the events of the descriptor returned by apr_pollcb_poll() */
 static apr_status_t rdhup_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
 {
@@ -2058,6 +2128,7 @@ abts_suite *testpoll(abts_suite *suite)
     abts_run_test(suite, pollset_threadsafe_remove_close, NULL);
 #endif
     abts_run_test(suite, pollset_poller, NULL);
+    abts_run_test(suite, pollset_poller_disarmed, NULL);
     abts_run_test(suite, methods_options, NULL);
     abts_run_test(suite, pollset_rdhup, NULL);
     abts_run_test(suite, pollcb_rdhup, NULL);

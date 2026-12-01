@@ -41,7 +41,8 @@ typedef ULONG nfds_t; /* WSAPoll()'s */
 #endif
 
 /* A disarmed APR_POLLONESHOT descriptor's fd, ignored by poll() and
- * WSAPoll() (negative)
+ * WSAPoll() (negative), though WSAPoll() sets its revents (POLLNVAL) when
+ * other fds are ready: skipped in the results then
  */
 #define DISARMED_FD ((apr_os_sock_t)-1)
 
@@ -402,8 +403,8 @@ static apr_int32_t get_results(apr_pollset_t *pollset,
     apr_int32_t j, k;
 
     for (i = 0, j = 0; i < nfds && j < max; i++) {
-        if (fds[i].revents == 0) {
-            continue;
+        if (fds[i].revents == 0 || fds[i].fd == DISARMED_FD) {
+            continue; /* not ready, or disarmed */
         }
         if (pollset_is_wakeup(pollset, &query[i])) {
             if (woken) {
@@ -581,8 +582,8 @@ static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
         return APR_TIMEUP;
     }
     for (i = 0, j = 0; i < nfds && j < poller->max; i++) {
-        if (fds[i].revents == 0) {
-            continue;
+        if (fds[i].revents == 0 || fds[i].fd == DISARMED_FD) {
+            continue; /* not ready, or disarmed */
         }
         if ((k = find_fd(pollset, fds[i].fd, i)) < 0) {
             continue; /* removed or disarmed meanwhile */
