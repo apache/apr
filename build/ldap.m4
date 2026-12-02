@@ -132,9 +132,9 @@ AC_ARG_WITH(lber,[  --with-lber=library     lber library to use],
 
 AC_ARG_WITH(ldap-include,[  --with-ldap-include=path  path to ldap include files with trailing slash])
 AC_ARG_WITH(ldap-lib,[  --with-ldap-lib=path    path to ldap lib file])
-AC_ARG_WITH(ldap,[  --with-ldap             enable ldap],
+AC_ARG_WITH(ldap,[  --with-ldap@<:@=library@:>@ enable ldap, optionally naming the ldap library to use],
   [
-    if test "$with_ldap" = "yes"; then
+    if test "$with_ldap" != "no"; then
 
       save_cppflags="$CPPFLAGS"
       save_ldflags="$LDFLAGS"
@@ -149,20 +149,28 @@ AC_ARG_WITH(ldap,[  --with-ldap             enable ldap],
         APR_ADDTO(LDFLAGS, [$ldap_LDFLAGS])
       fi
 
-      if test -z "$with_ldap_include" && test -z "$with_ldap_lib"; then
-        APU_CHECK_FRAMEWORK(LDAP, ldap_init,
-        [
-          LDADD_ldap_found="-framework LDAP"
-          apu_have_ldap="1";
-        ])
-      fi
+      if test "$with_ldap" = "yes"; then
+        if test -z "$with_ldap_include" && test -z "$with_ldap_lib"; then
+          APU_CHECK_FRAMEWORK(LDAP, ldap_init,
+          [
+            LDADD_ldap_found="-framework LDAP"
+            apu_have_ldap="1";
+          ])
+        fi
 
-      APU_FIND_LDAPLIB("ldap", "-llber")
+        APU_FIND_LDAPLIB("ldap", "-llber")
+      else
+        dnl --with-ldap=library: use the named library
+        APU_FIND_LDAPLIB($with_ldap)
+      fi
 
       if test ${apu_have_ldap} != "1"; then
         AC_MSG_ERROR(could not find an LDAP library)
       else
         APR_ADDTO(LDADD_ldap, [$LDADD_ldap_found $ldap_LDFLAGS])
+        if test -n "$ldap_CPPFLAGS"; then
+          APR_ADDTO(INCLUDES, [$ldap_CPPFLAGS])
+        fi
       fi
 
       AC_CHECK_LIB($apu_liblber_name, ber_init,

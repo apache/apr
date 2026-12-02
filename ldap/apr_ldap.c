@@ -1546,6 +1546,11 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_connect(apr_pool_t *pool,
 
     return APR_SUCCESS;
 #else
+    /* no ldap_connect(): the SDK connects during the first operation */
+    err->reason = "LDAP: ldap_connect() not supported by APR on this LDAP SDK, "
+                  "the connection is made by the first operation";
+    err->rc = LDAP_NOT_SUPPORTED;
+    err->msg = ldap_err2string(err->rc);
     return APR_ENOTIMPL;
 #endif
 }

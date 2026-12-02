@@ -1364,6 +1364,11 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_result(apr_pool_t *pool,
  *
  * This function calls apr_ldap_process() and apr_ldap_result() as needed.
  *
+ * If the LDAP SDK cannot provide its socket (APR_LDAP_OPT_DESC returns
+ * APR_ENOTIMPL), this function returns APR_ENOTIMPL. Callers can instead
+ * call apr_ldap_process() and apr_ldap_result() directly, passing a timeout
+ * to apr_ldap_result(), which then blocks inside the LDAP SDK.
+ *
  * @param pool The pool to use
  * @param ldap The LDAP handle
  * @param timeout The timeout to use for reads and writes.
