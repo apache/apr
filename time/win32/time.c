@@ -100,7 +100,7 @@ APR_DECLARE(apr_time_t) apr_time_now(void)
 /* The performance counter's frequency (fixed at boot), 0 if not available
  * (GetTickCount64() then)
  */
-static LONGLONG qpc_freq;
+static LONGLONG qpc_freq = 0LL;
 
 void apr__time_init(void)
 {
