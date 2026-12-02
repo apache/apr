@@ -48,14 +48,14 @@
  */
 static apr_interval_time_t reslist_ttl(void)
 {
-    apr_time_t start = apr_time_now();
+    apr_interval_time_t start = apr_time_monotonic();
     apr_interval_time_t slept;
     int i;
 
     for (i = 0; i < 10; i++) {
         apr_sleep(APR_TIME_C(1000));
     }
-    slept = (apr_time_now() - start) / 10;
+    slept = (apr_time_monotonic() - start) / 10;
     if (slept <= APR_TIME_C(1000)) {
         return RESLIST_TTL;
     }

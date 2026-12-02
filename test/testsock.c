@@ -521,8 +521,8 @@ static void test_wait(abts_case *tc, void *data)
     apr_sockaddr_t *server_addr;
     apr_socket_t *client;
     apr_interval_time_t delay = 200000;
-    apr_time_t start_time;
-    apr_time_t end_time;
+    apr_interval_time_t start_time;
+    apr_interval_time_t end_time;
     apr_size_t nbytes;
     int connected = FALSE;
 
@@ -558,11 +558,11 @@ static void test_wait(abts_case *tc, void *data)
     rv = apr_socket_timeout_set(client, delay);
     APR_ASSERT_SUCCESS(tc, "setting client socket timeout", rv);
 
-    start_time = apr_time_now();
+    start_time = apr_time_monotonic();
     rv = apr_socket_wait(client, APR_WAIT_READ);
     ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_TIMEUP(rv));
 
-    end_time = apr_time_now();
+    end_time = apr_time_monotonic();
     ABTS_ASSERT(tc, "apr_socket_wait() waited for the time out", end_time - start_time >= delay);
 
     nbytes = 4;

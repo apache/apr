@@ -125,7 +125,7 @@ static void test_queue_timeout(abts_case *tc, void *data)
 {
     apr_queue_t *q;
     apr_status_t rv;
-    apr_time_t start;
+    apr_interval_time_t start;
     unsigned int i;
     void *value;
 
@@ -141,10 +141,10 @@ static void test_queue_timeout(abts_case *tc, void *data)
         ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
     }
 
-    start = apr_time_now();
+    start = apr_time_monotonic();
     rv = apr_queue_timedpush(q, NULL, apr_time_from_msec(1));
     ABTS_TRUE(tc, APR_STATUS_IS_TIMEUP(rv));
-    ABTS_TRUE(tc, apr_time_now() - start >= apr_time_from_msec(1));
+    ABTS_TRUE(tc, apr_time_monotonic() - start >= apr_time_from_msec(1));
 
     rv = apr_queue_trypush(q, NULL);
     ABTS_TRUE(tc, APR_STATUS_IS_EAGAIN(rv));
@@ -158,10 +158,10 @@ static void test_queue_timeout(abts_case *tc, void *data)
         ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
     }
 
-    start = apr_time_now();
+    start = apr_time_monotonic();
     rv = apr_queue_timedpop(q, &value, apr_time_from_sec(1));
     ABTS_TRUE(tc, APR_STATUS_IS_TIMEUP(rv));
-    ABTS_TRUE(tc, apr_time_now() - start >= apr_time_from_msec(1));
+    ABTS_TRUE(tc, apr_time_monotonic() - start >= apr_time_from_msec(1));
 
     rv = apr_queue_trypop(q, &value);
     ABTS_TRUE(tc, APR_STATUS_IS_EAGAIN(rv));

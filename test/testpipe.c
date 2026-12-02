@@ -195,8 +195,8 @@ static void wait_pipe(abts_case *tc, void *data)
 {
     apr_status_t rv;
     apr_interval_time_t delay = 200000;
-    apr_time_t start_time;
-    apr_time_t end_time;
+    apr_interval_time_t start_time;
+    apr_interval_time_t end_time;
     apr_size_t nbytes;
 
     rv = apr_file_pipe_create_ex(&readp, &writep, APR_WRITE_BLOCK, p);
@@ -205,7 +205,7 @@ static void wait_pipe(abts_case *tc, void *data)
     rv = apr_file_pipe_timeout_set(readp, delay);
     APR_ASSERT_SUCCESS(tc, "Couldn't set pipe timeout", rv);
 
-    start_time = apr_time_now();
+    start_time = apr_time_monotonic();
     rv = apr_file_pipe_wait(readp, APR_WAIT_READ);
 
     if (rv == APR_ENOTIMPL) {
@@ -214,7 +214,7 @@ static void wait_pipe(abts_case *tc, void *data)
     }
     ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_TIMEUP(rv));
 
-    end_time = apr_time_now();
+    end_time = apr_time_monotonic();
     ABTS_ASSERT(tc, "apr_file_pipe_wait() waited for the time out", end_time - start_time >= delay);
 
     nbytes = 4;
