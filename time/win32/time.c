@@ -105,18 +105,26 @@ static LONGLONG qpc_freq;
 void apr__time_init(void)
 {
     LARGE_INTEGER freq;
+    LARGE_INTEGER now;
 
     /* Always succeeds since Windows XP, but maybe not with some hypervisors */
-    if (QueryPerformanceFrequency(&freq) && freq.QuadPart > 0) {
+    if (QueryPerformanceFrequency(&freq) &&
+        freq.QuadPart > 0 &&
+        QueryPerformanceCounter(&now)) {
         qpc_freq = freq.QuadPart;
     }
 }
 
 APR_DECLARE(apr_interval_time_t) apr_time_monotonic(void)
 {
-    LARGE_INTEGER now;
+    if (qpc_freq) {
+        LARGE_INTEGER now;
 
-    if (qpc_freq && QueryPerformanceCounter(&now)) {
+        /* Ignore the error: we already checked that QueryPerformanceCounter()
+         * works. We cannot switch between QueryPerformanceCounter() and
+         * GetTickCount64() during runtime because it break monotonic guarantee.*/
+        (void)QueryPerformanceCounter(&now);
+
         /* Whole seconds, then the remainder's microseconds, so that the
          * multiplication can't overflow
         */
