@@ -21,6 +21,7 @@
 ** The following macros control what features APRUTIL will use
 */
 #define APR_HAVE_LDAP_SASL_INTERACTIVE_BIND 0
+#define APR_HAS_LDAP_SSL 1
 #define APR_HAVE_LDAP_CONNECT 1
 
 #endif /* !APU_LDAP_INTERNAL_H */

@@ -110,6 +110,7 @@ echo $ac_n "${nl}checking for ldap support..."
 
 apu_have_ldap_sasl_interactive_bind="0"
 apu_have_ldap_connect="0"
+apu_have_ldap_ssl="0"
 apu_have_ldap="0";
 apu_have_ldap_openldap="0"
 apu_have_ldap_microsoft="0"
@@ -226,6 +227,16 @@ AC_ARG_WITH(ldap,[  --with-ldap@<:@=library@:>@ enable ldap, optionally naming t
         ])
       fi
 
+      dnl toolkits for which apr_ldap.c implements SSL/TLS
+      case "$apr_cv_ldap_toolkit" in
+      OpenLDAP)
+        apu_have_ldap_ssl="1"
+        ;;
+      Tivoli)
+        AC_CHECK_LIB(${ldaplib}, ldap_ssl_client_init, apu_have_ldap_ssl="1", , ${extralib})
+        ;;
+      esac
+
       CPPFLAGS=$save_cppflags
       LDFLAGS=$save_ldflags
       LIBS=$save_libs
@@ -238,6 +249,7 @@ AC_SUBST(ldap_h)
 AC_SUBST(lber_h)
 AC_SUBST(apu_have_ldap_sasl_interactive_bind)
 AC_SUBST(apu_have_ldap_connect)
+AC_SUBST(apu_have_ldap_ssl)
 AC_SUBST(apu_have_ldap)
 AC_SUBST(apu_have_ldap_openldap)
 AC_SUBST(apu_have_ldap_solaris)
