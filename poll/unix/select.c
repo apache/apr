@@ -437,25 +437,30 @@ static apr_int32_t get_results(apr_pollset_t *pollset,
     for (i = 0, j = 0; i < nelts && j < max; i++) {
         apr_os_sock_t fd;
 
-        if (get_desc_fd(&query[i], &fd) != APR_SUCCESS) {
+        /* Look the descriptor up in the pollset before reading its fd: one
+         * removed meanwhile (APR_POLLSET_THREADSAFE) may be closed already,
+         * its fd -1 (out of range for FD_ISSET()) or reused, or the socket
+         * or file freed.  One still in the pollset is still open.
+         */
+        if (query == pollset->p->query_set) {
+            k = i;
+        }
+        else if ((k = find_desc(pollset, &query[i], i)) < 0) {
+            continue; /* removed meanwhile */
+        }
+        if (get_desc_fd(&pollset->p->query_set[k], &fd) != APR_SUCCESS) {
             continue;
         }
         if (!FD_ISSET(fd, readset) && !FD_ISSET(fd, writeset) &&
             !FD_ISSET(fd, exceptset)) {
             continue;
         }
-        if (pollset_is_wakeup(pollset, &query[i])) {
+        if (pollset_is_wakeup(pollset, &pollset->p->query_set[k])) {
             if (woken) {
                 pollset_drain_wakeup(pollset);
                 *woken = 1;
             }
             continue;
-        }
-        if (query == pollset->p->query_set) {
-            k = i;
-        }
-        else if ((k = find_desc(pollset, &query[i], i)) < 0) {
-            continue; /* removed meanwhile */
         }
         if (pollset->p->query_set[k].reqevents & APR_POLLONESHOT) {
             if (pollset->p->disarmed[k]) {
