@@ -231,6 +231,57 @@ static void test_proc_args(abts_case* tc, void* data)
 }
 
 #ifdef WIN32
+#include <windows.h> /* for GetProcessHandleCount() */
+
+/* apr_proc_create() must not leak the stdio pipe handles it already
+ * created when CreateProcess[AsUser]W() itself fails (e.g. the program
+ * path does not exist), the same way a misconfigured MDNotifyCmd in
+ * mod_md repeatedly does (AH10108 / ERROR_PATH_NOT_FOUND). */
+static void test_proc_create_pipe_leak_on_failure(abts_case *tc, void *data)
+{
+    apr_procattr_t *attr;
+    apr_status_t rv;
+    const char *args[] = { NULL };
+    const char *bad_path =
+        "C:\\this\\path\\does\\not\\exist\\apr_test_missing_binary.exe";
+    DWORD before, after;
+    int i;
+
+    /* Warm up: let any one-time allocation on this failure path happen
+     * before the handle count baseline is taken below. */
+    rv = apr_procattr_create(&attr, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_procattr_io_set(attr, APR_NO_FILE, APR_NO_PIPE, APR_FULL_BLOCK);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_proc_create(&newproc, bad_path, args, NULL, attr, p);
+    ABTS_TRUE(tc, rv != APR_SUCCESS);
+
+    ABTS_TRUE(tc, GetProcessHandleCount(GetCurrentProcess(), &before) != 0);
+
+    for (i = 0; i < 20; i++) {
+        rv = apr_procattr_create(&attr, p);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+        /* Redirect stderr through a pipe, same as md_util_exec() does. */
+        rv = apr_procattr_io_set(attr, APR_NO_FILE, APR_NO_PIPE,
+                                  APR_FULL_BLOCK);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+        rv = apr_proc_create(&newproc, bad_path, args, NULL, attr, p);
+        ABTS_TRUE(tc, rv != APR_SUCCESS);
+    }
+
+    ABTS_TRUE(tc, GetProcessHandleCount(GetCurrentProcess(), &after) != 0);
+
+    /* Each leaked pipe holds exactly 2 handles (read + write end); 20
+     * failed attempts would leak exactly 40 without the fix. Allow slack
+     * for unrelated handle churn, but nowhere near that much. Cast to
+     * signed first: DWORD is unsigned, and an unrelated handle *decrease*
+     * during the loop would otherwise wrap this subtraction and fail the
+     * test for a reason that has nothing to do with the bug. */
+    ABTS_TRUE(tc, (apr_int32_t)(after - before) < 10);
+}
+
 static void test_proc_args_winbatch(abts_case* tc, void* data)
 {
     const char* args[10];
@@ -341,6 +392,7 @@ abts_suite *testproc(abts_suite *suite)
     abts_run_test(suite, test_proc_args_winbatch, NULL);
     abts_run_test(suite, test_proc_unclosed_quote1, NULL);
     abts_run_test(suite, test_proc_unclosed_quote2, NULL);
+    abts_run_test(suite, test_proc_create_pipe_leak_on_failure, NULL);
 #endif
 
     return suite;
