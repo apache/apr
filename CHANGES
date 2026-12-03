@@ -1,6 +1,11 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 2.0.0
 
+  *) apr_proc_create: On Windows, stop leaking the redirected stdio pipe
+     handles when CreateProcess() itself fails (e.g. the program path does
+     not exist), instead of only closing them on success. PR 70391.
+     [Arturo Bernal]
+
   *) apr_skiplist: Keep the random state used for node heights in each
      skiplist, so that threads using different skiplists no longer race on
      it.  [Jim Jagielski]

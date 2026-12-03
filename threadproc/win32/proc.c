@@ -939,6 +939,35 @@ APR_DECLARE(apr_status_t) apr_proc_create(apr_proc_t *new,
                 apr_file_close(attr->child_err);
             }
         }
+        else {
+            /* CreateProcess[AsUser]W() failed: the child will never run, so
+             * the parent-side ends (attr->parent_in/out/err, later copied
+             * into new->in/out/err above) will never be read/written by the
+             * caller either, since a caller must not use *new after
+             * apr_proc_create() returns an error. Close both ends of every
+             * pipe we created here, or they leak for the life of the pool
+             * (seen as a steady handle-count climb when a misconfigured
+             * command is retried, e.g. mod_md's MDNotifyCmd).
+             */
+            if ((attr->child_in) && (attr->child_in != &no_file)) {
+                apr_file_close(attr->child_in);
+            }
+            if ((attr->child_out) && (attr->child_out != &no_file)) {
+                apr_file_close(attr->child_out);
+            }
+            if ((attr->child_err) && (attr->child_err != &no_file)) {
+                apr_file_close(attr->child_err);
+            }
+            if (attr->parent_in) {
+                apr_file_close(attr->parent_in);
+            }
+            if (attr->parent_out) {
+                apr_file_close(attr->parent_out);
+            }
+            if (attr->parent_err) {
+                apr_file_close(attr->parent_err);
+            }
+        }
 
         /* RELEASE SRW Lock
          * The state of the inherited handles has been restored.
