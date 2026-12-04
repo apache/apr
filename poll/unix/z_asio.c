@@ -25,8 +25,9 @@
  * messages or the specified timeout.
  *
  * Since z/OS does not support async i/o for pipes or files at present, this
- * implementation falls back to using ordinary poll() when
- * APR_POLLSET_THREADSAFE is unset.
+ * implementation is used only with APR_POLLSET_THREADSAFE, for sockets.  Its
+ * create fails with APR_ENOTIMPL otherwise, and apr_pollset_create_ex() then
+ * uses the poll method.
  *
  * Greg Ames
  * April 2012
@@ -69,10 +70,6 @@ struct apr_pollset_private_t
     APR_RING_HEAD(ready_ring_t,       asio_elem_t)      ready_ring;
     APR_RING_HEAD(prior_ready_ring_t, asio_elem_t)      prior_ready_ring;
     APR_RING_HEAD(free_ring_t,        asio_elem_t)      free_ring;
-
-    /* for pipes etc with no asio */
-    struct pollfd   *pollset;
-    apr_pollfd_t    *query_set;
 };
 
 typedef enum {
@@ -258,10 +255,8 @@ static apr_status_t asio_pollset_cleanup(apr_pollset_t *pollset)
     int rv;
 
     DBG(4, "entered\n");
-    if (pollset->flags & APR_POLLSET_THREADSAFE) {
-        rv = msgctl(pollset->p->msg_q, IPC_RMID, NULL);
-        DBG1(4, "asio_pollset_cleanup: msgctl(IPC_RMID) returned %d\n", rv);
-    }
+    rv = msgctl(pollset->p->msg_q, IPC_RMID, NULL);
+    DBG1(4, "asio_pollset_cleanup: msgctl(IPC_RMID) returned %d\n", rv);
 
     return rv;
 }
@@ -272,55 +267,44 @@ static apr_status_t asio_pollset_create(apr_pollset_t *pollset,
                                         apr_uint32_t flags)
 {
     DBG_BUFF
+#if APR_HAS_THREADS
     apr_status_t rv;
     apr_pollset_private_t *priv;
+#endif
 
     DBG1(2, "entered, flags: %x\n", flags);
 
+    /* No async i/o without APR_POLLSET_THREADSAFE, since pipes and files
+     * may be added, nor without threads.  The poll method takes over then.
+     */
+    if (!(flags & APR_POLLSET_THREADSAFE)) {
+        return APR_ENOTIMPL;
+    }
+#if APR_HAS_THREADS
     priv = pollset->p = apr_pcalloc(p, sizeof(*priv));
 
-    if (flags & APR_POLLSET_THREADSAFE) {
-#if APR_HAS_THREADS
-        if ((rv = apr_thread_mutex_create(&(priv->ring_lock),
-                                           APR_THREAD_MUTEX_DEFAULT,
-                                           p)) != APR_SUCCESS) {
-            DBG1(1, "apr_thread_mutex_create returned %d\n", rv);
-            pollset->p = NULL;
-            return rv;
-        }
-        rv = msgget(IPC_PRIVATE, S_IWUSR+S_IRUSR); /* user r/w perms */
-        if (rv < 0) {
-#if DEBUG
-            perror(__FUNCTION__ " msgget returned < 0 ");
-#endif
-            pollset->p = NULL;
-            return rv;
-        }
-
-        DBG2(4, "pollset %p msgget was OK, rv=%d\n", pollset, rv);
-        priv->msg_q = rv;
-        priv->elems   = apr_hash_make(p);
-
-        APR_RING_INIT(&priv->free_ring, asio_elem_t, link);
-        APR_RING_INIT(&priv->prior_ready_ring, asio_elem_t, link);
-
-#else  /* APR doesn't have threads but caller wants a threadsafe pollset */
+    if ((rv = apr_thread_mutex_create(&(priv->ring_lock),
+                                       APR_THREAD_MUTEX_DEFAULT,
+                                       p)) != APR_SUCCESS) {
+        DBG1(1, "apr_thread_mutex_create returned %d\n", rv);
         pollset->p = NULL;
-        return APR_ENOTIMPL;
-#endif
-
-    } else {  /* APR_POLLSET_THREADSAFE not set, i.e. no async i/o,
-               * init fields only needed in old style pollset
-               */
-
-        priv->pollset = apr_palloc(p, size * sizeof(struct pollfd));
-        priv->query_set = apr_palloc(p, size * sizeof(apr_pollfd_t));
-
-        if ((!priv->pollset) || (!priv->query_set)) {
-            pollset->p = NULL;
-            return APR_ENOMEM;
-        }
+        return rv;
     }
+    rv = msgget(IPC_PRIVATE, S_IWUSR+S_IRUSR); /* user r/w perms */
+    if (rv < 0) {
+#if DEBUG
+        perror(__FUNCTION__ " msgget returned < 0 ");
+#endif
+        pollset->p = NULL;
+        return rv;
+    }
+
+    DBG2(4, "pollset %p msgget was OK, rv=%d\n", pollset, rv);
+    priv->msg_q = rv;
+    priv->elems   = apr_hash_make(p);
+
+    APR_RING_INIT(&priv->free_ring, asio_elem_t, link);
+    APR_RING_INIT(&priv->prior_ready_ring, asio_elem_t, link);
 
     pollset->nelts   = 0;
     pollset->flags   = flags;
@@ -328,64 +312,21 @@ static apr_status_t asio_pollset_create(apr_pollset_t *pollset,
     priv->size    = size;
     priv->result_set = apr_palloc(p, size * sizeof(apr_pollfd_t));
     if (!priv->result_set) {
-        if (flags & APR_POLLSET_THREADSAFE) {
-            msgctl(priv->msg_q, IPC_RMID, NULL);
-        }
+        msgctl(priv->msg_q, IPC_RMID, NULL);
         pollset->p = NULL;
         return APR_ENOMEM;
     }
 
-    DBG2(2, "exiting, pollset: %p, type: %s\n",
-             pollset,
-             flags & APR_POLLSET_THREADSAFE ? "async" : "POSIX");
-
+    DBG1(2, "exiting, pollset: %p\n", pollset);
 
     return APR_SUCCESS;
-
+#else
+    (void)pollset;
+    (void)size;
+    (void)p;
+    return APR_ENOTIMPL;
+#endif
 } /* end of asio_pollset_create */
-
-static apr_status_t posix_add(apr_pollset_t      *pollset,
-                              const apr_pollfd_t *descriptor)
-{
-    DBG_BUFF
-    int fd;
-    apr_uint32_t i = pollset->nelts;
-    apr_pool_t  *p = pollset->pool;
-    apr_pollset_private_t *priv = pollset->p;
-
-    DBG(4, "entered\n");
-
-    /* An APR_POLLONESHOT descriptor stays in the pollset once returned
-     * (disarmed), the next add re-arms it in its slot.
-     */
-    if (descriptor->reqevents & APR_POLLONESHOT) {
-        for (i = 0; i < pollset->nelts; i++) {
-            if (priv->query_set[i].desc.s == descriptor->desc.s
-                && (priv->query_set[i].reqevents & APR_POLLONESHOT)) {
-                break;
-            }
-        }
-    }
-    if (i == pollset->nelts) {
-        if (pollset->nelts == priv->size) {
-            return APR_ENOMEM;
-        }
-        pollset->nelts++;
-    }
-
-    priv->query_set[i] = *descriptor;
-    fd = poll_desc_fd(descriptor);
-
-    priv->pollset[i].fd = fd;
-
-    priv->pollset[i].events =
-        get_event(descriptor->reqevents);
-
-    DBG2(4, "exiting, fd %d added to pollset %p\n", fd, pollset);
-
-    return APR_SUCCESS;
-}   /* end of posix_add */
-
 
 static apr_status_t asio_pollset_add(apr_pollset_t *pollset,
                                      const apr_pollfd_t *descriptor)
@@ -394,94 +335,86 @@ static apr_status_t asio_pollset_add(apr_pollset_t *pollset,
     asio_elem_t *elem;
     apr_status_t rv = APR_SUCCESS;
     apr_pollset_private_t *priv = pollset->p;
+    int fd;
 
     pollset_lock_rings();
     DBG(2, "entered\n");
 
-    if (pollset->flags & APR_POLLSET_THREADSAFE) {
-        int fd = descriptor->desc.s->socketdes;
+    fd = descriptor->desc.s->socketdes;
 
-        /* An APR_POLLONESHOT descriptor stays in the pollset once returned
-         * (disarmed, its request not re-issued), the next add re-issues it:
-         * now if disarmed already, else (returned by the last poll, still on
-         * prior_ready_ring) from the next poll; still armed, it stays so.
-         */
-        elem = NULL;
-        if (descriptor->reqevents & APR_POLLONESHOT) {
-            elem = apr_hash_get(priv->elems, &fd, sizeof(int));
-        }
-        if (elem && (elem->pfd.reqevents & APR_POLLONESHOT)) {
-            elem->pfd = *descriptor;
-            elem->os_pfd.events = get_event(descriptor->reqevents);
-            if (elem->state == ASIO_DISARMED) {
-                elem->state = ASIO_INIT;
-                elem->a.aio_cflags &= ~AIO_OK2COMPIMD;
-                if (0 != asyncio(&elem->a)) {
-                    rv = errno;
-                    elem->state = ASIO_DISARMED;
-                }
-            }
-            else if (elem->state == ASIO_COMPLETE) {
-                elem->state = ASIO_REARMED;
-            }
-            pollset_unlock_rings();
-            return rv;
-        }
-
-        if (!APR_RING_EMPTY(&(priv->free_ring), asio_elem_t, link)) {
-            elem = APR_RING_FIRST(&(priv->free_ring));
-            APR_RING_REMOVE(elem, link);
-            DBG1(3, "used recycled memory at %08p\n", elem);
+    /* An APR_POLLONESHOT descriptor stays in the pollset once returned,
+     * disarmed.  The next add re-issues it, at once if disarmed already,
+     * else from the next poll if it is still on prior_ready_ring.  One
+     * still armed stays so.
+     */
+    elem = NULL;
+    if (descriptor->reqevents & APR_POLLONESHOT) {
+        elem = apr_hash_get(priv->elems, &fd, sizeof(int));
+    }
+    if (elem && (elem->pfd.reqevents & APR_POLLONESHOT)) {
+        elem->pfd = *descriptor;
+        elem->os_pfd.events = get_event(descriptor->reqevents);
+        if (elem->state == ASIO_DISARMED) {
             elem->state = ASIO_INIT;
-            elem->a.aio_cflags = 0;
+            elem->a.aio_cflags &= ~AIO_OK2COMPIMD;
+            if (0 != asyncio(&elem->a)) {
+                rv = errno;
+                elem->state = ASIO_DISARMED;
+            }
         }
-        else {
-            elem = (asio_elem_t *) apr_pcalloc(pollset->pool, sizeof(asio_elem_t));
-            DBG1(3, "alloced new memory at %08p\n", elem);
-
-            elem->a.aio_notifytype = AIO_MSGQ;
-            elem->a.aio_msgev_qid  = priv->msg_q;
-            DBG1(5, "aio_msgev_quid = %d \n", elem->a.aio_msgev_qid);
-            elem->a.aio_msgev_size = sizeof(asio_elem_t *);
-            elem->a.aio_msgev_flag = 0;     /* wait if queue is full */
-            elem->a.aio_msgev_addr = &(elem->msg);
-            elem->a.aio_buf        = &(elem->os_pfd);
-            elem->a.aio_nbytes     = 1;     /* number of pfds to poll */
-            elem->msg.msg_type     = 1;
-            elem->msg.msg_elem     = elem;
+        else if (elem->state == ASIO_COMPLETE) {
+            elem->state = ASIO_REARMED;
         }
+        pollset_unlock_rings();
+        return rv;
+    }
 
-        /* z/OS only supports async I/O for sockets for now */
-        elem->os_pfd.fd = descriptor->desc.s->socketdes;
-
-        APR_RING_ELEM_INIT(elem, link);
-        elem->a.aio_cmd       = AIO_SELPOLL;
-        elem->a.aio_cflags    &= ~AIO_OK2COMPIMD; /* not OK to complete inline*/
-        elem->pfd             = *descriptor;
-        elem->os_pfd.events   = get_event(descriptor->reqevents);
-
-        if (0 != asyncio(&elem->a)) {
-            rv = errno;
-            DBG3(4, "pollset %p asio failed fd %d, errno %p\n",
-                     pollset, elem->os_pfd.fd, rv);
-#if DEBUG
-            perror(__FUNCTION__ " asio failure");
-#endif
-        }
-        else {
-            DBG2(4, "good asio call, adding fd %d to pollset %p\n",
-                     elem->os_pfd.fd, pollset);
-
-            pollset->nelts++;
-            apr_hash_set(priv->elems, &(elem->os_pfd.fd), sizeof(int), elem);
-        }
+    if (!APR_RING_EMPTY(&(priv->free_ring), asio_elem_t, link)) {
+        elem = APR_RING_FIRST(&(priv->free_ring));
+        APR_RING_REMOVE(elem, link);
+        DBG1(3, "used recycled memory at %08p\n", elem);
+        elem->state = ASIO_INIT;
+        elem->a.aio_cflags = 0;
     }
     else {
-        /* APR_POLLSET_THREADSAFE isn't set.  use POSIX poll in case
-         * pipes or files are used with this pollset
-         */
+        elem = (asio_elem_t *) apr_pcalloc(pollset->pool, sizeof(asio_elem_t));
+        DBG1(3, "alloced new memory at %08p\n", elem);
 
-        rv = posix_add(pollset, descriptor);
+        elem->a.aio_notifytype = AIO_MSGQ;
+        elem->a.aio_msgev_qid  = priv->msg_q;
+        DBG1(5, "aio_msgev_quid = %d \n", elem->a.aio_msgev_qid);
+        elem->a.aio_msgev_size = sizeof(asio_elem_t *);
+        elem->a.aio_msgev_flag = 0;     /* wait if queue is full */
+        elem->a.aio_msgev_addr = &(elem->msg);
+        elem->a.aio_buf        = &(elem->os_pfd);
+        elem->a.aio_nbytes     = 1;     /* number of pfds to poll */
+        elem->msg.msg_type     = 1;
+        elem->msg.msg_elem     = elem;
+    }
+
+    /* z/OS only supports async I/O for sockets for now */
+    elem->os_pfd.fd = descriptor->desc.s->socketdes;
+
+    APR_RING_ELEM_INIT(elem, link);
+    elem->a.aio_cmd       = AIO_SELPOLL;
+    elem->a.aio_cflags    &= ~AIO_OK2COMPIMD; /* not OK to complete inline*/
+    elem->pfd             = *descriptor;
+    elem->os_pfd.events   = get_event(descriptor->reqevents);
+
+    if (0 != asyncio(&elem->a)) {
+        rv = errno;
+        DBG3(4, "pollset %p asio failed fd %d, errno %p\n",
+                 pollset, elem->os_pfd.fd, rv);
+#if DEBUG
+        perror(__FUNCTION__ " asio failure");
+#endif
+    }
+    else {
+        DBG2(4, "good asio call, adding fd %d to pollset %p\n",
+                 elem->os_pfd.fd, pollset);
+
+        pollset->nelts++;
+        apr_hash_set(priv->elems, &(elem->os_pfd.fd), sizeof(int), elem);
     }
 
     DBG1(2, "exiting, rv = %d\n", rv);
@@ -489,39 +422,6 @@ static apr_status_t asio_pollset_add(apr_pollset_t *pollset,
     pollset_unlock_rings();
     return rv;
 } /* end of asio_pollset_add */
-
-static posix_remove(apr_pollset_t *pollset, const apr_pollfd_t *descriptor)
-{
-    DBG_BUFF
-    apr_uint32_t i;
-    apr_pollset_private_t *priv = pollset->p;
-
-    DBG(4, "entered\n");
-    for (i = 0; i < pollset->nelts; i++) {
-        if (descriptor->desc.s == priv->query_set[i].desc.s) {
-            /* Found an instance of the fd: remove this and any other copies */
-            apr_uint32_t dst = i;
-            apr_uint32_t old_nelts = pollset->nelts;
-            pollset->nelts--;
-            for (i++; i < old_nelts; i++) {
-                if (descriptor->desc.s == priv->query_set[i].desc.s) {
-                    pollset->nelts--;
-                }
-                else {
-                    priv->pollset[dst] = priv->pollset[i];
-                    priv->query_set[dst] = priv->query_set[i];
-                    dst++;
-                }
-            }
-            DBG(4, "returning OK\n");
-            return APR_SUCCESS;
-        }
-    }
-
-    DBG(1, "returning APR_NOTFOUND\n");
-    return APR_NOTFOUND;
-
-}   /* end of posix_remove */
 
 static apr_status_t asio_pollset_remove(apr_pollset_t *pollset,
                                         const apr_pollfd_t *descriptor)
@@ -536,10 +436,6 @@ static apr_status_t asio_pollset_remove(apr_pollset_t *pollset,
     int fd;
 
     DBG(2, "entered\n");
-
-    if (!(pollset->flags & APR_POLLSET_THREADSAFE)) {
-        return posix_remove(pollset, descriptor);
-    }
 
     pollset_lock_rings();
 
@@ -593,50 +489,6 @@ static apr_status_t asio_pollset_remove(apr_pollset_t *pollset,
     return rv;
 }   /* end of asio_pollset_remove */
 
-static posix_poll(apr_pollset_t *pollset,
-                  apr_interval_time_t timeout,
-                  apr_int32_t *num,
-                  const apr_pollfd_t **descriptors)
-{
-    DBG_BUFF
-    int rv;
-    apr_uint32_t i, j;
-    apr_pollset_private_t *priv = pollset->p;
-
-    DBG(4, "entered\n");
-
-    if (timeout > 0) {
-        timeout = (timeout + 999) / 1000;
-    }
-    rv = poll(priv->pollset, pollset->nelts, timeout);
-    (*num) = rv;
-    if (rv < 0) {
-        return apr_get_netos_error();
-    }
-    if (rv == 0) {
-        return APR_TIMEUP;
-    }
-    j = 0;
-    for (i = 0; i < pollset->nelts; i++) {
-        if (priv->pollset[i].revents != 0) {
-            if (priv->query_set[i].reqevents & APR_POLLONESHOT) {
-                /* Disarmed until re-added (a negative fd is ignored) */
-                priv->pollset[i].fd = -1;
-            }
-            priv->result_set[j] = priv->query_set[i];
-            priv->result_set[j].rtnevents =
-                get_revent(priv->pollset[i].revents);
-            j++;
-        }
-    }
-    if (descriptors)
-        *descriptors = priv->result_set;
-
-    DBG(4, "exiting ok\n");
-    return APR_SUCCESS;
-
-}   /* end of posix_poll */
-
 static process_msg(apr_pollset_t *pollset, struct asio_msgbuf_t *msg)
 {
     DBG_BUFF
@@ -679,10 +531,6 @@ static apr_status_t asio_pollset_poll(apr_pollset_t *pollset,
     apr_pollset_private_t *priv = pollset->p;
 
     DBG(6, "entered\n"); /* chatty - traces every second w/Event */
-
-    if ((pollset->flags & APR_POLLSET_THREADSAFE) == 0 ) {
-        return posix_poll(pollset, timeout, num, descriptors);
-    }
 
     pollset_lock_rings();
     APR_RING_INIT(&(priv->ready_ring), asio_elem_t, link);
@@ -832,52 +680,6 @@ static apr_status_t asio_pollset_poll(apr_pollset_t *pollset,
     return rv;
 }  /* end of asio_pollset_poll */
 
-/* apr_pollset_poller_poll() without APR_POLLSET_THREADSAFE (a single thread
- * polling): poll() the arrays in place.
- */
-static apr_status_t posix_poller_poll(apr_pollset_t *pollset,
-                                      apr_interval_time_t timeout,
-                                      apr_int32_t max,
-                                      apr_pollfd_t *results,
-                                      apr_int32_t *num)
-{
-    int ret, woken = 0;
-    apr_uint32_t i;
-    apr_int32_t j;
-    apr_pollset_private_t *priv = pollset->p;
-
-    if (timeout > 0) {
-        timeout = (timeout + 999) / 1000;
-    }
-    ret = poll(priv->pollset, pollset->nelts, timeout);
-    if (ret < 0) {
-        return apr_get_netos_error();
-    }
-    if (ret == 0) {
-        return APR_TIMEUP;
-    }
-    for (i = 0, j = 0; i < pollset->nelts && j < max; i++) {
-        if (priv->pollset[i].revents == 0) {
-            continue;
-        }
-        if (pollset_is_wakeup(pollset, &priv->query_set[i])) {
-            pollset_drain_wakeup(pollset);
-            woken = 1;
-            continue;
-        }
-        if (priv->query_set[i].reqevents & APR_POLLONESHOT) {
-            /* Disarmed until re-added (a negative fd is ignored) */
-            priv->pollset[i].fd = -1;
-        }
-        results[j] = priv->query_set[i];
-        results[j].rtnevents = get_revent(priv->pollset[i].revents);
-        j++;
-    }
-    *num = j;
-    /* EINTR for the wakeup alone */
-    return (j || !woken) ? APR_SUCCESS : APR_EINTR;
-}
-
 /* With the ring lock held: re-issue the async poll of elem (completed) */
 static void asio_reissue(asio_elem_t *elem)
 {
@@ -912,10 +714,6 @@ static apr_status_t asio_pollset_poller_poll(apr_pollset_poller_t *poller,
     apr_pollset_private_t *priv = pollset->p;
 
     *num = 0;
-
-    if (!(pollset->flags & APR_POLLSET_THREADSAFE)) {
-        return posix_poller_poll(pollset, timeout, max, results, num);
-    }
 
     if (timeout >= 0) {
         tv.tv_sec  = apr_time_sec(timeout);
