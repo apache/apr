@@ -1090,6 +1090,28 @@ static void make_readable(abts_case *tc, readable_t *r, apr_pollfd_t *pfd,
     feed_readable(tc, r);
 }
 
+/* Read all there is to read (not readable anymore) */
+static void drain_readable(readable_t *r)
+{
+    char buf[64];
+    apr_size_t len;
+
+    if (r->frd) {
+        apr_file_pipe_timeout_set(r->frd, 0);
+        do {
+            len = sizeof(buf);
+        } while (apr_file_read(r->frd, buf, &len) == APR_SUCCESS);
+        apr_file_pipe_timeout_set(r->frd, -1);
+    }
+    else {
+        apr_socket_timeout_set(r->srd, 0);
+        do {
+            len = sizeof(buf);
+        } while (apr_socket_recv(r->srd, buf, &len) == APR_SUCCESS);
+        apr_socket_timeout_set(r->srd, -1);
+    }
+}
+
 static void close_readable(readable_t *r)
 {
     if (r->frd) {
@@ -1206,9 +1228,10 @@ static void pollset_oneshot(abts_case *tc, void *data)
 }
 
 /* APR_POLLET: a descriptor is returned once per new condition (here per
- * write), not again while it stays readable, without being added again;
- * also when it was registered one-shot before (adding it again edge-triggered
- * replaces its events).
+ * write to a drained descriptor: illumos' epoll, unlike Linux's, reports no
+ * new edge for more data while still readable), not again while it stays
+ * readable, without being added again; also when it was registered one-shot
+ * before (adding it again edge-triggered replaces its events).
  */
 static void edge_method(abts_case *tc, apr_pollset_method_e m, int use_pipe,
                         int *n)
@@ -1253,6 +1276,7 @@ static void edge_method(abts_case *tc, apr_pollset_method_e m, int use_pipe,
     /* Drain what was returned, if anything, before counting the edges */
     (void)apr_pollset_poll(pollset, apr_time_from_msec(100), &num,
                            &descriptors);
+    drain_readable(&r);
 
     for (i = 0; i < 3; i++) {
         /* One new condition per write, not again while still readable */
@@ -1264,6 +1288,7 @@ static void edge_method(abts_case *tc, apr_pollset_method_e m, int use_pipe,
         ABTS_PTR_EQUAL(tc, &r, descriptors[0].client_data);
         rv = apr_pollset_poll(pollset, 0, &num, &descriptors);
         ABTS_INT_EQUAL(tc, APR_TIMEUP, rv);
+        drain_readable(&r);
     }
 
     rv = apr_pollset_remove(pollset, &pfd);
