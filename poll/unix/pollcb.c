@@ -41,6 +41,7 @@ extern const apr_pollcb_provider_t *apr_pollcb_provider_epoll;
 #if defined(HAVE_POLL)
 extern const apr_pollcb_provider_t *apr_pollcb_provider_poll;
 #endif
+extern const apr_pollcb_provider_t *apr_pollcb_provider_select;
 
 static const apr_pollcb_provider_t *pollcb_provider(apr_pollset_method_e method)
 {
@@ -67,6 +68,8 @@ static const apr_pollcb_provider_t *pollcb_provider(apr_pollset_method_e method)
 #endif
         break;
         case APR_POLLSET_SELECT:
+            provider = apr_pollcb_provider_select;
+        break;
         case APR_POLLSET_AIO_MSGQ:
         case APR_POLLSET_DEFAULT:
         break;

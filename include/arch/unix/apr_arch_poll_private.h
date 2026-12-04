@@ -204,8 +204,11 @@ typedef struct port_cb_t port_cb_t;
 typedef struct poll_set_t poll_set_t;
 typedef struct poll_cb_t poll_cb_t;
 #endif
-/* What the select method's pollset and pollcb share (poll/unix/select.c) */
+/* What the select method's pollset and pollcb share, and its pollcb
+ * (poll/unix/select.c)
+ */
 typedef struct select_set_t select_set_t;
+typedef struct select_cb_t select_cb_t;
 
 typedef union {
 #if defined(HAVE_EPOLL)
@@ -220,6 +223,7 @@ typedef union {
 #if defined(HAVE_POLL)
     poll_cb_t *poll;
 #endif
+    select_cb_t *select;
     void *undef;
 } apr_pollcb_pset;
 

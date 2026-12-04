@@ -468,10 +468,9 @@ typedef struct apr_pollcb_t apr_pollcb_t;
  * @remark Pollcb is only supported on some platforms; the apr_pollcb_create()
  *         call will fail with APR_ENOTIMPL on platforms where it is not supported.
  * @remark apr_pollcb_add() and apr_pollcb_remove() may be called from any
- *         thread, also during apr_pollcb_poll(); APR_POLLSET_THREADSAFE is
- *         implied.  apr_pollcb_poll() is called by one thread at a time.
- * @remark The callback guarantees below hold with the epoll, kqueue, port and
- *         poll methods for now.
+ *         thread, also during apr_pollcb_poll(), except on OS/2.
+ *         APR_POLLSET_THREADSAFE is implied.  apr_pollcb_poll() is called by
+ *         one thread at a time.
  */
 APR_DECLARE(apr_status_t) apr_pollcb_create(apr_pollcb_t **pollcb,
                                             apr_uint32_t size,

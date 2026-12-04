@@ -31,6 +31,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/resource.h>
+#include <sys/select.h> /* FD_SETSIZE */
 #endif
 #if defined(__linux__)
 #include "arch/unix/apr_private.h"
@@ -1768,12 +1769,12 @@ static void pollset_threadsafe_remove_close(abts_case *tc, void *data)
 }
 #endif
 
-/* The methods whose pollcb meets the contract documented in apr_poll.h (the
- * other methods are added as they are converted), the tests below run for
- * each one available
+/* The methods whose pollcb meets the contract documented in apr_poll.h.
+ * The tests below run for each one available.
  */
 static const apr_pollset_method_e pollcb_contract_methods[] = {
-    APR_POLLSET_EPOLL, APR_POLLSET_KQUEUE, APR_POLLSET_PORT, APR_POLLSET_POLL
+    APR_POLLSET_EPOLL, APR_POLLSET_KQUEUE, APR_POLLSET_PORT, APR_POLLSET_POLL,
+    APR_POLLSET_SELECT
 };
 #define NUM_POLLCB_CONTRACT_METHODS \
     (sizeof(pollcb_contract_methods) / sizeof(pollcb_contract_methods[0]))
@@ -2614,6 +2615,15 @@ static void pollcb_high_fds(abts_case *tc, void *data)
         pfds[i].desc.s = ds[i];
         pfds[i].reqevents = APR_POLLIN;
         pfds[i].client_data = i ? st.pollcb : NULL;
+    }
+    /* select refuses the fds beyond FD_SETSIZE */
+    if (*(const apr_pollset_method_e *)data == APR_POLLSET_SELECT
+        && fds[1] >= FD_SETSIZE) {
+        for (i = 0; i < 2; i++) {
+            rv = apr_pollcb_add(st.pollcb, &pfds[i]);
+            ABTS_INT_EQUAL(tc, APR_EBADF, rv);
+        }
+        goto out;
     }
 
     /* Both called back, removed, one added again */
