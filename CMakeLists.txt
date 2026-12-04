@@ -367,6 +367,7 @@ set(APR_SOURCES
   network_io/win32/sockets.c
   network_io/win32/sockopt.c
   passwd/apr_getpass.c
+  poll/unix/afd.c
   poll/unix/poll.c
   poll/unix/pollcb.c
   poll/unix/pollset.c

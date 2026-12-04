@@ -258,6 +258,10 @@ struct apr_pollset_provider_t {
     apr_status_t (*add)(apr_pollset_t *, const apr_pollfd_t *);
     apr_status_t (*remove)(apr_pollset_t *, const apr_pollfd_t *);
     apr_status_t (*poll)(apr_pollset_t *, apr_interval_time_t, apr_int32_t *, const apr_pollfd_t **);
+    /* The method's own apr_pollset_wakeup(), in place of the wakeup pipe
+     * or socket of poll_has_wakeup().  NULL for the methods using that.
+     */
+    apr_status_t (*wakeup)(apr_pollset_t *);
     /* NOCOPY pollsets only, poller_poll NULL if not supported (APR_ENOTIMPL),
      * poller_create NULL if the poller needs no buffer
      */

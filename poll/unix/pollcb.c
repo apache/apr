@@ -71,6 +71,7 @@ static const apr_pollcb_provider_t *pollcb_provider(apr_pollset_method_e method)
             provider = apr_pollcb_provider_select;
         break;
         case APR_POLLSET_AIO_MSGQ:
+        case APR_POLLSET_AFD:
         case APR_POLLSET_DEFAULT:
         break;
     }

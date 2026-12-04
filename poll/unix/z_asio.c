@@ -991,6 +991,7 @@ static const apr_pollset_provider_t impl = {
     asio_pollset_remove,
     asio_pollset_poll,
     NULL,
+    NULL,
     asio_pollset_poller_poll,
     asio_pollset_cleanup,
     "asio",
