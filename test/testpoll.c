@@ -3838,7 +3838,7 @@ struct pollcb_reused_fd {
     apr_os_sock_t d_fd, u_fd;
     int rearm;      /* the new socket one-shot, re-armed by its callback */
     int cpu;        /* the CPU of the threads, -1 for any */
-    apr_status_t u_rv, remove_rv;
+    apr_status_t u_rv, remove_rv, cb_remove_rv;
     volatile int entered, removing, u_go, u_done, stop, u_calls, d_calls;
 };
 
@@ -3907,7 +3907,7 @@ static apr_status_t reused_fd_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
         apr_sleep(apr_time_from_msec(1));
     }
     apr_sleep(apr_time_from_msec(50)); /* T waits in the remove */
-    apr_pollcb_remove(st->pollcb, descriptor);
+    st->cb_remove_rv = apr_pollcb_remove(st->pollcb, descriptor);
     apr_socket_close(st->d_rd);
     st->u_go = 1;
     while (!st->u_done && apr_time_now() < deadline) {
@@ -3982,6 +3982,22 @@ static void * APR_THREAD_FUNC reused_fd_pollcb_add(apr_thread_t *thd,
     return NULL;
 }
 
+/* D is removed once, by T, or by its callback if T came late */
+static void reused_fd_check_removes(abts_case *tc,
+                                    const struct pollcb_reused_fd *st,
+                                    apr_status_t rv)
+{
+    if (rv == APR_SUCCESS) {
+        ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_NOTFOUND(st->cb_remove_rv));
+    }
+    else {
+        ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_NOTFOUND(rv));
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, st->cb_remove_rv);
+        abts_log_message("the remover came after the callback's remove, "
+                         "its wait may not be tested");
+    }
+}
+
 /* Log when U didn't get D's descriptor value (the collision not produced) */
 static void reused_fd_log(const struct pollcb_reused_fd *st)
 {
@@ -4031,10 +4047,10 @@ static void pollcb_remove_reused_fd(abts_case *tc, void *data)
     ABTS_INT_EQUAL(tc, 1, st.entered);
     st.removing = 1;
     rv = apr_pollcb_remove(st.pollcb, &st.pfd_d);
-    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
     st.stop = 1;
     apr_thread_join(&retval, poller);
     apr_thread_join(&retval, adder);
+    reused_fd_check_removes(tc, &st, rv);
 
     ABTS_INT_EQUAL(tc, APR_SUCCESS, st.u_rv);
     reused_fd_log(&st);
@@ -4073,7 +4089,7 @@ static apr_status_t reopen_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
         apr_sleep(apr_time_from_msec(1));
     }
     apr_sleep(apr_time_from_msec(50)); /* T waits in the remove */
-    apr_pollcb_remove(st->pollcb, descriptor);
+    st->cb_remove_rv = apr_pollcb_remove(st->pollcb, descriptor);
     apr_socket_close(st->d_rd);
     reused_fd_open_u(st);
     return APR_SUCCESS;
@@ -4130,9 +4146,9 @@ static void pollcb_remove_reopened_in_cb(abts_case *tc, void *data)
     ABTS_INT_EQUAL(tc, 1, st.entered);
     st.removing = 1;
     rv = apr_pollcb_remove(st.pollcb, &st.pfd_d);
-    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
     st.stop = 1;
     apr_thread_join(&retval, poller);
+    reused_fd_check_removes(tc, &st, rv);
 
     ABTS_INT_EQUAL(tc, APR_SUCCESS, st.u_rv);
     reused_fd_log(&st);
@@ -4212,7 +4228,7 @@ static void pollcb_remove_waits_once(abts_case *tc, void *data)
     apr_thread_join(&retval, poller);
 
     ABTS_INT_EQUAL(tc, 1, st.entered);
-    ABTS_INT_EQUAL(tc, APR_SUCCESS, st.remove_rv);
+    reused_fd_check_removes(tc, &st, st.remove_rv);
     ABTS_INT_EQUAL(tc, APR_SUCCESS, st.u_rv);
     reused_fd_log(&st);
     /* Still armed (not called back yet, or re-armed by its callback) */
