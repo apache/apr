@@ -533,8 +533,7 @@ static apr_status_t asio_pollset_poll(apr_pollset_t *pollset,
                                       const apr_pollfd_t **descriptors)
 {
     DBG_BUFF
-    apr_uint32_t i;
-    int ret;
+    int ret, woken = 0;
     asio_elem_t *elem;
     struct asio_msgbuf_t msg_buff;
     struct timespec tv;
@@ -660,18 +659,25 @@ static apr_status_t asio_pollset_poll(apr_pollset_t *pollset,
     (*num) = 0;
     elem = APR_RING_FIRST(&(priv->ready_ring));
 
-    for (i = 0;
-
-        i < priv->size
-                && elem != APR_RING_SENTINEL(&(priv->ready_ring), asio_elem_t, link);
-        i++) {
+    while ((apr_uint32_t)*num < priv->size
+           && elem != APR_RING_SENTINEL(&(priv->ready_ring), asio_elem_t,
+                                        link)) {
              DBG2(5, "ready ring: elem %08p, fd %d\n", elem, elem->os_pfd.fd);
 
-             priv->result_set[i] = elem->pfd;
-             priv->result_set[i].rtnevents
-                                    = get_revent(elem->os_pfd.revents);
+             /* The wakeup pipe is drained, not returned, and polled again
+              * by the next call as the others
+              */
+             if (pollset_is_wakeup(pollset, &elem->pfd)) {
+                 pollset_drain_wakeup(pollset);
+                 woken = 1;
+             }
+             else {
+                 priv->result_set[*num] = elem->pfd;
+                 priv->result_set[*num].rtnevents
+                                        = get_revent(elem->os_pfd.revents);
+                 (*num)++;
+             }
              elem->reported = 1;
-             (*num)++;
 
              elem = APR_RING_NEXT(elem, link);
 
@@ -692,6 +698,10 @@ static apr_status_t asio_pollset_poll(apr_pollset_t *pollset,
      */
 
     APR_RING_CONCAT(&priv->prior_ready_ring, &(priv->ready_ring), asio_elem_t, link);
+
+    if (*num == 0 && woken) {
+        rv = APR_EINTR; /* the wakeup alone */
+    }
 
     DBG1(2, "exiting, rv = %d\n", rv);
 
