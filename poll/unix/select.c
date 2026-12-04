@@ -42,16 +42,19 @@ APR_DECLARE(apr_status_t) apr_poll(apr_pollfd_t *aprset, int num,
 
 #ifdef WIN32
     /* On Win32, select() must be presented with at least one socket to
-     * poll on, or select() will return WSAEINVAL.  So, we'll just
-     * short-circuit and bail now.
+     * poll on, or select() will return WSAEINVAL.  So sleep as select()
+     * does on Unix with no descriptors, forever for a negative timeout, else
+     * for the timeout before returning APR_TIMEUP.
      */
     if (num == 0) {
         (*nsds) = 0;
-        if (timeout > 0) {
-            apr_sleep(timeout);
-            return APR_TIMEUP;
+        if (timeout < 0) {
+            Sleep(INFINITE);
         }
-        return APR_SUCCESS;
+        else if (timeout > 0) {
+            apr_sleep(timeout);
+        }
+        return APR_TIMEUP;
     }
 #endif
 
