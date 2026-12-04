@@ -3100,6 +3100,67 @@ static void pollcb_exclusive(abts_case *tc, void *data)
     cb_error_method(tc, APR_POLLET | APR_POLLEXCL, data);
 }
 
+/* An exclusive descriptor added again without APR_POLLEXCL, one-shot then
+ * level-triggered, changes its events, as does an exclusive one added again
+ * level-triggered directly.  epoll can't modify an exclusive registration,
+ * which must be deleted and added again.
+ */
+static void pollcb_exclusive_readd(abts_case *tc, void *data)
+{
+    apr_pollset_method_e m = *(const apr_pollset_method_e *)data;
+    apr_pollcb_t *pcb;
+    apr_pollfd_t pfd;
+    readable_t r;
+    apr_status_t rv;
+    int calls = 0;
+
+    if (!(apr_poll_method_options(m) & APR_POLLEXCL)) {
+        ABTS_NOT_IMPL(tc, apr_psprintf(p, "%s: no APR_POLLEXCL",
+                                       apr_poll_method_name(m)));
+        return;
+    }
+    if (!contract_pollcb_create(tc, &pcb, 2, 0, data)) {
+        return;
+    }
+    make_readable(tc, &r, &pfd, 0);
+    pfd.reqevents = APR_POLLIN | APR_POLLEXCL;
+    rv = apr_pollcb_add(pcb, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    wait_all_readable(tc, &pfd, 1);
+
+    pfd.reqevents = APR_POLLIN | APR_POLLONESHOT;
+    rv = apr_pollcb_add(pcb, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), count_pollcb_cb, &calls);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, calls);
+    rv = apr_pollcb_poll(pcb, apr_time_from_msec(10), count_pollcb_cb,
+                         &calls);
+    ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_TIMEUP(rv));
+    ABTS_INT_EQUAL(tc, 1, calls);
+
+    pfd.reqevents = APR_POLLIN;
+    rv = apr_pollcb_add(pcb, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), count_pollcb_cb, &calls);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 2, calls);
+
+    pfd.reqevents = APR_POLLIN | APR_POLLEXCL;
+    rv = apr_pollcb_add(pcb, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    pfd.reqevents = APR_POLLIN;
+    rv = apr_pollcb_add(pcb, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), count_pollcb_cb, &calls);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 3, calls);
+
+    rv = apr_pollcb_remove(pcb, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    close_readable(&r);
+}
+
 #if APR_HAVE_UNISTD_H && !defined(WIN32)
 /* A socket at the free fd, a dup of s, or NULL */
 static apr_socket_t *dup_socket_at(apr_socket_t *s, int fd)
@@ -5584,6 +5645,7 @@ abts_suite *testpoll(abts_suite *suite)
         abts_run_test(suite, pollcb_poll_in_cb, m);
         abts_run_test(suite, pollcb_wakeup_cb_error, m);
         abts_run_test(suite, pollcb_exclusive, m);
+        abts_run_test(suite, pollcb_exclusive_readd, m);
 #if APR_HAVE_UNISTD_H && !defined(WIN32)
         abts_run_test(suite, pollcb_high_fds, m);
 #endif
