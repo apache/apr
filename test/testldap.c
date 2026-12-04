@@ -740,16 +740,17 @@ static apr_status_t test_ldap_whoami_cb(apr_ldap_t *ldap, apr_status_t status,
     test_ldap_connection_t *test = (test_ldap_connection_t *)ctx;
 
     if (APR_SUCCESS == status) {
+        const char *attrs[2];
+        apr_array_header_t *scontrols;
+        apr_ldap_control_t *page;
 
         abts_log_message("whoami: %s\n", apr_buffer_pstrdup(test->pool, rdata));
 
         /*
          * Step 8: extended operation successful, it is time to trigger the search.
          */
-        const char *attrs[2];
-
-        apr_array_header_t *scontrols = apr_array_make(test->pool, 1, sizeof(apr_ldap_control_t));
-        apr_ldap_control_t *page = apr_array_push(scontrols);
+        scontrols = apr_array_make(test->pool, 1, sizeof(apr_ldap_control_t));
+        page = apr_array_push(scontrols);
 
         /* make a page control */
         page->type = APR_LDAP_CONTROL_PAGE_REQUEST;

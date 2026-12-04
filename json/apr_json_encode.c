@@ -67,6 +67,7 @@ static apr_status_t apr_json_encode_string(apr_json_serializer_t * self,
     const char *p, *e, *chunk;
     const char invalid[4] = { 0xEF, 0xBF, 0xBD, 0x00 };
     unsigned char c;
+    apr_size_t left;
 
     status = apr_brigade_putc(self->brigade, self->flush, self->ctx, '\"');
     if (APR_SUCCESS != status) {
@@ -107,7 +108,7 @@ static apr_status_t apr_json_encode_string(apr_json_serializer_t * self,
             break;
         default:
             c = (unsigned char)(*p);
-            apr_size_t left = e - p;
+            left = e - p;
             if (c < 0x20) {
                 status = apr_json_brigade_printf(self, chunk, p - chunk,
                         "\\u%04x", c);

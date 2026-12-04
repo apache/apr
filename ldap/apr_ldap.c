@@ -3371,12 +3371,12 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_bind(apr_pool_t *pool, apr_ldap_t *ldap,
 
     apr_ldap_bind_ctx_t payload;
 
+    MSGID_T msgid = 0;
+
     payload.ld = ldap;
     payload.interact = interact_cb;
     payload.ctx = interact_ctx;
     payload.status = APR_SUCCESS;
-
-    MSGID_T msgid = 0;
 
 #ifdef LDAP_OPT_NETWORK_TIMEOUT
     {
