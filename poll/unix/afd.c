@@ -53,8 +53,8 @@
  * that dequeues the completion, since the driver writes to its OVERLAPPED
  * and poll info until then.  The elements are allocated from the pool,
  * AFD_GROUP_SIZE at once with each AFD handle, and recycled.  The cleanup
- * runs before the pool's memory is freed.  It closes the AFD handles, which
- * completes their outstanding polls, and waits for all their completions.
+ * runs before the pool's memory is freed.  It cancels the outstanding polls,
+ * closes the AFD handles and waits for all their completions.
  *
  * A socket closed while its AFD poll is outstanding leaves the set, since
  * the poll completes with AFD_POLL_LOCAL_CLOSE.  A socket closed while its
@@ -943,10 +943,10 @@ static void afd_repost_wakeup(afd_set_t *set)
     }
 }
 
-/* Close the AFD handles, whose cleanup by the driver completes the polls
- * pending on them, and dequeue all their completions, then close the port.
- * There is no timeout, since the elements are the pool's and the driver
- * must not write to them once the pool is freed.
+/* Cancel the polls pending on the AFD handles and close them, then dequeue
+ * all their completions and close the port.  There is no timeout, since the
+ * elements are the pool's and the driver must not write to them once the
+ * pool is freed.
  */
 static void afd_cleanup(afd_set_t *set)
 {
@@ -955,6 +955,8 @@ static void afd_cleanup(afd_set_t *set)
     ULONG n, i;
 
     for (g = set->groups; g; g = g->next) {
+        /* Closing the handle alone completes them only if the driver does */
+        CancelIoEx(g->afd, NULL);
         CloseHandle(g->afd);
     }
     while (set->outstanding) {
