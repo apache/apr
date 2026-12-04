@@ -151,7 +151,6 @@ CURRENT test/testall -v EXCEPTIONS:
       ...) segfaulting.
 
     * Win32 Not Implemented tests
-        poll: pollcb not implemented
         procmutex: lacks fork() support
         sock : Sync behavior causes us to skip one test
         sockets: tcp6_socket/udp6_socket skipped for no IPv6 adapter
