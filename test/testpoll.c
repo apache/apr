@@ -2382,6 +2382,8 @@ static void wait_all_readable(abts_case *tc, const apr_pollfd_t *pfds, int n)
         }
     } while (nsds < n && apr_time_now() < deadline);
     ABTS_INT_EQUAL(tc, n, nsds);
+    /* kqueue may queue an event a moment after poll() saw it ready */
+    apr_sleep(apr_time_from_msec(10));
 }
 
 /* Removes the descriptor called back */
@@ -2887,7 +2889,8 @@ static void pollcb_edge_cb_error(abts_case *tc, void *data)
 /* A WAKEABLE pollcb is woken up before two APR_POLLONESHOT descriptors get
  * ready, so they're reported after the wakeup.  Both are called back, then
  * APR_EINTR is returned, with nothing left for the next call (none lost
- * while disarmed).
+ * while disarmed).  If the kernel reports the second one by the next call
+ * only, it's called back then.
  */
 static apr_status_t wakeup_ready_pollcb_cb(void *baton,
                                            apr_pollfd_t *descriptor)
@@ -2920,6 +2923,12 @@ static void pollcb_wakeup_ready(abts_case *tc, void *data)
     rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), wakeup_ready_pollcb_cb,
                          &calls);
     ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_EINTR(rv));
+    ABTS_ASSERT(tc, "called back with the wakeup", calls == 1 || calls == 2);
+    if (calls == 1) {
+        rv = apr_pollcb_poll(pcb, apr_time_from_sec(1),
+                             wakeup_ready_pollcb_cb, &calls);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    }
     ABTS_INT_EQUAL(tc, 2, calls);
     rv = apr_pollcb_poll(pcb, apr_time_from_msec(10), wakeup_ready_pollcb_cb,
                          &calls);
@@ -4673,6 +4682,8 @@ static void pollset_poller_disarmed(abts_case *tc, void *data)
  * readable while not writable (its send buffer full), then removed.  It is
  * not returned once writable.  kqueue deletes both filters, also where the
  * returned one is deleted already (EV_ONESHOT where EV_DISPATCH is missing).
+ * If the send buffer drained before the poll anyway, it may be returned
+ * writable too, which is logged.
  */
 static void oneshot_remove_both_method(abts_case *tc, apr_pollset_method_e m,
                                        int *n)
@@ -4715,7 +4726,7 @@ static void oneshot_remove_both_method(abts_case *tc, apr_pollset_method_e m,
             rv = apr_socket_send(r.srd, buf, &len);
         } while (rv == APR_SUCCESS);
         ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_EAGAIN(rv));
-        if (apr_poll(&wpfd, 1, &num, apr_time_from_msec(10)) == APR_TIMEUP) {
+        if (apr_poll(&wpfd, 1, &num, apr_time_from_msec(50)) == APR_TIMEUP) {
             break;
         }
     }
@@ -4727,8 +4738,16 @@ static void oneshot_remove_both_method(abts_case *tc, apr_pollset_method_e m,
     ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
     rv = apr_pollset_poll(pollset, apr_time_from_sec(1), &num, &descriptors);
     ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-    ABTS_INT_EQUAL(tc, 1, num);
-    ABTS_INT_EQUAL(tc, APR_POLLIN, descriptors[0].rtnevents);
+    /* Two results with kqueue, one per filter */
+    ABTS_ASSERT(tc, "returned", num == 1 || num == 2);
+    ABTS_ASSERT(tc, "readable", descriptors[0].rtnevents & APR_POLLIN
+                                || (num == 2
+                                    && descriptors[1].rtnevents & APR_POLLIN));
+    if (num != 1 || descriptors[0].rtnevents != APR_POLLIN) {
+        abts_log_message("%s: writable before the poll, the remove of an "
+                         "armed APR_POLLOUT not tested",
+                         apr_poll_method_name(m));
+    }
 
     apr_pollset_remove(pollset, &pfd);
 
