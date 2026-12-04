@@ -24,9 +24,12 @@
 #include "apr_arch_inherit.h"
 #if APR_HAS_THREADS
 #include "apr_thread_mutex.h"
+#include "apr_thread_cond.h"
 #endif
 
 #ifdef HAVE_KQUEUE
+
+#include "apr_arch_poll_slots.h"
 
 /* APR_POLLONESHOT: EV_DISPATCH disables the filter once returned, keeping it
  * registered for the next EV_ADD|EV_ENABLE; EV_ONESHOT (deleted once
@@ -62,8 +65,9 @@ static apr_uint16_t get_kqueue_add_flags(apr_int16_t reqevents)
 
 /* What a pollset and a pollcb share.  It holds the kqueue, the rules to add
  * and remove its descriptors' filters, the wait and the wakeup.  Each keeps
- * its own descriptors beside it, a copying pollset's elements or the
- * caller's apr_pollfd_t in the udata.
+ * its own descriptors beside it.  A copying pollset keeps elements, a NOCOPY
+ * pollset passes the caller's apr_pollfd_t in the udata, and the pollcb
+ * keeps slots (apr_arch_poll_slots.h).
  */
 struct kqueue_set_t {
     int kqueue_fd;
@@ -270,8 +274,28 @@ static apr_status_t kqueue_set_remove(kqueue_set_t *set, apr_os_sock_t fd,
     return (found) ? APR_SUCCESS : APR_NOTFOUND;
 }
 
-/* Wait for at most nevents events, with a timeout in microseconds (negative
- * for no timeout): *num events in events, else APR_TIMEUP or the error.
+/* Re-arm the filter (EVFILT_READ or EVFILT_WRITE) of fd added with
+ * reqevents and udata, after it was returned.  A one-shot filter is then
+ * disabled, or deleted where EV_DISPATCH is missing, and an edge-triggered
+ * one is cleared.  EV_ADD enables or adds it again, and it is returned again
+ * if ready.
+ */
+static apr_status_t kqueue_set_rearm(kqueue_set_t *set, apr_os_sock_t fd,
+                                     int filter, apr_int16_t reqevents,
+                                     void *udata)
+{
+    struct kevent change;
+
+    EV_SET(&change, fd, filter, get_kqueue_add_flags(reqevents), 0, 0, udata);
+    if (kevent(set->kqueue_fd, &change, 1, NULL, 0, NULL) < 0) {
+        return apr_get_netos_error();
+    }
+    return APR_SUCCESS;
+}
+
+/* Wait for at most nevents events, with a timeout in microseconds, negative
+ * for none.  The events go to events and their number to *num, else it
+ * returns APR_TIMEUP or the error.
  */
 static apr_status_t kqueue_set_wait(kqueue_set_t *set, struct kevent *events,
                                     int nevents, apr_interval_time_t timeout,
@@ -581,9 +605,157 @@ static const apr_pollset_provider_t impl = {
 
 const apr_pollset_provider_t *apr_pollset_provider_kqueue = &impl;
 
+/* The pollcb's descriptors are kept in the slots of apr_arch_poll_slots.h,
+ * found by their fd, so that an add, a remove and the check of a reported
+ * event each find theirs at once.  The kernel reports the fd of an event
+ * (ident), and its udata carries the stamp of the descriptor's add.  A
+ * callback runs only if the slot still holds that stamp.  So a descriptor
+ * removed or added again since it was reported is not called back with that
+ * report, and the caller's apr_pollfd_t is never read once removed.  The
+ * stamp has 32 bits, so it fits in the pointer-sized udata of every
+ * platform.  The kernel reports each filter with the udata of its last add,
+ * and a remove deletes the filters, so only the batch being called back can
+ * be stale.  A stale event could pass for a valid one only if its page got
+ * exactly 2^32 adds while its batch was called back.
+ *
+ * APR_POLLIN and APR_POLLOUT are separate filters, so a descriptor polled
+ * for both may be reported twice in a batch, once per filter.  Each report
+ * is called back with its own rtnevents, the second one only if the slot
+ * still holds the stamp after the first callback.
+ */
+typedef pollcb_slot_t kqueue_cb_slot_t;
+
+struct kqueue_cb_t {
+    kqueue_set_t *set;          /* its lock for the slots too */
+    pollcb_slots_t slots;
+    /* apr_pollcb_poll() is calling back.  It needs no lock since only the
+     * polling thread, where the callbacks run, sets, clears and reads it.
+     * It doesn't detect concurrent polls, which the contract forbids.
+     */
+    int in_callbacks;
+#if APR_HAS_THREADS
+    apr_thread_cond_t *called;  /* the callback of calling returned */
+    apr_os_thread_t poller;     /* the thread calling back */
+    int calling;                /* the fd called back, -1 if none */
+    int drop;                   /* a remover waits for calling's callback */
+    int readded;                /* calling's callback added it back */
+    apr_uint32_t ncalled;       /* callbacks returned (wraps) */
+#endif
+};
+
+/* The udata of an add with stamp, and the stamp and fd of an event ev */
+#define KQUEUE_CB_UDATA(stamp) ((void *)(apr_uintptr_t)(apr_uint32_t)(stamp))
+#define KQUEUE_CB_STAMP(ev) ((apr_uint32_t)(apr_uintptr_t)(ev)->udata)
+#define KQUEUE_CB_FD(ev) ((int)(ev)->ident)
+
+/* The slot of the event ev if still the add reported, else NULL */
+static APR_INLINE kqueue_cb_slot_t *kqueue_cb_slot(kqueue_cb_t *cb,
+                                                   const struct kevent *ev)
+{
+    kqueue_cb_slot_t *slot = pollcb_slot_find(&cb->slots, KQUEUE_CB_FD(ev));
+
+    if (slot && slot->stamp == KQUEUE_CB_STAMP(ev)) {
+        return slot;
+    }
+    return NULL;
+}
+
+/* Delete the filters of the descriptor of the slot of fd and free the slot,
+ * which can't be used after this.  The slot tells that the descriptor was
+ * in the pollcb, so kqueue_set_remove()'s APR_NOTFOUND is ignored.  Its
+ * one-shot filters may be deleted already, once returned, where EV_DISPATCH
+ * is missing.
+ */
+static void kqueue_cb_unregister(kqueue_cb_t *cb, kqueue_cb_slot_t *slot,
+                                 int fd)
+{
+    (void)kqueue_set_remove(cb->set, fd, slot->reqevents);
+    pollcb_slot_put(&cb->slots, fd);
+}
+
+#if APR_HAS_THREADS
+/* Under the lock, mark fd as being called back by this thread */
+static void kqueue_cb_calling(kqueue_cb_t *cb, int fd)
+{
+    cb->calling = fd;
+    cb->poller = apr_os_thread_current();
+}
+
+/* Under the lock, after the callback of cb->calling.  If a remover waits for
+ * it, remove the descriptor again if the callback itself added it back, then
+ * wake up the remover.  Another descriptor of that fd, added by another
+ * thread once the callback closed the first, stays.
+ */
+static void kqueue_cb_called(kqueue_cb_t *cb)
+{
+    if (cb->drop) {
+        kqueue_cb_slot_t *slot = pollcb_slot_find(&cb->slots, cb->calling);
+
+        if (slot && cb->readded) {
+            kqueue_cb_unregister(cb, slot, cb->calling);
+        }
+        cb->drop = 0;
+        apr_thread_cond_broadcast(cb->called);
+    }
+    cb->readded = 0;
+    cb->calling = -1;
+    cb->ncalled++;
+}
+
+/* Under the lock, an add of fd.  Note whether the callback of fd adds it
+ * back, for kqueue_cb_called().
+ */
+static void kqueue_cb_adding(kqueue_cb_t *cb, int fd)
+{
+    if (fd == cb->calling) {
+        cb->readded = apr_os_thread_equal(cb->poller,
+                                          apr_os_thread_current());
+    }
+}
+
+/* Under the lock, wait for the callback of fd running in another thread,
+ * which removes the descriptor again (kqueue_cb_called()).  A callback
+ * doesn't wait for itself.  Only the callback running now is waited for,
+ * since a later callback of fd is for a descriptor added since.
+ */
+static void kqueue_cb_wait_called(kqueue_cb_t *cb, int fd)
+{
+    apr_uint32_t ncalled = cb->ncalled;
+
+    while (cb->calling == fd && cb->ncalled == ncalled
+           && !apr_os_thread_equal(cb->poller, apr_os_thread_current())) {
+        cb->drop = 1;
+        apr_thread_cond_wait(cb->called, cb->set->lock);
+    }
+}
+#else
+#define kqueue_cb_calling(cb, fd)     do { } while (0)
+#define kqueue_cb_called(cb)          do { } while (0)
+#define kqueue_cb_adding(cb, fd)      do { } while (0)
+#define kqueue_cb_wait_called(cb, fd) do { } while (0)
+#endif
+
+/* After a callback's error, re-arm the filter of the event ev not called
+ * back, if the descriptor is one-shot or edge-triggered and still the add
+ * reported.  This report disarmed it or consumed its edge, so it would not
+ * be reported again otherwise.  The re-arm reports it again if ready.  Only
+ * this filter is re-armed.  The descriptor's other filter, if called back,
+ * is the callback's to re-arm.
+ */
+static void kqueue_cb_rearm(kqueue_cb_t *cb, const struct kevent *ev)
+{
+    kqueue_cb_slot_t *slot = kqueue_cb_slot(cb, ev);
+
+    if (slot && (slot->reqevents & (APR_POLLONESHOT | APR_POLLET))) {
+        /* An error is ignored.  The caller gets the callback's error already. */
+        kqueue_set_rearm(cb->set, KQUEUE_CB_FD(ev), ev->filter,
+                         slot->reqevents, KQUEUE_CB_UDATA(slot->stamp));
+    }
+}
+
 static apr_status_t impl_pollcb_cleanup(apr_pollcb_t *pollcb)
 {
-    kqueue_set_cleanup(pollcb->pollset.kqueue);
+    kqueue_set_cleanup(pollcb->pollset.kqueue->set);
     return APR_SUCCESS;
 }
 
@@ -592,23 +764,95 @@ static apr_status_t impl_pollcb_create(apr_pollcb_t *pollcb,
                                        apr_pool_t *p,
                                        apr_uint32_t flags)
 {
-    return kqueue_set_create(&pollcb->pollset.kqueue, size, p,
-                             (flags & APR_POLLSET_WAKEABLE) ? pollcb->wakeup_pipe : NULL,
-                             &pollcb->wakeup_set, 0);
+    kqueue_cb_t *cb;
+    apr_status_t rv;
+
+    cb = apr_pcalloc(p, sizeof(*cb));
+    /* Always locked: adds and removes may come from any thread */
+    rv = kqueue_set_create(&cb->set, size, p,
+                           (flags & APR_POLLSET_WAKEABLE) ? pollcb->wakeup_pipe : NULL,
+                           &pollcb->wakeup_set, 1);
+    if (rv != APR_SUCCESS) {
+        return rv;
+    }
+#if APR_HAS_THREADS
+    rv = apr_thread_cond_create(&cb->called, p);
+    if (rv != APR_SUCCESS) {
+        kqueue_set_cleanup(cb->set);
+        return rv;
+    }
+    cb->calling = -1;
+#endif
+    apr_pool_cleanup_register(p, &cb->slots, pollcb_slots_cleanup,
+                              apr_pool_cleanup_null);
+
+    pollcb->pollset.kqueue = cb;
+
+    return APR_SUCCESS;
 }
 
 static apr_status_t impl_pollcb_add(apr_pollcb_t *pollcb,
                                     apr_pollfd_t *descriptor)
 {
-    return kqueue_set_add(pollcb->pollset.kqueue, poll_desc_fd(descriptor),
-                          descriptor->reqevents, descriptor);
+    kqueue_cb_t *cb = pollcb->pollset.kqueue;
+    apr_int16_t reqevents = descriptor->reqevents;
+    int fd = poll_desc_fd(descriptor);
+    kqueue_cb_slot_t *slot;
+    apr_status_t rv;
+
+    if (fd < 0) {
+        return APR_EBADF;
+    }
+
+    kqueue_set_lock(cb->set);
+
+    if ((rv = pollcb_slot_get(&cb->slots, fd, &slot)) != APR_SUCCESS) {
+        kqueue_set_unlock(cb->set);
+        return rv;
+    }
+
+    rv = kqueue_set_add(cb->set, fd, reqevents,
+                        KQUEUE_CB_UDATA(slot->stamp + 1));
+    if (rv != APR_SUCCESS) {
+        if (!slot->pfd) {
+            pollcb_slot_put(&cb->slots, fd); /* frees an unused page */
+        }
+    }
+    else {
+        kqueue_cb_adding(cb, fd);
+        pollcb_slot_set(&cb->slots, fd, descriptor, reqevents);
+    }
+
+    kqueue_set_unlock(cb->set);
+
+    return rv;
 }
 
 static apr_status_t impl_pollcb_remove(apr_pollcb_t *pollcb,
                                        apr_pollfd_t *descriptor)
 {
-    return kqueue_set_remove(pollcb->pollset.kqueue, poll_desc_fd(descriptor),
-                             descriptor->reqevents);
+    kqueue_cb_t *cb = pollcb->pollset.kqueue;
+    apr_status_t rv = APR_NOTFOUND;
+    /* Read once: the descriptor may change once its callback returns */
+    int fd = poll_desc_fd(descriptor);
+    kqueue_cb_slot_t *slot;
+
+    if (fd < 0) {
+        return APR_NOTFOUND;
+    }
+
+    kqueue_set_lock(cb->set);
+
+    slot = pollcb_slot_find(&cb->slots, fd);
+    if (slot) {
+        kqueue_cb_unregister(cb, slot, fd);
+        rv = APR_SUCCESS;
+    }
+    kqueue_cb_wait_called(cb, fd);
+
+    kqueue_set_unlock(cb->set);
+
+    return rv;
 }
 
 static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
@@ -616,33 +860,67 @@ static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
                                      apr_pollcb_cb_t func,
                                      void *baton)
 {
-    kqueue_set_t *set = pollcb->pollset.kqueue;
+    kqueue_cb_t *cb = pollcb->pollset.kqueue;
+    struct kevent *events = cb->set->events;
     apr_status_t rv;
-    int ret, i;
+    int ret, i, woken = 0;
 
-    rv = kqueue_set_wait(set, set->events, set->nevents, timeout, &ret);
+    /* Not from a callback: the batch being called back would be
+     * overwritten
+     */
+    if (cb->in_callbacks) {
+        return APR_EINVAL;
+    }
+
+    rv = kqueue_set_wait(cb->set, events, cb->set->nevents, timeout, &ret);
     if (rv != APR_SUCCESS) {
         return rv;
     }
 
+    cb->in_callbacks = 1;
+    kqueue_set_lock(cb->set);
+
     for (i = 0; i < ret; i++) {
-        apr_pollfd_t *pollfd = (apr_pollfd_t *)(set->events[i].udata);
+        kqueue_cb_slot_t *slot = kqueue_cb_slot(cb, &events[i]);
+        apr_pollfd_t *pollfd;
 
-        if (kqueue_set_is_wakeup(set, pollfd)) {
-            kqueue_set_drain_wakeup(set);
-            return APR_EINTR;
+        if (!slot) {
+            continue; /* removed or added again since */
         }
+        pollfd = slot->pfd;
+        if (kqueue_set_is_wakeup(cb->set, pollfd)) {
+            /* APR_EINTR once the batch is called back.  After a callback's
+             * error, the wakeup stays for the next call.
+             */
+            woken = 1;
+            continue;
+        }
+        pollfd->rtnevents = get_kqueue_revent(events[i].filter,
+                                              events[i].flags,
+                                              slot->reqevents);
+        kqueue_cb_calling(cb, KQUEUE_CB_FD(&events[i]));
 
-        pollfd->rtnevents = get_kqueue_revent(set->events[i].filter,
-                                              set->events[i].flags,
-                                              pollfd->reqevents);
-
+        kqueue_set_unlock(cb->set);
         rv = func(baton, pollfd);
-        if (rv) {
-            return rv;
+        kqueue_set_lock(cb->set);
+
+        kqueue_cb_called(cb);
+        if (rv != APR_SUCCESS) {
+            /* The rest of the batch is for the next call */
+            while (++i < ret) {
+                kqueue_cb_rearm(cb, &events[i]);
+            }
+            break;
         }
     }
 
+    kqueue_set_unlock(cb->set);
+    cb->in_callbacks = 0;
+
+    if (woken && rv == APR_SUCCESS) {
+        kqueue_set_drain_wakeup(cb->set);
+        rv = APR_EINTR;
+    }
     return rv;
 }
 

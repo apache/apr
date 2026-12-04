@@ -1773,7 +1773,7 @@ static void pollset_threadsafe_remove_close(abts_case *tc, void *data)
  * each one available
  */
 static const apr_pollset_method_e pollcb_contract_methods[] = {
-    APR_POLLSET_EPOLL
+    APR_POLLSET_EPOLL, APR_POLLSET_KQUEUE
 };
 #define NUM_POLLCB_CONTRACT_METHODS \
     (sizeof(pollcb_contract_methods) / sizeof(pollcb_contract_methods[0]))
@@ -1913,7 +1913,10 @@ static void pollcb_add_remove_in_cb(abts_case *tc, void *data)
             ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
         }
     }
-    wait_all_readable(tc, st.pfds, 2); /* reported by the same call */
+    /* The first two reported by the same call, the third one ready when
+     * added by the callback
+     */
+    wait_all_readable(tc, st.pfds, 3);
 
     rv = apr_pollcb_poll(st.pollcb, apr_time_from_sec(1),
                          add_remove_pollcb_cb, &st);
@@ -2163,6 +2166,91 @@ static void pollcb_free_other_in_cb(abts_case *tc, void *data)
     for (i = 0; i < 2; i++) {
         close_readable(&r[i]);
     }
+}
+
+/* A descriptor polled for APR_POLLIN and APR_POLLOUT is ready for both.
+ * Its callback removes it, scrubs and frees its apr_pollfd_t, and adds its
+ * socket again with a new apr_pollfd_t.  The running call calls it back
+ * once, though kqueue reports each filter (the second one for the removed
+ * descriptor).  The next call calls the new one back.
+ */
+struct cb_in_out_readd {
+    apr_pollcb_t *pollcb;
+    apr_pollfd_t *pfd;
+    apr_pollfd_t *readded;
+    int calls, readded_calls;
+};
+
+static apr_status_t in_out_readd_pollcb_cb(void *baton,
+                                           apr_pollfd_t *descriptor)
+{
+    struct cb_in_out_readd *st = baton;
+    apr_status_t rv;
+
+    if (descriptor == st->readded) {
+        st->readded_calls++;
+        return APR_SUCCESS;
+    }
+    if (st->calls++) {
+        return APR_SUCCESS;
+    }
+    rv = apr_pollcb_remove(st->pollcb, descriptor);
+    if (rv == APR_SUCCESS) {
+        st->readded = malloc(sizeof(*descriptor));
+        if (!st->readded) {
+            return APR_ENOMEM; /* failing the test's poll */
+        }
+        *st->readded = *descriptor;
+        memset(descriptor, 0xa5, sizeof(*descriptor));
+        free(descriptor);
+        st->pfd = NULL;
+        rv = apr_pollcb_add(st->pollcb, st->readded);
+    }
+    return rv;
+}
+
+static void pollcb_in_out_readd_in_cb(abts_case *tc, void *data)
+{
+    struct cb_in_out_readd st;
+    apr_pollfd_t pfd;
+    readable_t r;
+    apr_status_t rv;
+
+    memset(&st, 0, sizeof(st));
+    if (!contract_pollcb_create(tc, &st.pollcb, 1, 0, data)) {
+        return;
+    }
+    make_readable(tc, &r, &pfd, 0); /* and writable */
+    pfd.reqevents = APR_POLLIN | APR_POLLOUT;
+    /* malloc()ed, not from the pool: a read after free() shows in ASan */
+    st.pfd = malloc(sizeof(apr_pollfd_t));
+    ABTS_PTR_NOTNULL(tc, st.pfd);
+    *st.pfd = pfd;
+    rv = apr_pollcb_add(st.pollcb, st.pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    wait_all_readable(tc, &pfd, 1);
+
+    rv = apr_pollcb_poll(st.pollcb, apr_time_from_sec(1),
+                         in_out_readd_pollcb_cb, &st);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, st.calls);
+    ABTS_INT_EQUAL(tc, 0, st.readded_calls);
+
+    rv = apr_pollcb_poll(st.pollcb, apr_time_from_sec(1),
+                         in_out_readd_pollcb_cb, &st);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, st.calls);
+    ABTS_TRUE(tc, st.readded_calls > 0);
+
+    if (st.pfd) {
+        apr_pollcb_remove(st.pollcb, st.pfd);
+        free(st.pfd);
+    }
+    if (st.readded) {
+        apr_pollcb_remove(st.pollcb, st.readded);
+        free(st.readded);
+    }
+    close_readable(&r);
 }
 
 /* The callback returns an error for both ready descriptors, APR_POLLONESHOT
@@ -4197,6 +4285,7 @@ abts_suite *testpoll(abts_suite *suite)
         abts_run_test(suite, pollcb_slot_reuse_in_cb, m);
         abts_run_test(suite, pollcb_rearm_other_in_cb, m);
         abts_run_test(suite, pollcb_free_other_in_cb, m);
+        abts_run_test(suite, pollcb_in_out_readd_in_cb, m);
         abts_run_test(suite, pollcb_oneshot_cb_error, m);
         abts_run_test(suite, pollcb_edge_cb_error, m);
         abts_run_test(suite, pollcb_wakeup_ready, m);

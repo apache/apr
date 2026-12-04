@@ -470,7 +470,8 @@ typedef struct apr_pollcb_t apr_pollcb_t;
  * @remark apr_pollcb_add() and apr_pollcb_remove() may be called from any
  *         thread, also during apr_pollcb_poll(); APR_POLLSET_THREADSAFE is
  *         implied.  apr_pollcb_poll() is called by one thread at a time.
- * @remark The callback guarantees below hold with the epoll method for now.
+ * @remark The callback guarantees below hold with the epoll and kqueue methods
+ *         for now.
  */
 APR_DECLARE(apr_status_t) apr_pollcb_create(apr_pollcb_t **pollcb,
                                             apr_uint32_t size,
@@ -559,9 +560,12 @@ APR_DECLARE(apr_status_t) apr_pollcb_remove(apr_pollcb_t *pollcb,
  * @remark If the pollcb handler does not return APR_SUCCESS, the apr_pollcb_poll()
  *         call returns with the handler's return value.
  * @remark The callback may add or remove descriptors.  To hand its
- *         descriptor to another thread, it must have been added with
- *         APR_POLLONESHOT, or be removed by the callback, and be added again
- *         by that thread when done; otherwise it may be reported again.
+ *         descriptor to another thread, the descriptor must have been added
+ *         with APR_POLLONESHOT or be removed by the callback, and that
+ *         thread adds it again when done.  Otherwise it may be reported
+ *         again.  With kqueue, APR_POLLIN and APR_POLLOUT are reported and
+ *         disarmed separately (see apr_pollset_add()), so a one-shot
+ *         descriptor polled for both is handed off by removing it.
  */
 typedef apr_status_t (*apr_pollcb_cb_t)(void *baton, apr_pollfd_t *descriptor);
 
