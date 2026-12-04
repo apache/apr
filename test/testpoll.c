@@ -2315,7 +2315,7 @@ static void pollset_threadsafe_remove_close(abts_case *tc, void *data)
  */
 static const apr_pollset_method_e pollcb_contract_methods[] = {
     APR_POLLSET_EPOLL, APR_POLLSET_KQUEUE, APR_POLLSET_PORT, APR_POLLSET_POLL,
-    APR_POLLSET_SELECT
+    APR_POLLSET_SELECT, APR_POLLSET_AFD
 };
 #define NUM_POLLCB_CONTRACT_METHODS \
     (sizeof(pollcb_contract_methods) / sizeof(pollcb_contract_methods[0]))
@@ -3682,13 +3682,14 @@ static void pollcb_remove_rearmed_in_cb(abts_case *tc, void *data)
 
 /* Thread T removes descriptor D while D's callback runs.  The callback
  * removes and closes D, and another thread adds a new socket U, trying to
- * give it D's descriptor value: U stays in the pollcb once T's remove
- * returned (only a re-add by D's callback itself is removed again).  The
- * reuse of D's value matters for the methods keyed by fd (the slots of
- * apr_arch_poll_slots.h), not for poll and select (keyed by the socket
- * pointer).  It is tried, not guaranteed: Windows doesn't reuse SOCKET
- * handles lowest first, so the collision may not be produced there, which
- * is logged, U being checked anyway.
+ * give it D's descriptor value.  U stays in the pollcb once T's remove
+ * returned, since only a re-add by D's callback itself is removed again.
+ * The reuse of D's value matters for the methods keyed by fd (the slots of
+ * apr_arch_poll_slots.h) and for AFD, whose elements are hashed by SOCKET
+ * value, not for poll and select, keyed by the socket pointer.  It is tried,
+ * not guaranteed.  Windows doesn't reuse SOCKET handles lowest first, so
+ * the collision may not be produced there.  That is logged, and U checked
+ * anyway.
  */
 struct pollcb_reused_fd {
     apr_pollcb_t *pollcb;

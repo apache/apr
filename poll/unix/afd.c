@@ -30,7 +30,9 @@
 #include "apr_arch_misc.h"
 #if APR_HAS_THREADS
 #include "apr_thread_mutex.h"
+#include "apr_thread_cond.h"
 #endif
+#include "apr_arch_poll_copy.h"
 
 #include <winternl.h>
 
@@ -38,12 +40,12 @@
  * (afd.sys, the kernel side of Winsock), for the readiness of each socket.
  * It issues an IOCTL_AFD_POLL on a handle to \Device\Afd, like a poll() of
  * one socket, which completes on an I/O completion port owned by the
- * pollset.  An AFD poll completes once.  The next poll submits it again if
- * it was returned for a level-triggered socket, not for a one-shot one.
- * When it has nothing to return, because it was cancelled or the socket was
- * added again, it is submitted again at once.  wepoll, Rust's mio and libuv
- * use AFD the same way.  AFD's interface is not documented and no SDK
- * header declares it, so the definitions below follow theirs.
+ * pollset or pollcb.  An AFD poll completes once.  The next poll submits it
+ * again if it was returned for a level-triggered socket, not for a one-shot
+ * one.  When it has nothing to return, because it was cancelled or the
+ * socket was added again, it is submitted again at once.  wepoll, Rust's
+ * mio and libuv use AFD the same way.  AFD's interface is not documented
+ * and no SDK header declares it, so the definitions below follow theirs.
  *
  * A socket's element has at most one AFD poll outstanding.  The thread that
  * dequeues the completion of that poll owns the element.  Removing a socket
@@ -158,7 +160,6 @@ APR_DECLARE_LATE_DLL_FUNC(DLL_NTDLL, ULONG, WINAPI, RtlNtStatusToDosError, 0, (
 /* The completion entries dequeued at once by the cleanup */
 #define AFD_CLEANUP_ENTRIES 64
 
-typedef struct afd_set_t afd_set_t;
 typedef struct afd_group_t afd_group_t;
 typedef struct afd_elem_t afd_elem_t;
 
@@ -185,13 +186,14 @@ struct afd_elem_t {
     afd_poll_info_t info;
     APR_RING_ENTRY(afd_elem_t) link;
     apr_pollfd_t pfd;           /* the descriptor (a copy) */
-    apr_pollfd_t *desc;         /* the caller's descriptor (NOCOPY pollset),
-                                 * returned in place of the copy
+    apr_pollfd_t *desc;         /* the caller's descriptor (pollcb, NOCOPY
+                                 * pollset), returned in place of the copy
                                  */
     SOCKET sock;                /* the descriptor's socket */
     SOCKET base;                /* its base provider socket */
     afd_group_t *group;         /* the AFD handle it polls on */
     ULONG submitted;            /* the AFD events of the outstanding poll */
+    apr_uint64_t stamp;         /* incremented by each add */
     afd_state_e state;
     unsigned int in_set :1;     /* in the set (not removed) */
     unsigned int queued :1;     /* on the update ring */
@@ -202,7 +204,7 @@ struct afd_elem_t {
 
 APR_RING_HEAD(afd_ring_t, afd_elem_t);
 
-/* The pollset's set */
+/* What a pollset and a pollcb share */
 struct afd_set_t {
     apr_pool_t *pool;
     HANDLE iocp;
@@ -220,8 +222,8 @@ struct afd_set_t {
     struct afd_ring_t free_ring;
     /* AFD polls outstanding (their completion not dequeued yet) */
     apr_uint32_t outstanding;
-    /* The wakeup_set of a WAKEABLE pollset (NULL otherwise),
-     * reset when the wakeup is dequeued
+    /* The wakeup_set of a WAKEABLE pollset or pollcb, else NULL.  It is
+     * reset when the wakeup is dequeued.
      */
     volatile apr_uint32_t *wakeup_set;
     /* The completion entries dequeued by a poll, not by a poller */
@@ -233,6 +235,22 @@ struct afd_set_t {
      */
     apr_thread_mutex_t *lock;
 #endif
+};
+
+/* The pollcb's set is always locked, if APR has threads, so adds and
+ * removes may come from any thread.  The signalled descriptors are
+ * collected with their element and the stamp of their add.  They are then
+ * called back without the lock, each only if its element is still in the
+ * set with that stamp.  So a descriptor removed or added again since it
+ * was reported is not called back for that report, and the caller's
+ * apr_pollfd_t is never read once removed.  The elements are the pool's,
+ * recycled but never freed before the cleanup, so a collected one can
+ * always be checked.
+ */
+struct afd_cb_t {
+    afd_set_t *set;
+    pollcb_copy_t copy;         /* the batch and the callback's mark */
+    afd_elem_t **elems;         /* the batch's elements, by the results' k */
 };
 
 #if APR_HAS_THREADS
@@ -631,12 +649,12 @@ static apr_int16_t afd_completed(afd_set_t *set, afd_elem_t *elem,
     return 0;
 }
 
-/* With the lock held: add a descriptor (desc too for a NOCOPY pollset,
- * returned then) to the set, or update it if there already:
- * one-shot re-armed, or its events changed (the outstanding AFD poll
- * cancelled if it doesn't poll them all, then submitted again).  The
- * socket of an update may be a new one, with the value of a socket closed
- * without being removed (Windows reuses handle values at once): its base
+/* Add a descriptor to the set, with the lock held, or update it if there.
+ * desc, the caller's descriptor of a pollcb or NOCOPY pollset, is then
+ * returned.  An update re-arms a one-shot descriptor or changes its events,
+ * cancelling the outstanding AFD poll if it doesn't poll them all.  Windows
+ * reuses handle values at once, so the socket of an update may be a new
+ * one with the value of a socket closed without being removed.  Its base
  * socket is looked up again when it may differ (an AFD poll outstanding,
  * maybe the closed socket's, or a layered provider), and an outstanding
  * AFD poll is marked as submitted before the update (see afd_completed()).
@@ -684,6 +702,7 @@ static apr_status_t afd_add(afd_set_t *set, const apr_pollfd_t *descriptor,
         }
         elem->pfd = *descriptor;
         elem->desc = desc;
+        elem->stamp++;
         elem->sock = sock;
         elem->base = base;
         rv = afd_submit(set, elem);
@@ -700,6 +719,7 @@ static apr_status_t afd_add(afd_set_t *set, const apr_pollfd_t *descriptor,
 
     elem->pfd = *descriptor;
     elem->desc = desc;
+    elem->stamp++;
     base = elem->base;
     if (elem->state != AFD_REQ_NONE || base != sock) {
         rv = get_base_socket(sock, &base);
@@ -735,28 +755,33 @@ static apr_status_t afd_add(afd_set_t *set, const apr_pollfd_t *descriptor,
     return APR_SUCCESS;
 }
 
-/* With the lock held: remove a descriptor from the set, its apr_socket_t
- * possibly closed already (apr_socket_close() sets INVALID_SOCKET).  A
- * socket of the apr_socket_t closed and another one created since the add
- * (not removed before) is not in the set (APR_NOTFOUND), but the closed
- * one's element leaves it.  A socket closed while polled may have left the
- * set already, once a poller dequeued its completion (APR_NOTFOUND then).
+/* The element of the apr_socket_t s in the set, or NULL, with the lock
+ * held.  s is not read.
  */
-static apr_status_t afd_remove(afd_set_t *set, const apr_pollfd_t *descriptor)
+static APR_INLINE afd_elem_t *afd_find(afd_set_t *set, const apr_socket_t *s)
+{
+    return apr_hash_get(set->elems, &s, sizeof(s));
+}
+
+/* Remove the socket s of a descriptor from the set, with the lock held.
+ * The apr_socket_t may be closed already, apr_socket_close() setting
+ * INVALID_SOCKET.  If its socket was closed without being removed and
+ * another one created since the add, the new one is not in the set
+ * (APR_NOTFOUND), but the closed one's element leaves it.  A socket closed
+ * while polled may have left the set already, once a poller dequeued its
+ * completion (APR_NOTFOUND too).
+ */
+static apr_status_t afd_remove(afd_set_t *set, apr_socket_t *s)
 {
     afd_elem_t *elem;
     SOCKET sock;
     apr_status_t rv;
 
-    if (descriptor->desc_type != APR_POLL_SOCKET) {
-        return APR_NOTFOUND;
-    }
-    elem = apr_hash_get(set->elems, &descriptor->desc.s,
-                        sizeof(descriptor->desc.s));
+    elem = afd_find(set, s);
     if (!elem) {
         return APR_NOTFOUND;
     }
-    sock = descriptor->desc.s->socketdes;
+    sock = s->socketdes;
     rv = APR_SUCCESS;
     if (sock != elem->sock && sock != INVALID_SOCKET) {
         rv = APR_NOTFOUND;
@@ -794,19 +819,21 @@ static apr_status_t afd_wait(afd_set_t *set, OVERLAPPED_ENTRY *entries,
     return APR_SUCCESS;
 }
 
-/* Poll the set: submit the AFD polls to update, wait for their completions
- * (in entries, at most max), and handle them; the signalled descriptors are
- * stored in results (a copy of the caller's descriptor if kept, else of the
- * element's), *num set to their number.  The completions of polls
- * cancelled or for elements removed meanwhile are only handled, the wait
- * resumed then if nothing else (for the time left, at least once more
- * without waiting for the polls submitted again).  APR_EINTR for the wakeup
- * alone; the wakeup is reset when dequeued, with signalled descriptors or
- * not.
+/* Poll the set.  Submit the AFD polls to update, wait for at most max
+ * completions in entries, and handle them.  The signalled descriptors go
+ * to results, as a copy of the caller's descriptor if kept, else of the
+ * element's, or else to cb's batch (the pollcb's).  *num is set to their
+ * number.  The completions of cancelled polls or removed elements are only
+ * handled, and if nothing else came the wait resumes for the time left, at
+ * least once more without waiting for the polls submitted again.  The
+ * wakeup alone returns APR_EINTR.  *woken is set when the wakeup is
+ * dequeued, with or without signalled descriptors, and the caller then
+ * resets it (afd_drain_wakeup()) or posts it again.
  */
 static apr_status_t afd_poll(afd_set_t *set, apr_interval_time_t timeout,
                              OVERLAPPED_ENTRY *entries, ULONG max,
-                             apr_pollfd_t *results, apr_int32_t *num)
+                             apr_pollfd_t *results, afd_cb_t *cb,
+                             apr_int32_t *num, int *woken_out)
 {
     apr_time_t deadline = poll_deadline(timeout);
     apr_status_t rv;
@@ -832,7 +859,6 @@ static apr_status_t afd_poll(afd_set_t *set, apr_interval_time_t timeout,
 
             if (!entries[i].lpOverlapped) {
                 /* The wakeup (posted with no OVERLAPPED) */
-                apr_atomic_set32(set->wakeup_set, 0);
                 woken = 1;
                 continue;
             }
@@ -841,8 +867,14 @@ static apr_status_t afd_poll(afd_set_t *set, apr_interval_time_t timeout,
             if (!rtnevents) {
                 continue;
             }
-            results[j] = (elem->desc) ? *elem->desc : elem->pfd;
-            results[j].rtnevents = rtnevents;
+            if (results) {
+                results[j] = (elem->desc) ? *elem->desc : elem->pfd;
+                results[j].rtnevents = rtnevents;
+            }
+            else {
+                cb->elems[j] = elem;
+                pollcb_copy_collect(&cb->copy, elem->stamp, j, rtnevents);
+            }
             j++;
         }
         update = resubmitted
@@ -870,6 +902,7 @@ static apr_status_t afd_poll(afd_set_t *set, apr_interval_time_t timeout,
     }
 
     *num = j;
+    *woken_out = woken;
     if (j) {
         return APR_SUCCESS;
     }
@@ -894,11 +927,26 @@ static apr_status_t afd_wakeup(afd_set_t *set)
     return APR_SUCCESS;
 }
 
-/* Close the AFD handles, which completes their outstanding polls (the
- * driver's cleanup of a handle completes the requests pending on it), and
- * dequeue all their completions (no timeout: the elements are the pool's,
- * the driver must not write to them anymore once the pool is freed), then
- * close the port.
+/* Reset the wakeup dequeued by a poll, which returns it */
+static APR_INLINE void afd_drain_wakeup(afd_set_t *set)
+{
+    apr_atomic_set32(set->wakeup_set, 0);
+}
+
+/* Post again the wakeup dequeued by a poll that doesn't return it (a
+ * callback's error), for the next poll
+ */
+static void afd_repost_wakeup(afd_set_t *set)
+{
+    if (!PostQueuedCompletionStatus(set->iocp, 0, 0, NULL)) {
+        apr_atomic_set32(set->wakeup_set, 0);
+    }
+}
+
+/* Close the AFD handles, whose cleanup by the driver completes the polls
+ * pending on them, and dequeue all their completions, then close the port.
+ * There is no timeout, since the elements are the pool's and the driver
+ * must not write to them once the pool is freed.
  */
 static void afd_cleanup(afd_set_t *set)
 {
@@ -1040,8 +1088,11 @@ static apr_status_t impl_pollset_remove(apr_pollset_t *pollset,
     afd_set_t *set = pollset->p->set;
     apr_status_t rv;
 
+    if (descriptor->desc_type != APR_POLL_SOCKET) {
+        return APR_NOTFOUND;
+    }
     afd_lock(set);
-    rv = afd_remove(set, descriptor);
+    rv = afd_remove(set, descriptor->desc.s);
     afd_unlock(set);
     return rv;
 }
@@ -1053,9 +1104,13 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
 {
     afd_set_t *set = pollset->p->set;
     apr_status_t rv;
+    int woken;
 
     rv = afd_poll(set, timeout, set->entries, set->nentries,
-                  pollset->p->result_set, num);
+                  pollset->p->result_set, NULL, num, &woken);
+    if (woken) {
+        afd_drain_wakeup(set);
+    }
     if (*num && descriptors) {
         *descriptors = pollset->p->result_set;
     }
@@ -1074,8 +1129,16 @@ static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
                                              apr_interval_time_t timeout,
                                              apr_int32_t *num)
 {
-    return afd_poll(poller->pollset->p->set, timeout, poller->buf,
-                    poller->max, poller->results, num);
+    afd_set_t *set = poller->pollset->p->set;
+    apr_status_t rv;
+    int woken;
+
+    rv = afd_poll(set, timeout, poller->buf, poller->max, poller->results,
+                  NULL, num, &woken);
+    if (woken) {
+        afd_drain_wakeup(set);
+    }
+    return rv;
 }
 
 static apr_status_t impl_pollset_wakeup(apr_pollset_t *pollset)
@@ -1102,5 +1165,203 @@ static const apr_pollset_provider_t impl = {
 };
 
 const apr_pollset_provider_t *apr_pollset_provider_afd = &impl;
+
+/* The element of the result res of cb's batch, with the lock held, if it
+ * is still in the set with the stamp of that add.  NULL if it was removed
+ * or added again since.
+ */
+static afd_elem_t *afd_cb_find(afd_cb_t *cb, const pollcb_copy_result_t *res)
+{
+    afd_elem_t *elem = cb->elems[res->k];
+
+    return (elem->in_set && elem->stamp == res->arm_seq) ? elem : NULL;
+}
+
+/* After a callback's error, re-arm the APR_POLLONESHOT descriptor of the
+ * result res not called back, if the set still holds its add.  Disarmed by
+ * this report, it would never be reported again.  The level-triggered ones
+ * are polled again by the next poll already.
+ */
+static void afd_cb_rearm(afd_cb_t *cb, const pollcb_copy_result_t *res)
+{
+    afd_elem_t *elem = afd_cb_find(cb, res);
+
+    if (elem && (elem->pfd.reqevents & APR_POLLONESHOT)) {
+        afd_queue(cb->set, elem);
+    }
+}
+
+static apr_status_t impl_pollcb_create(apr_pollcb_t *pollcb,
+                                       apr_uint32_t size,
+                                       apr_pool_t *p,
+                                       apr_uint32_t flags)
+{
+    apr_uint32_t set_flags = 0;
+    afd_cb_t *cb;
+    apr_status_t rv;
+
+#if APR_HAS_THREADS
+    /* Always locked, since adds and removes may come from any thread */
+    set_flags = APR_POLLSET_THREADSAFE;
+#endif
+    cb = apr_pcalloc(p, sizeof(*cb));
+    /* Room for the wakeup's completion besides size descriptors, so that
+     * the wakeup doesn't cut a batch of size
+     */
+    rv = afd_create(&cb->set, size + 1, p, set_flags,
+                    (flags & APR_POLLSET_WAKEABLE) ? &pollcb->wakeup_set
+                                                   : NULL);
+    if (rv != APR_SUCCESS) {
+        return rv;
+    }
+    rv = pollcb_copy_init(&cb->copy, size + 1, p);
+    if (rv != APR_SUCCESS) {
+        afd_cleanup(cb->set);
+        return rv;
+    }
+    cb->elems = apr_palloc(p, (size + 1) * sizeof(afd_elem_t *));
+    pollcb->pollset.afd = cb;
+    return APR_SUCCESS;
+}
+
+static apr_status_t impl_pollcb_cleanup(apr_pollcb_t *pollcb)
+{
+    afd_cleanup(pollcb->pollset.afd->set);
+    return APR_SUCCESS;
+}
+
+static apr_status_t impl_pollcb_add(apr_pollcb_t *pollcb,
+                                    apr_pollfd_t *descriptor)
+{
+    afd_cb_t *cb = pollcb->pollset.afd;
+    apr_status_t rv;
+
+    afd_lock(cb->set);
+    rv = afd_add(cb->set, descriptor, descriptor);
+    if (rv == APR_SUCCESS) {
+        pollcb_copy_adding(&cb->copy, descriptor->desc.s);
+    }
+    afd_unlock(cb->set);
+    return rv;
+}
+
+static apr_status_t impl_pollcb_remove(apr_pollcb_t *pollcb,
+                                       apr_pollfd_t *descriptor)
+{
+    afd_cb_t *cb = pollcb->pollset.afd;
+    apr_socket_t *s;
+    apr_status_t rv;
+
+    if (descriptor->desc_type != APR_POLL_SOCKET) {
+        return APR_NOTFOUND;
+    }
+    /* Read once, since the descriptor may change once its callback returns */
+    s = descriptor->desc.s;
+
+    afd_lock(cb->set);
+    rv = afd_remove(cb->set, s);
+    pollcb_copy_wait_called(&cb->copy, s, cb->set->lock);
+    afd_unlock(cb->set);
+    return rv;
+}
+
+static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
+                                     apr_interval_time_t timeout,
+                                     apr_pollcb_cb_t func,
+                                     void *baton)
+{
+    afd_cb_t *cb = pollcb->pollset.afd;
+    afd_set_t *set = cb->set;
+    apr_status_t rv;
+    apr_int32_t num;
+    apr_uint32_t i;
+    int woken;
+
+    /* Not from a callback, which would overwrite the batch being called
+     * back
+     */
+    if (cb->copy.in_callbacks) {
+        return APR_EINVAL;
+    }
+
+    cb->copy.nresults = 0;
+    rv = afd_poll(set, timeout, set->entries, set->nentries, NULL, cb, &num,
+                  &woken);
+    if (!num) {
+        /* APR_EINTR for the wakeup alone */
+        if (woken) {
+            afd_drain_wakeup(set);
+        }
+        return rv;
+    }
+
+    cb->copy.in_callbacks = 1;
+    afd_lock(set);
+
+    for (i = 0; i < cb->copy.nresults; i++) {
+        const pollcb_copy_result_t *res = &cb->copy.results[i];
+        const apr_socket_t *s;
+        apr_pollfd_t *pollfd;
+        afd_elem_t *elem;
+
+        if (!(elem = afd_cb_find(cb, res))) {
+            continue; /* removed or added again since */
+        }
+        pollfd = elem->desc;
+        pollfd->rtnevents = res->rtnevents;
+        pollcb_copy_calling(&cb->copy, elem->pfd.desc.s);
+
+        afd_unlock(set);
+        rv = func(baton, pollfd);
+        afd_lock(set);
+
+        if ((s = pollcb_copy_called(&cb->copy)) != NULL
+            && (elem = afd_find(set, s)) != NULL) {
+            afd_unset(set, elem);
+        }
+        if (rv != APR_SUCCESS) {
+            /* The rest of the batch is for the next call */
+            while (++i < cb->copy.nresults) {
+                afd_cb_rearm(cb, &cb->copy.results[i]);
+            }
+            break;
+        }
+    }
+
+    afd_unlock(set);
+    cb->copy.in_callbacks = 0;
+
+    /* APR_EINTR after the batch, unless a callback failed and the wakeup
+     * is for the next call
+     */
+    if (woken) {
+        if (rv != APR_SUCCESS) {
+            afd_repost_wakeup(set);
+            return rv;
+        }
+        afd_drain_wakeup(set);
+        return APR_EINTR;
+    }
+    return rv;
+}
+
+static apr_status_t impl_pollcb_wakeup(apr_pollcb_t *pollcb)
+{
+    return afd_wakeup(pollcb->pollset.afd->set);
+}
+
+static const apr_pollcb_provider_t impl_cb = {
+    impl_pollcb_create,
+    impl_pollcb_add,
+    impl_pollcb_remove,
+    impl_pollcb_poll,
+    impl_pollcb_wakeup,
+    impl_pollcb_cleanup,
+    "afd",
+    APR_POLLSET_AFD,
+    AFD_OPTIONS
+};
+
+const apr_pollcb_provider_t *apr_pollcb_provider_afd = &impl_cb;
 
 #endif /* WIN32 */

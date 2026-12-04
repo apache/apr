@@ -930,6 +930,7 @@ static const apr_pollcb_provider_t impl_cb = {
     impl_pollcb_add,
     impl_pollcb_remove,
     impl_pollcb_poll,
+    NULL,
     impl_pollcb_cleanup,
     "kqueue",
     APR_POLLSET_KQUEUE,

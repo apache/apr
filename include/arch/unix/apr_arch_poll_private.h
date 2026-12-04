@@ -209,6 +209,13 @@ typedef struct poll_cb_t poll_cb_t;
  */
 typedef struct select_set_t select_set_t;
 typedef struct select_cb_t select_cb_t;
+#ifdef WIN32
+/* What the AFD method's pollset and pollcb share, and its pollcb
+ * (poll/unix/afd.c)
+ */
+typedef struct afd_set_t afd_set_t;
+typedef struct afd_cb_t afd_cb_t;
+#endif
 
 typedef union {
 #if defined(HAVE_EPOLL)
@@ -224,6 +231,9 @@ typedef union {
     poll_cb_t *poll;
 #endif
     select_cb_t *select;
+#ifdef WIN32
+    afd_cb_t *afd;
+#endif
     void *undef;
 } apr_pollcb_pset;
 
@@ -279,6 +289,8 @@ struct apr_pollcb_provider_t {
     apr_status_t (*add)(apr_pollcb_t *, apr_pollfd_t *);
     apr_status_t (*remove)(apr_pollcb_t *, apr_pollfd_t *);
     apr_status_t (*poll)(apr_pollcb_t *, apr_interval_time_t, apr_pollcb_cb_t, void *);
+    /* As apr_pollset_provider_t's wakeup, for apr_pollcb_wakeup() */
+    apr_status_t (*wakeup)(apr_pollcb_t *);
     apr_status_t (*cleanup)(apr_pollcb_t *);
     const char *name;
     apr_poll_method_e method;
