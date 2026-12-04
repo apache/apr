@@ -310,6 +310,13 @@ APR_DECLARE(apr_status_t) apr_pollset_remove(apr_pollset_t *pollset,
  *         APR_POLLSET_WAKEABLE, apr_pollset_wakeup() has been called while
  *         waiting for activity, and there were no signalled descriptors at the
  *         time of the wakeup call.
+ * @remark With the poll and select methods and APR_POLLSET_THREADSAFE, an
+ *         apr_pollset_add() from another thread during the call interrupts
+ *         it the same way if the pollset was created with
+ *         APR_POLLSET_WAKEABLE, as in option (2) of apr_pollset_add().
+ *         Without it, the call polls again with the added descriptor, as in
+ *         option (1).  If other descriptors are signalled, though, they are
+ *         returned and the added descriptor is polled by the next call.
  * @remark Multiple signalled conditions for the same descriptor may be reported
  *         in one or more returned apr_pollfd_t structures, depending on the
  *         implementation.
@@ -374,7 +381,7 @@ APR_DECLARE(apr_status_t) apr_pollset_poller_create(apr_pollset_poller_t **polle
  * @remark Polling from several threads concurrently, or adding or removing
  *         descriptors while polling, needs an APR_POLLSET_THREADSAFE
  *         pollset; with the poll and select methods, a descriptor added
- *         during the call is polled from the next one.
+ *         during the call is polled as with apr_pollset_poll().
  */
 APR_DECLARE(apr_status_t) apr_pollset_poller_poll(apr_pollset_poller_t *poller,
                                                   apr_interval_time_t timeout,
@@ -584,8 +591,15 @@ typedef apr_status_t (*apr_pollcb_cb_t)(void *baton, apr_pollfd_t *descriptor);
  * @remark APR_EINTR will be returned if the pollset has been created with
  *         APR_POLLSET_WAKEABLE and apr_pollcb_wakeup() has been called while
  *         waiting for activity, after calling back the descriptors signalled
- *         with it (if a callback fails, its error is returned and the wakeup
- *         reported by the next call).
+ *         with it.  If a callback fails, its error is returned and the
+ *         wakeup is reported by the next call.
+ * @remark With the poll and select methods, which poll a copy of the
+ *         descriptors, an apr_pollcb_add() from another thread during the
+ *         call interrupts it the same way if the pollcb was created with
+ *         APR_POLLSET_WAKEABLE, and the added descriptor is polled by the
+ *         next call.  Without it, the call polls again with the added
+ *         descriptor.  If other descriptors are signalled, though, they are
+ *         called back and the added descriptor is polled by the next call.
  * @remark A descriptor is passed to the callback only if it is still in the
  *         pollcb as signalled.  A descriptor removed meanwhile is not, and
  *         one added again is polled from the next call.

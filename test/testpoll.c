@@ -4313,6 +4313,158 @@ static void poll_rdhup(abts_case *tc, void *data)
     apr_socket_close(srv);
 }
 
+#if APR_HAS_THREADS
+/* One poll of the pollset or the pollcb for up to 5 s: its status, what it
+ * returned or called back, how long it took
+ */
+struct implicit_wakeup_poller {
+    apr_pollset_t *pollset;
+    apr_pollcb_t *pollcb;
+    apr_status_t rv;
+    apr_int32_t num;
+    const apr_pollfd_t *descriptors;
+    int calls;
+    apr_time_t elapsed;
+};
+
+static void * APR_THREAD_FUNC implicit_wakeup_poll(apr_thread_t *thd,
+                                                   void *data)
+{
+    struct implicit_wakeup_poller *poller = data;
+    apr_time_t start = apr_time_now();
+
+    if (poller->pollset) {
+        poller->rv = apr_pollset_poll(poller->pollset, apr_time_from_sec(5),
+                                      &poller->num, &poller->descriptors);
+    }
+    else {
+        poller->rv = apr_pollcb_poll(poller->pollcb, apr_time_from_sec(5),
+                                     count_pollcb_cb, &poller->calls);
+    }
+    poller->elapsed = apr_time_now() - start;
+    apr_thread_exit(thd, APR_SUCCESS);
+    return NULL;
+}
+
+/* A descriptor added (ready) to a THREADSAFE pollset or to a pollcb of
+ * method m while another thread polls it is returned or called back by that
+ * poll, well before its timeout.  This holds with the poll and select
+ * methods too, which poll a copy of the set and are woken up by the add.
+ * With APR_POLLSET_WAKEABLE (wakeable), they return APR_EINTR instead.
+ * Without it, apr_pollset_wakeup() and apr_pollcb_wakeup() return APR_EINIT.
+ */
+static void implicit_wakeup_method(abts_case *tc, apr_pollset_method_e m,
+                                   int use_pollcb, int wakeable, int *n)
+{
+    apr_uint32_t flags = APR_POLLSET_NODEFAULT;
+    const char *name = apr_poll_method_name(m);
+    struct implicit_wakeup_poller poller;
+    apr_status_t rv, retval;
+    apr_thread_t *thd;
+    apr_pollfd_t pfd;
+    readable_t r;
+    int interrupted, returned;
+
+    if (wakeable) {
+        flags |= APR_POLLSET_WAKEABLE;
+    }
+    memset(&poller, 0, sizeof(poller));
+    if (use_pollcb) {
+        rv = apr_pollcb_create_ex(&poller.pollcb, 2, p, flags, m);
+    }
+    else {
+        rv = apr_pollset_create_ex(&poller.pollset, 2, p,
+                                   flags | APR_POLLSET_THREADSAFE, m);
+    }
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+    ++*n;
+
+    make_readable(tc, &r, &pfd, 0);
+    pfd.reqevents = APR_POLLIN;
+
+    rv = apr_thread_create(&thd, NULL, implicit_wakeup_poll, &poller, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    apr_sleep(apr_time_from_msec(20)); /* let it poll */
+
+    /* Added while the other thread polls */
+    if (use_pollcb) {
+        rv = apr_pollcb_add(poller.pollcb, &pfd);
+    }
+    else {
+        rv = apr_pollset_add(poller.pollset, &pfd);
+    }
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    apr_thread_join(&retval, thd);
+    if (use_pollcb) {
+        returned = (poller.rv == APR_SUCCESS && poller.calls == 1);
+    }
+    else {
+        returned = (poller.rv == APR_SUCCESS && poller.num == 1
+                    && poller.descriptors[0].desc.s == pfd.desc.s);
+    }
+    interrupted = (wakeable
+                   && (m == APR_POLLSET_POLL || m == APR_POLLSET_SELECT));
+    if (interrupted) {
+        /* The add may come before the poll starts.  The descriptor is
+         * returned (or called back) then.
+         */
+        ABTS_ASSERT(tc, apr_psprintf(p, "%s: poll interrupted by the add, "
+                                     "or the descriptor returned", name),
+                    poller.rv == APR_EINTR || returned);
+    }
+    else if (use_pollcb) {
+        ABTS_ASSERT(tc, apr_psprintf(p, "%s: added descriptor called back",
+                                     name),
+                    returned);
+    }
+    else {
+        ABTS_ASSERT(tc, apr_psprintf(p, "%s: added descriptor returned",
+                                     name),
+                    returned);
+    }
+    ABTS_ASSERT(tc, apr_psprintf(p, "%s: poll returned before its timeout",
+                                 name),
+                poller.elapsed < apr_time_from_sec(2));
+
+    if (use_pollcb) {
+        if (!wakeable) {
+            rv = apr_pollcb_wakeup(poller.pollcb);
+            ABTS_INT_EQUAL(tc, APR_EINIT, rv);
+        }
+        rv = apr_pollcb_remove(poller.pollcb, &pfd);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    }
+    else {
+        if (!wakeable) {
+            rv = apr_pollset_wakeup(poller.pollset);
+            ABTS_INT_EQUAL(tc, APR_EINIT, rv);
+        }
+        rv = apr_pollset_remove(poller.pollset, &pfd);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        apr_pollset_destroy(poller.pollset);
+    }
+    close_readable(&r);
+}
+
+static void poll_implicit_wakeup(abts_case *tc, void *data)
+{
+    int i, n = 0;
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        implicit_wakeup_method(tc, pollset_methods[i], 0, 0, &n);
+        implicit_wakeup_method(tc, pollset_methods[i], 1, 0, &n);
+        implicit_wakeup_method(tc, pollset_methods[i], 0, 1, &n);
+        implicit_wakeup_method(tc, pollset_methods[i], 1, 1, &n);
+    }
+    if (!n) {
+        ABTS_NOT_IMPL(tc, "APR_POLLSET_THREADSAFE not supported");
+    }
+}
+#endif
+
 #define JUSTSLEEP_DELAY apr_time_from_msec(200)
 #if HAVE_EPOLL_WAIT_RELIABLE_TIMEOUT
 #define JUSTSLEEP_ENOUGH(ts, te) \
@@ -4443,6 +4595,7 @@ abts_suite *testpoll(abts_suite *suite)
                   (void *)&stress_cases[2]);
     abts_run_test(suite, pollset_threadsafe_stress,
                   (void *)&stress_cases[3]);
+    abts_run_test(suite, poll_implicit_wakeup, NULL);
 #endif
     for (i = 0; i < NUM_POLLCB_CONTRACT_METHODS; i++) {
         void *m = (void *)&pollcb_contract_methods[i];

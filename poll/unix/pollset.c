@@ -31,13 +31,19 @@
 
 static apr_pollset_method_e pollset_default_method = POLLSET_DEFAULT_METHOD;
 
+/* Whether the pollset has the wakeup pipe (or socket) */
+static int pollset_has_wakeup(apr_pollset_t *pollset)
+{
+    return poll_has_wakeup(pollset->provider->method, pollset->flags, 0);
+}
+
 static apr_status_t pollset_cleanup(void *p)
 {
     apr_pollset_t *pollset = (apr_pollset_t *) p;
     if (pollset->provider->cleanup) {
         (*pollset->provider->cleanup)(pollset);
     }
-    if (pollset->flags & APR_POLLSET_WAKEABLE) {
+    if (pollset_has_wakeup(pollset)) {
 #if WAKEUP_USES_PIPE
         apr_poll_close_wakeup_pipe(pollset->wakeup_pipe);
 #else
@@ -134,18 +140,15 @@ APR_DECLARE(apr_status_t) apr_pollset_create_ex(apr_pollset_t **ret_pollset,
             method = pollset_default_method;
         }
     }
-    if (flags & APR_POLLSET_WAKEABLE) {
-        /* Add room for wakeup descriptor */
-        size++;
-    }
 
     pollset = apr_pcalloc(p, sizeof(*pollset));
-    pollset->nalloc = size;
     pollset->pool = p;
     pollset->flags = flags;
     pollset->provider = provider;
+    /* Add room for the wakeup descriptor */
+    pollset->nalloc = size + pollset_has_wakeup(pollset);
 
-    rv = (*provider->create)(pollset, size, p, flags);
+    rv = (*provider->create)(pollset, pollset->nalloc, p, flags);
     if (rv == APR_ENOTIMPL) {
         if (method == pollset_default_method) {
             return rv;
@@ -154,16 +157,17 @@ APR_DECLARE(apr_status_t) apr_pollset_create_ex(apr_pollset_t **ret_pollset,
         if (!provider) {
             return APR_ENOTIMPL;
         }
-        rv = (*provider->create)(pollset, size, p, flags);
+        pollset->provider = provider;
+        pollset->nalloc = size + pollset_has_wakeup(pollset);
+        rv = (*provider->create)(pollset, pollset->nalloc, p, flags);
         if (rv != APR_SUCCESS) {
             return rv;
         }
-        pollset->provider = provider;
     }
     else if (rv != APR_SUCCESS) {
         return rv;
     }
-    if (flags & APR_POLLSET_WAKEABLE) {
+    if (pollset_has_wakeup(pollset)) {
 #if WAKEUP_USES_PIPE
         /* Create wakeup pipe */
         if ((rv = apr_poll_create_wakeup_pipe(pollset->pool, &pollset->wakeup_pfd,
@@ -183,7 +187,7 @@ APR_DECLARE(apr_status_t) apr_pollset_create_ex(apr_pollset_t **ret_pollset,
             return rv;
         }
     }
-    if ((flags & APR_POLLSET_WAKEABLE) || provider->cleanup)
+    if (pollset_has_wakeup(pollset) || provider->cleanup)
         apr_pool_cleanup_register(p, pollset, pollset_cleanup,
                                   apr_pool_cleanup_null);
 
@@ -223,8 +227,7 @@ APR_DECLARE(apr_status_t) apr_pollset_create(apr_pollset_t **pollset,
 
 APR_DECLARE(apr_status_t) apr_pollset_destroy(apr_pollset_t * pollset)
 {
-    if (pollset->flags & APR_POLLSET_WAKEABLE ||
-        pollset->provider->cleanup)
+    if (pollset_has_wakeup(pollset) || pollset->provider->cleanup)
         return apr_pool_cleanup_run(pollset->pool, pollset,
                                     pollset_cleanup);
     else
@@ -233,19 +236,11 @@ APR_DECLARE(apr_status_t) apr_pollset_destroy(apr_pollset_t * pollset)
 
 APR_DECLARE(apr_status_t) apr_pollset_wakeup(apr_pollset_t *pollset)
 {
+    /* Not for the wakeup pipe implied by the poll and select methods */
     if (!(pollset->flags & APR_POLLSET_WAKEABLE))
         return APR_EINIT;
 
-    if (apr_atomic_cas32(&pollset->wakeup_set, 1, 0) == 0) {
-#if WAKEUP_USES_PIPE
-        return apr_file_putc(1, pollset->wakeup_pipe[1]);
-#else
-        apr_size_t len = 1;
-        return apr_socket_send(pollset->wakeup_socket[1], "\1", &len);
-#endif
-    }
-
-    return APR_SUCCESS;
+    return pollset_send_wakeup(pollset);
 }
 
 APR_DECLARE(apr_status_t) apr_pollset_add(apr_pollset_t *pollset,

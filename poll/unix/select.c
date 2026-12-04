@@ -176,8 +176,8 @@ struct select_set_t {
      */
     apr_uint64_t *arm_seq;
     apr_uint64_t narms;
-    /* The pollset's or pollcb's wakeup pipe (or socket), NULL if not
-     * APR_POLLSET_WAKEABLE
+    /* The pollset's or pollcb's wakeup pipe (or socket), NULL if it has
+     * none (see poll_has_wakeup())
      */
     const apr_pollfd_t *wakeup_pfd;
 #if APR_HAS_THREADS
@@ -191,7 +191,7 @@ struct select_set_t {
     apr_pollfd_t *poll_query;
     /* number of threads in select(), to wake them up on add */
     apr_uint32_t polling;
-    /* number of removals, for select_error() (only compared, wraps) */
+    /* number of removals, for select_set_closed() (only compared, wraps) */
     apr_uint32_t nremovals;
 #endif
 };
@@ -454,11 +454,17 @@ static int do_select(int maxfd, fd_set *readset, fd_set *writeset,
 
 #ifdef WIN32
     /* On Win32, select() must be presented with at least one socket to
-     * poll on, or select() will return WSAEINVAL: none when the pollset is
-     * empty or its APR_POLLONESHOT descriptors are all disarmed.
+     * poll on, or select() will return WSAEINVAL.  There is none when the
+     * set is empty or its APR_POLLONESHOT descriptors are all disarmed.
+     * Sleep for the timeout then, forever if negative, as select() does.
+     * Such a set has no wakeup pipe nor lock, so no other thread may add
+     * to it.
      */
     if (!readset->fd_count && !writeset->fd_count && !exceptset->fd_count) {
-        if (timeout > 0) {
+        if (timeout < 0) {
+            Sleep(INFINITE);
+        }
+        else if (timeout > 0) {
             apr_sleep(timeout);
         }
         return 0;
@@ -477,21 +483,23 @@ static int do_select(int maxfd, fd_set *readset, fd_set *writeset,
     return select(maxfd + 1, readset, writeset, exceptset, tvptr);
 }
 
-/* The error of a failed select(): APR_EINTR, as apr_pollset_remove()
- * allows, if it's for a descriptor removed from the locked set and closed
- * while selected (EBADF, or WSAENOTSOCK on Windows), the caller then polls
- * the new set.  With the set locked.
+/* Whether select() failed with rv for a descriptor removed from the locked
+ * set and closed while selected.  The error is EBADF, or WSAENOTSOCK on
+ * Windows.  The caller then selects the new set, without the descriptor.
+ * With the set locked.
  */
-static apr_status_t select_error(select_set_t *set, apr_uint32_t nremovals)
+static int select_set_closed(select_set_t *set, apr_status_t rv,
+                             apr_uint32_t nremovals)
 {
-    apr_status_t rv = apr_get_netos_error();
 #if APR_HAS_THREADS
-    if ((APR_STATUS_IS_ENOTSOCK(rv) || APR_STATUS_IS_EBADF(rv))
-        && set->nremovals != nremovals) {
-        rv = APR_EINTR;
-    }
+    return ((APR_STATUS_IS_ENOTSOCK(rv) || APR_STATUS_IS_EBADF(rv))
+            && set->nremovals != nremovals);
+#else
+    (void)set;
+    (void)rv;
+    (void)nremovals;
+    return 0;
 #endif
-    return rv;
 }
 
 /* Whether the descriptor at index k was added or re-armed after the copies
@@ -522,47 +530,62 @@ typedef struct {
 #define SELECT_SET_DONE   (-1)
 #define SELECT_SET_WAKEUP (-2)
 
-/* Select copies of the fd_sets (taken under the lock if locked), the ready
- * descriptors then iterated with select_set_next(): those of a copy of the
- * descriptors if copy and the set is locked, else of the set's own (at
- * select()'s return).  APR_SUCCESS if some fds are ready, else APR_TIMEUP
- * or the error.  The set is locked on return, whatever the result.
+/* Select copies of the fd_sets, taken under the lock if the set is locked.
+ * Return APR_SUCCESS if some fds are ready, to be iterated with
+ * select_set_next(), else APR_TIMEUP or the error.  The descriptors are a
+ * copy taken with the fd_sets if copy and the set is locked, else the set's
+ * own at select()'s return.  A select() that failed for a descriptor removed
+ * and closed meanwhile is done again with the time left until the deadline.
+ * The set is locked on return, whatever the result.
  */
 static apr_status_t select_set_poll(select_set_t *set,
-                                    apr_interval_time_t timeout, int copy,
+                                    apr_interval_time_t timeout,
+                                    apr_time_t deadline, int copy,
                                     select_set_ready_t *r)
 {
     apr_uint32_t nremovals = 0;
+    apr_status_t rv;
     int rs, maxfd;
 
-    select_set_lock(set);
-    maxfd = set->maxfd;
-    memcpy(&r->readset, &set->readset, sizeof(fd_set));
-    memcpy(&r->writeset, &set->writeset, sizeof(fd_set));
-    memcpy(&r->exceptset, &set->exceptset, sizeof(fd_set));
-    r->query = set->query_set;
-    r->nelts = set->nelts;
-    r->narms = set->narms;
-    r->i = 0;
+    for (;;) {
+        select_set_lock(set);
+        maxfd = set->maxfd;
+        memcpy(&r->readset, &set->readset, sizeof(fd_set));
+        memcpy(&r->writeset, &set->writeset, sizeof(fd_set));
+        memcpy(&r->exceptset, &set->exceptset, sizeof(fd_set));
+        r->query = set->query_set;
+        r->nelts = set->nelts;
+        r->narms = set->narms;
+        r->i = 0;
 #if APR_HAS_THREADS
-    if (set->lock && copy) {
-        r->query = set->poll_query;
-        memcpy(r->query, set->query_set, r->nelts * sizeof(*r->query));
-    }
-    nremovals = set->nremovals;
-    set->polling++;
+        if (set->lock && copy) {
+            r->query = set->poll_query;
+            memcpy(r->query, set->query_set, r->nelts * sizeof(*r->query));
+        }
+        nremovals = set->nremovals;
+        set->polling++;
 #endif
-    select_set_unlock(set);
+        select_set_unlock(set);
 
-    rs = do_select(maxfd, &r->readset, &r->writeset, &r->exceptset, timeout);
+        rs = do_select(maxfd, &r->readset, &r->writeset, &r->exceptset, timeout);
+        rv = (rs < 0) ? apr_get_netos_error() : APR_SUCCESS;
 
-    select_set_lock(set);
+        select_set_lock(set);
 #if APR_HAS_THREADS
-    set->polling--;
+        set->polling--;
 #endif
-    if (rs <= 0) {
+        if (rs > 0) {
+            break;
+        }
         r->nelts = 0;
-        return (rs < 0) ? select_error(set, nremovals) : APR_TIMEUP;
+        if (rs == 0) {
+            return APR_TIMEUP;
+        }
+        if (!select_set_closed(set, rv, nremovals)) {
+            return rv;
+        }
+        select_set_unlock(set);
+        timeout = poll_timeout_left(timeout, deadline);
     }
     if (r->query == set->query_set) {
         r->nelts = set->nelts;
@@ -653,8 +676,9 @@ static apr_status_t impl_pollset_create(apr_pollset_t *pollset,
 #endif
 
     rv = select_set_create(&set, size, p,
-                           (flags & APR_POLLSET_WAKEABLE) ? &pollset->wakeup_pfd
-                                                          : NULL,
+                           (poll_has_wakeup(APR_POLLSET_SELECT, flags, 0)
+                            ? &pollset->wakeup_pfd
+                            : NULL),
                            0, (flags & APR_POLLSET_THREADSAFE) != 0);
     if (rv != APR_SUCCESS) {
         pollset->p = NULL;
@@ -679,7 +703,7 @@ static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
     select_set_unlock(set);
 
     if (wakeup) {
-        apr_pollset_wakeup(pollset);
+        pollset_send_wakeup(pollset);
     }
     return rv;
 }
@@ -710,32 +734,45 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
 {
     select_set_t *set = pollset->p->set;
     apr_pollfd_t *results = pollset->p->result_set;
+    apr_time_t deadline = poll_deadline(timeout);
     select_set_ready_t r;
     apr_status_t rv;
-    apr_int32_t j = 0, k;
-    int woken = 0;
+    apr_int32_t j, k;
+    int woken;
 
-    rv = select_set_poll(set, timeout, 1, &r);
-    if (rv == APR_SUCCESS) {
-        while ((k = select_set_next(set, &r)) != SELECT_SET_DONE) {
-            if (k == SELECT_SET_WAKEUP) {
-                pollset_drain_wakeup(pollset);
-                woken = 1;
-                continue;
+    for (;;) {
+        j = 0;
+        woken = 0;
+        rv = select_set_poll(set, timeout, deadline, 1, &r);
+        if (rv == APR_SUCCESS) {
+            while ((k = select_set_next(set, &r)) != SELECT_SET_DONE) {
+                if (k == SELECT_SET_WAKEUP) {
+                    pollset_drain_wakeup(pollset);
+                    woken = 1;
+                    continue;
+                }
+                results[j] = set->query_set[k];
+                results[j].rtnevents = r.rtnevents;
+                j++;
             }
-            results[j] = set->query_set[k];
-            results[j].rtnevents = r.rtnevents;
-            j++;
+            if (descriptors) {
+                *descriptors = results;
+            }
+            /* EINTR for the wakeup alone, SUCCESS with no descriptor for the
+             * events of descriptors removed meanwhile
+             */
+            rv = (j || !woken) ? APR_SUCCESS : APR_EINTR;
         }
-        if (descriptors) {
-            *descriptors = results;
-        }
-        /* EINTR for the wakeup alone, SUCCESS with no descriptor for the
-         * events of descriptors removed meanwhile
+        select_set_unlock(set);
+
+        /* Without APR_POLLSET_WAKEABLE, the wakeup alone comes from an add.
+         * Poll again, with the added descriptor.
          */
-        rv = (j || !woken) ? APR_SUCCESS : APR_EINTR;
+        if (!woken || j || (pollset->flags & APR_POLLSET_WAKEABLE)) {
+            break;
+        }
+        timeout = poll_timeout_left(timeout, deadline);
     }
-    select_set_unlock(set);
 
     *num = j;
     return rv;
@@ -750,33 +787,46 @@ static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
 {
     apr_pollset_t *pollset = poller->pollset;
     select_set_t *set = pollset->p->set;
+    apr_time_t deadline = poll_deadline(timeout);
     select_set_ready_t r;
     apr_status_t rv;
-    apr_int32_t j = 0, k;
-    int woken = 0;
+    apr_int32_t j, k;
+    int woken;
 
-    rv = select_set_poll(set, timeout, 0, &r);
-    if (rv == APR_SUCCESS) {
-        /* The descriptors still in the set and not added since (a removed
-         * one isn't, one added meanwhile is selected by the next call)
-         */
-        while (j < poller->max
-               && (k = select_set_next(set, &r)) != SELECT_SET_DONE) {
-            if (k == SELECT_SET_WAKEUP) {
-                pollset_drain_wakeup(pollset);
-                woken = 1;
-                continue;
+    for (;;) {
+        j = 0;
+        woken = 0;
+        rv = select_set_poll(set, timeout, deadline, 0, &r);
+        if (rv == APR_SUCCESS) {
+            /* Only the descriptors still in the set and not added since.  One
+             * added meanwhile is selected by the next call.
+             */
+            while (j < poller->max
+                   && (k = select_set_next(set, &r)) != SELECT_SET_DONE) {
+                if (k == SELECT_SET_WAKEUP) {
+                    pollset_drain_wakeup(pollset);
+                    woken = 1;
+                    continue;
+                }
+                poller->results[j] = set->query_set[k];
+                poller->results[j].rtnevents = r.rtnevents;
+                j++;
             }
-            poller->results[j] = set->query_set[k];
-            poller->results[j].rtnevents = r.rtnevents;
-            j++;
+            /* EINTR for the wakeup alone, SUCCESS with no descriptor for the
+             * events consumed here
+             */
+            rv = (j || !woken) ? APR_SUCCESS : APR_EINTR;
         }
-        /* EINTR for the wakeup alone, SUCCESS with no descriptor for the
-         * events consumed here
+        select_set_unlock(set);
+
+        /* Without APR_POLLSET_WAKEABLE, the wakeup alone comes from an add.
+         * Poll again, with the added descriptor.
          */
-        rv = (j || !woken) ? APR_SUCCESS : APR_EINTR;
+        if (!woken || j || (pollset->flags & APR_POLLSET_WAKEABLE)) {
+            break;
+        }
+        timeout = poll_timeout_left(timeout, deadline);
     }
-    select_set_unlock(set);
 
     *num = j;
     return rv;
@@ -842,8 +892,9 @@ static apr_status_t impl_pollcb_create(apr_pollcb_t *pollcb,
     cb = apr_pcalloc(p, sizeof(*cb));
     /* Always locked: adds and removes may come from any thread */
     rv = select_set_create(&cb->set, size, p,
-                           (flags & APR_POLLSET_WAKEABLE) ? &pollcb->wakeup_pfd
-                                                          : NULL,
+                           (poll_has_wakeup(APR_POLLSET_SELECT, flags, 1)
+                            ? &pollcb->wakeup_pfd
+                            : NULL),
                            1, 1);
     if (rv != APR_SUCCESS) {
         return rv;
@@ -873,7 +924,7 @@ static apr_status_t impl_pollcb_add(apr_pollcb_t *pollcb,
     select_set_unlock(cb->set);
 
     if (wakeup) {
-        apr_pollcb_wakeup(pollcb);
+        pollcb_send_wakeup(pollcb);
     }
     return rv;
 }
@@ -901,11 +952,12 @@ static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
 {
     select_cb_t *cb = pollcb->pollset.select;
     select_set_t *set = cb->set;
+    apr_time_t deadline = poll_deadline(timeout);
     select_set_ready_t r;
     apr_status_t rv;
     apr_uint32_t i;
     apr_int32_t k;
-    int woken = 0;
+    int woken;
 
     /* Not from a callback, which would overwrite the batch being called
      * back.
@@ -914,22 +966,36 @@ static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
         return APR_EINVAL;
     }
 
-    rv = select_set_poll(set, timeout, 1, &r);
-    if (rv != APR_SUCCESS) {
-        select_set_unlock(set);
-        return rv;
-    }
-
-    cb->copy.nresults = 0;
-    while ((k = select_set_next(set, &r)) != SELECT_SET_DONE) {
-        if (k == SELECT_SET_WAKEUP) {
-            /* APR_EINTR once the batch is called back, else (a callback's
-             * error) the wakeup stays for the next call
-             */
-            woken = 1;
-            continue;
+    for (;;) {
+        rv = select_set_poll(set, timeout, deadline, 1, &r);
+        if (rv != APR_SUCCESS) {
+            select_set_unlock(set);
+            return rv;
         }
-        pollcb_copy_collect(&cb->copy, set->arm_seq[k], k, r.rtnevents);
+
+        woken = 0;
+        cb->copy.nresults = 0;
+        while ((k = select_set_next(set, &r)) != SELECT_SET_DONE) {
+            if (k == SELECT_SET_WAKEUP) {
+                /* Drained once the batch is called back.  After a callback's
+                 * error, the wakeup stays for the next call.
+                 */
+                woken = 1;
+                continue;
+            }
+            pollcb_copy_collect(&cb->copy, set->arm_seq[k], k, r.rtnevents);
+        }
+
+        /* Without APR_POLLSET_WAKEABLE, the wakeup alone comes from an add.
+         * Poll again, with the added descriptor.
+         */
+        if (!woken || cb->copy.nresults
+            || (pollcb->flags & APR_POLLSET_WAKEABLE)) {
+            break;
+        }
+        select_set_unlock(set);
+        pollcb_drain_wakeup(pollcb);
+        timeout = poll_timeout_left(timeout, deadline);
     }
 
     cb->copy.in_callbacks = 1;
@@ -965,9 +1031,14 @@ static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
     select_set_unlock(set);
     cb->copy.in_callbacks = 0;
 
+    /* APR_EINTR for the wakeup with APR_POLLSET_WAKEABLE only.  Otherwise
+     * the wakeup pipe is internal.
+     */
     if (woken && rv == APR_SUCCESS) {
         pollcb_drain_wakeup(pollcb);
-        rv = APR_EINTR;
+        if (pollcb->flags & APR_POLLSET_WAKEABLE) {
+            rv = APR_EINTR;
+        }
     }
     return rv;
 }
