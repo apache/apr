@@ -457,6 +457,15 @@ static APR_INLINE apr_os_sock_t poll_desc_fd(const apr_pollfd_t *d)
                                              : d->desc.f->filedes;
 }
 
+/* The socket or file of the descriptor d, to tell descriptors of a same fd
+ * apart
+ */
+static APR_INLINE const void *poll_desc_obj(const apr_pollfd_t *d)
+{
+    return (d->desc_type == APR_POLL_SOCKET) ? (const void *)d->desc.s
+                                             : (const void *)d->desc.f;
+}
+
 /* The struct timespec *ts of a timeout in microseconds, or NULL if negative
  * (no timeout)
  */

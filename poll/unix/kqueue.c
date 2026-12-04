@@ -638,6 +638,7 @@ struct kqueue_cb_t {
     apr_thread_cond_t *called;  /* the callback of calling returned */
     apr_os_thread_t poller;     /* the thread calling back */
     int calling;                /* the fd called back, -1 if none */
+    const void *calling_obj;    /* its socket or file */
     int drop;                   /* a remover waits for calling's callback */
     int readded;                /* calling's callback added it back */
     apr_uint32_t ncalled;       /* callbacks returned (wraps) */
@@ -675,10 +676,11 @@ static void kqueue_cb_unregister(kqueue_cb_t *cb, kqueue_cb_slot_t *slot,
 }
 
 #if APR_HAS_THREADS
-/* Under the lock, mark fd as being called back by this thread */
-static void kqueue_cb_calling(kqueue_cb_t *cb, int fd)
+/* Under the lock, mark fd (of pfd) as being called back by this thread */
+static void kqueue_cb_calling(kqueue_cb_t *cb, int fd, const apr_pollfd_t *pfd)
 {
     cb->calling = fd;
+    cb->calling_obj = poll_desc_obj(pfd);
     cb->poller = apr_os_thread_current();
 }
 
@@ -700,17 +702,20 @@ static void kqueue_cb_called(kqueue_cb_t *cb)
     }
     cb->readded = 0;
     cb->calling = -1;
+    cb->calling_obj = NULL;
     cb->ncalled++;
 }
 
-/* Under the lock, an add of fd.  Note whether the callback of fd adds it
- * back, for kqueue_cb_called().
+/* Under the lock, an add of fd (of pfd).  Note whether the callback of fd
+ * adds its socket or file back, for kqueue_cb_called().  Another one opened
+ * on the same fd by the callback is not.
  */
-static void kqueue_cb_adding(kqueue_cb_t *cb, int fd)
+static void kqueue_cb_adding(kqueue_cb_t *cb, int fd, const apr_pollfd_t *pfd)
 {
     if (fd == cb->calling) {
-        cb->readded = apr_os_thread_equal(cb->poller,
-                                          apr_os_thread_current());
+        cb->readded = (poll_desc_obj(pfd) == cb->calling_obj
+                       && apr_os_thread_equal(cb->poller,
+                                              apr_os_thread_current()));
     }
 }
 
@@ -730,9 +735,9 @@ static void kqueue_cb_wait_called(kqueue_cb_t *cb, int fd)
     }
 }
 #else
-#define kqueue_cb_calling(cb, fd)     do { } while (0)
+#define kqueue_cb_calling(cb, fd, pfd) do { } while (0)
 #define kqueue_cb_called(cb)          do { } while (0)
-#define kqueue_cb_adding(cb, fd)      do { } while (0)
+#define kqueue_cb_adding(cb, fd, pfd)  do { } while (0)
 #define kqueue_cb_wait_called(cb, fd) do { } while (0)
 #endif
 
@@ -820,7 +825,7 @@ static apr_status_t impl_pollcb_add(apr_pollcb_t *pollcb,
         }
     }
     else {
-        kqueue_cb_adding(cb, fd);
+        kqueue_cb_adding(cb, fd, descriptor);
         pollcb_slot_set(&cb->slots, fd, descriptor, reqevents);
     }
 
@@ -899,7 +904,7 @@ static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
         pollfd->rtnevents = get_kqueue_revent(events[i].filter,
                                               events[i].flags,
                                               slot->reqevents);
-        kqueue_cb_calling(cb, KQUEUE_CB_FD(&events[i]));
+        kqueue_cb_calling(cb, KQUEUE_CB_FD(&events[i]), pollfd);
 
         kqueue_set_unlock(cb->set);
         rv = func(baton, pollfd);
