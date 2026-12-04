@@ -1,6 +1,10 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.7.7
 
+  *) apr_allocator, apr_pools: Fix allocations of 4 GiB or more always
+     failing on 64-bit platforms when APR is configured with
+     --enable-allocator-uses-mmap.  [Ben Laurie]
+
   *) apr_skiplist: Keep the random state used for node heights in each
      skiplist, so that threads using different skiplists no longer race on
      it.  [Jim Jagielski]
