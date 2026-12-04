@@ -259,8 +259,7 @@ APR_DECLARE(apr_status_t) apr_pollset_destroy(apr_pollset_t *pollset);
  *         (see apr_poll_method_options()), and APR_EINVAL if APR_POLLET and
  *         APR_POLLONESHOT are both requested.  A one-shot descriptor can be
  *         made edge-triggered by adding it again, but an edge-triggered one
- *         must be removed before being added one-shot (with kqueue, adding
- *         it again one-shot keeps it edge-triggered).
+ *         must be removed before being added one-shot.
  * @remark APR_POLLRDHUP, requested with APR_POLLIN, is returned with it
  *         once the peer has shut down its writing side, the data sent
  *         before possibly still to be read (a read then returns the end of

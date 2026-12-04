@@ -165,13 +165,14 @@ static void kqueue_set_undo_add(int kq, apr_os_sock_t fd, int filter)
 
 /* Add the filters of fd for reqevents with udata, or add it again.  Another
  * add changes its events and re-arms a one-shot or edge-triggered
- * descriptor, as EPOLL_CTL_MOD does with epoll.  So:
- * - A filter of an event not requested anymore is deleted.  Else it would
- *   stay armed with this udata, which its caller may then reuse or free.
- * - EV_ADD on an existing filter only changes its udata and enables it,
- *   keeping the flags it was created with (EV_DISPATCH, EV_CLEAR), so the
- *   filters of an edge-triggered descriptor are deleted first (e.g. it was
- *   one-shot before).
+ * descriptor, as EPOLL_CTL_MOD does with epoll.  So both filters are deleted
+ * first:
+ * - A filter of an event not requested anymore would stay armed with this
+ *   udata, which its caller may then reuse or free.
+ * - EV_ADD on an existing filter keeps the flags it was created with
+ *   (EV_DISPATCH, EV_CLEAR), and without EV_ENABLE it doesn't re-enable a
+ *   dispatched one on macOS, so a one-shot descriptor added again
+ *   level-triggered would never be returned again.
  * A delete fails with ENOENT for a filter not registered, which mustn't stop
  * the adds: with EV_RECEIPT all the changes go in one kevent() call, each
  * reporting its own result (no pending event returned), the deletes' ENOENT
@@ -183,26 +184,19 @@ static apr_status_t kqueue_set_add(kqueue_set_t *set, apr_os_sock_t fd,
 {
     int kq = set->kqueue_fd;
     struct kevent changes[4];
-    apr_uint16_t flags = get_kqueue_add_flags(reqevents);
+    apr_uint16_t flags = get_kqueue_add_flags(reqevents), del;
     int n = 0, first_add;
 
-    if (reqevents & (APR_POLLET | APR_POLLONESHOT)) {
-        int et = (reqevents & APR_POLLET) != 0;
 #ifdef EV_RECEIPT
-        apr_uint16_t del = EV_DELETE | EV_RECEIPT;
-        flags |= EV_RECEIPT;
+    del = EV_DELETE | EV_RECEIPT;
+    flags |= EV_RECEIPT;
 #else
-        apr_uint16_t del = EV_DELETE;
+    del = EV_DELETE;
 #endif
-        if (et || !(reqevents & APR_POLLIN)) {
-            EV_SET(&changes[n], fd, EVFILT_READ, del, 0, 0, NULL);
-            KQUEUE_DEL_NEXT(kq, changes, n);
-        }
-        if (et || !(reqevents & APR_POLLOUT)) {
-            EV_SET(&changes[n], fd, EVFILT_WRITE, del, 0, 0, NULL);
-            KQUEUE_DEL_NEXT(kq, changes, n);
-        }
-    }
+    EV_SET(&changes[n], fd, EVFILT_READ, del, 0, 0, NULL);
+    KQUEUE_DEL_NEXT(kq, changes, n);
+    EV_SET(&changes[n], fd, EVFILT_WRITE, del, 0, 0, NULL);
+    KQUEUE_DEL_NEXT(kq, changes, n);
     first_add = n;
     if (reqevents & APR_POLLIN) {
         EV_SET(&changes[n], fd, EVFILT_READ, flags, 0, 0, udata);

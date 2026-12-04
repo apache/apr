@@ -3100,6 +3100,44 @@ static void pollcb_exclusive(abts_case *tc, void *data)
     cb_error_method(tc, APR_POLLET | APR_POLLEXCL, data);
 }
 
+/* A one-shot descriptor added again level-triggered is returned at each
+ * poll while ready.  kqueue keeps the flags a filter was created with, so
+ * its filters must be deleted and added again.
+ */
+static void pollcb_oneshot_level_readd(abts_case *tc, void *data)
+{
+    apr_pollcb_t *pcb;
+    apr_pollfd_t pfd;
+    readable_t r;
+    apr_status_t rv;
+    int calls = 0;
+
+    if (!contract_pollcb_create(tc, &pcb, 2, 0, data)) {
+        return;
+    }
+    make_readable(tc, &r, &pfd, 0);
+    pfd.reqevents = APR_POLLIN | APR_POLLONESHOT;
+    rv = apr_pollcb_add(pcb, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    wait_all_readable(tc, &pfd, 1);
+    rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), count_pollcb_cb, &calls);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, calls);
+
+    pfd.reqevents = APR_POLLIN;
+    rv = apr_pollcb_add(pcb, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), count_pollcb_cb, &calls);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), count_pollcb_cb, &calls);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 3, calls);
+
+    rv = apr_pollcb_remove(pcb, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    close_readable(&r);
+}
+
 /* An exclusive descriptor added again without APR_POLLEXCL, one-shot then
  * level-triggered, changes its events, as does an exclusive one added again
  * level-triggered directly.  epoll can't modify an exclusive registration,
@@ -5646,6 +5684,7 @@ abts_suite *testpoll(abts_suite *suite)
         abts_run_test(suite, pollcb_wakeup_cb_error, m);
         abts_run_test(suite, pollcb_exclusive, m);
         abts_run_test(suite, pollcb_exclusive_readd, m);
+        abts_run_test(suite, pollcb_oneshot_level_readd, m);
 #if APR_HAVE_UNISTD_H && !defined(WIN32)
         abts_run_test(suite, pollcb_high_fds, m);
 #endif
