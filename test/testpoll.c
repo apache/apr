@@ -3436,20 +3436,44 @@ static void pollcb_remove_waits_once(abts_case *tc, void *data)
     apr_pool_destroy(st.upool);
 }
 
-/* A thread calling apr_pollcb_poll() for APR_POLLONESHOT UDP sockets, each
- * datagram read then the socket re-armed and a datagram sent to another
- * idle socket, while the main thread replaces idle sockets (a datagram sent
- * to it, then remove, close, new socket, add): every callback is for a
- * socket with a datagram pending, none for a socket idle or being re-armed
- * (an event already consumed).  The new socket's apr_socket_t is allocated
- * at the old one's address (and its fd likely the same), and a callback for
- * the new socket with the old one's event is stale.  A callback for the old
- * socket found before its remove (its generation, or while being replaced)
- * is not.
+/* Pollers of a THREADSAFE pollset (poll and select methods) handle
+ * APR_POLLONESHOT UDP sockets.  Each datagram is read, then the socket
+ * re-armed and a datagram sent to another idle socket.  Meanwhile the main
+ * thread replaces idle sockets (remove, close, new socket, add).  Every
+ * return is for a socket with a datagram pending.  None is for a socket
+ * idle or being re-armed (an event already consumed) or replaced (the fd of
+ * a closed one reused), as a poll of a copy taken before the add would be.
+ *
+ * The same runs with one thread calling apr_pollset_poll() (THREADSAFE,
+ * polling a copy) or apr_pollcb_poll(), finding the descriptors again by
+ * their apr_socket_t.  The main thread sends a datagram to the idle socket
+ * it replaces, whose new apr_socket_t is allocated at the same address,
+ * likely with the same fd.  A return for the new socket with the old one's
+ * event is stale.  A return for the old socket found before its remove (its
+ * generation, or while being replaced) is not.  Nor is one for an idle
+ * socket with a datagram to read, sent to a replaced socket but
+ * reaching a new one bound to the same port where the loopback delivers
+ * asynchronously (e.g. FreeBSD).  That socket was really readable.
  */
 #define STRESS_SLOTS    64
 #define STRESS_INFLIGHT 8
+#define STRESS_POLLERS  4
 #define STRESS_MSECS    500
+
+enum { STRESS_POLLER, STRESS_POLLSET, STRESS_POLLCB };
+
+/* The pollset methods and APIs stressed, one test each */
+typedef struct {
+    apr_pollset_method_e method;
+    int api;
+} stress_case_t;
+
+static const stress_case_t stress_cases[] = {
+    { APR_POLLSET_POLL, STRESS_POLLER },
+    { APR_POLLSET_SELECT, STRESS_POLLER },
+    { APR_POLLSET_POLL, STRESS_POLLSET },
+    { APR_POLLSET_SELECT, STRESS_POLLSET }
+};
 
 enum { STRESS_IDLE, STRESS_PENDING, STRESS_BUSY, STRESS_REPLACING };
 
@@ -3463,13 +3487,19 @@ struct stress_slot {
 };
 
 struct stress {
+    int api;
+    apr_pollset_t *pollset;
     apr_pollcb_t *pollcb;
     struct stress_slot slots[STRESS_SLOTS];
     volatile apr_uint32_t stop;
-    /* The polling thread's */
+};
+
+struct stress_poller {
+    struct stress *st;
+    apr_pollset_poller_t *poller;
     apr_socket_t *sender;
     apr_uint32_t seed;
-    int valid, stale, raced, errors;
+    int valid, stale, raced, stray, errors;
 };
 
 static apr_uint32_t stress_rand(apr_uint32_t *seed)
@@ -3514,6 +3544,22 @@ static apr_status_t stress_socket(struct stress_slot *s, int k, apr_pool_t *p)
     return rv;
 }
 
+static apr_status_t stress_add(struct stress *st, struct stress_slot *s)
+{
+    if (st->pollcb) {
+        return apr_pollcb_add(st->pollcb, &s->pfd);
+    }
+    return apr_pollset_add(st->pollset, &s->pfd);
+}
+
+static apr_status_t stress_remove(struct stress *st, struct stress_slot *s)
+{
+    if (st->pollcb) {
+        return apr_pollcb_remove(st->pollcb, &s->pfd);
+    }
+    return apr_pollset_remove(st->pollset, &s->pfd);
+}
+
 /* Send a datagram to an idle socket (pending then) */
 static void stress_send(struct stress *st, apr_socket_t *sender,
                         apr_uint32_t *seed)
@@ -3531,12 +3577,12 @@ static void stress_send(struct stress *st, apr_socket_t *sender,
     }
 }
 
-/* A descriptor called back: read its datagram if pending, re-arm it, send
- * a datagram to another idle socket.
+/* A descriptor returned or called back.  Read its datagram if pending,
+ * re-arm it, and send a datagram to another idle socket.
  */
-static apr_status_t stress_pollcb_cb(void *baton, apr_pollfd_t *d)
+static void stress_handle(struct stress_poller *pt, const apr_pollfd_t *d)
 {
-    struct stress *st = baton;
+    struct stress *st = pt->st;
     apr_uintptr_t v = (apr_uintptr_t)d->client_data;
     struct stress_slot *s = &st->slots[v & 0xFF];
     apr_uint32_t gen = apr_atomic_read32(&s->gen) & 0xFFFFFFu;
@@ -3547,64 +3593,223 @@ static apr_status_t stress_pollcb_cb(void *baton, apr_pollfd_t *d)
     if (!(d->rtnevents & APR_POLLIN) || (v >> 8) != gen
         || (state = apr_atomic_cas32(&s->state, STRESS_BUSY,
                                      STRESS_PENDING)) != STRESS_PENDING) {
-        if ((d->rtnevents & APR_POLLIN)
+        if (st->api != STRESS_POLLER && (d->rtnevents & APR_POLLIN)
             && ((v >> 8) != gen || state == STRESS_REPLACING)) {
-            st->raced++; /* the old socket, before its remove */
-            return APR_SUCCESS;
+            pt->raced++; /* the old socket, before its remove */
+            return;
         }
-        /* Not pending: re-arm it if idle (disarmed by this callback) */
-        st->stale++;
+        /* Not pending.  If idle, read a stray datagram if there is one (the
+         * return is valid then), and re-arm it, since this return disarmed it.
+         */
         if (apr_atomic_cas32(&s->state, STRESS_BUSY,
                              STRESS_IDLE) == STRESS_IDLE) {
-            if (apr_pollcb_add(st->pollcb, &s->pfd)) {
-                st->errors++;
+            len = sizeof(buf);
+            if (apr_socket_recv(s->sock, buf, &len) == APR_SUCCESS) {
+                pt->stray++;
+            }
+            else {
+                pt->stale++;
+            }
+            if (stress_add(st, s)) {
+                pt->errors++;
             }
             apr_atomic_set32(&s->state, STRESS_IDLE);
         }
-        return APR_SUCCESS;
+        else {
+            pt->stale++;
+        }
+        return;
     }
     len = sizeof(buf);
     if (apr_socket_recv(s->sock, buf, &len) || len != 1) {
-        st->stale++; /* nothing to read */
+        pt->stale++; /* nothing to read */
     }
     else {
-        st->valid++;
+        pt->valid++;
     }
-    if (apr_pollcb_add(st->pollcb, &s->pfd)) {
-        st->errors++;
+    if (stress_add(st, s)) {
+        pt->errors++;
     }
     apr_atomic_set32(&s->state, STRESS_IDLE);
-    stress_send(st, st->sender, &st->seed);
+    stress_send(st, pt->sender, &pt->seed);
+}
+
+static apr_status_t stress_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
+{
+    stress_handle(baton, descriptor);
     return APR_SUCCESS;
 }
 
 static void * APR_THREAD_FUNC stress_poll(apr_thread_t *thd, void *data)
 {
-    struct stress *st = data;
+    struct stress_poller *pt = data;
+    struct stress *st = pt->st;
+    const apr_pollfd_t *descriptors;
+    apr_int32_t num, i;
     apr_status_t rv;
 
     while (!st->stop) {
-        rv = apr_pollcb_poll(st->pollcb, apr_time_from_msec(10),
-                             stress_pollcb_cb, st);
-        if (rv != APR_SUCCESS && rv != APR_EINTR
-            && !APR_STATUS_IS_TIMEUP(rv)) {
-            st->errors++;
+        if (st->api == STRESS_POLLCB) {
+            rv = apr_pollcb_poll(st->pollcb, apr_time_from_msec(10),
+                                 stress_pollcb_cb, pt);
+            num = 0;
+        }
+        else if (st->api == STRESS_POLLSET) {
+            rv = apr_pollset_poll(st->pollset, apr_time_from_msec(10),
+                                  &num, &descriptors);
+        }
+        else {
+            rv = apr_pollset_poller_poll(pt->poller, apr_time_from_msec(10),
+                                         &num, &descriptors);
+        }
+        if (rv != APR_SUCCESS) {
+            if (rv != APR_EINTR && !APR_STATUS_IS_TIMEUP(rv)) {
+                pt->errors++;
+            }
+            continue;
+        }
+        for (i = 0; i < num; i++) {
+            stress_handle(pt, &descriptors[i]);
         }
     }
     apr_thread_exit(thd, APR_SUCCESS);
     return NULL;
 }
 
-static void pollcb_threadsafe_stress(abts_case *tc, void *data)
+/* Run the stress with st's pollset or pollcb, created by the caller */
+static void stress_run(abts_case *tc, struct stress *st,
+                       apr_pollset_method_e m)
 {
-    apr_pollset_method_e m = *(const apr_pollset_method_e *)data;
-    struct stress st;
-    apr_thread_t *thd;
+    struct stress_poller pollers[STRESS_POLLERS];
+    apr_thread_t *thds[STRESS_POLLERS];
     apr_socket_t *sender;
     apr_status_t rv, retval;
     apr_uint32_t seed = 88172645u;
     apr_time_t end;
-    int i, replaced = 0;
+    int i, npollers, valid = 0, stale = 0, raced = 0, stray = 0, errors = 0;
+    int replaced = 0;
+
+    npollers = (st->api == STRESS_POLLER) ? STRESS_POLLERS : 1;
+    memset(pollers, 0, sizeof(pollers));
+    for (i = 0; st->api == STRESS_POLLER && i < npollers; i++) {
+        rv = apr_pollset_poller_create(&pollers[i].poller, st->pollset,
+                                       STRESS_SLOTS, p);
+        if (rv != APR_SUCCESS) {
+            ABTS_NOT_IMPL(tc, apr_psprintf(p, "%s: pollers not supported",
+                                           apr_poll_method_name(m)));
+            apr_pollset_destroy(st->pollset);
+            return;
+        }
+    }
+
+    for (i = 0; i < STRESS_SLOTS; i++) {
+        struct stress_slot *s = &st->slots[i];
+
+        apr_pool_create(&s->pool, p);
+        rv = stress_socket(s, i, s->pool);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        rv = stress_add(st, s);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    }
+    rv = apr_socket_create(&sender, APR_INET, SOCK_DGRAM, APR_PROTO_UDP, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    for (i = 0; i < npollers; i++) {
+        pollers[i].st = st;
+        pollers[i].seed = 0x9E3779B9u * (i + 1);
+        rv = apr_socket_create(&pollers[i].sender, APR_INET, SOCK_DGRAM,
+                               APR_PROTO_UDP, p);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    }
+    for (i = 0; i < STRESS_INFLIGHT; i++) {
+        stress_send(st, sender, &seed);
+    }
+    for (i = 0; i < npollers; i++) {
+        rv = apr_thread_create(&thds[i], NULL, stress_poll, &pollers[i], p);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    }
+
+    end = apr_time_now() + apr_time_from_msec(STRESS_MSECS);
+    while (apr_time_now() < end) {
+        struct stress_slot *s = &st->slots[stress_rand(&seed) % STRESS_SLOTS];
+
+        if (apr_atomic_cas32(&s->state, STRESS_REPLACING,
+                             STRESS_IDLE) != STRESS_IDLE) {
+            continue;
+        }
+        if (st->api != STRESS_POLLER) {
+            apr_size_t len = 1;
+
+            apr_socket_sendto(sender, s->sa, 0, "x", &len);
+        }
+        rv = stress_remove(st, s);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        apr_pool_clear(s->pool); /* closes the socket */
+        apr_atomic_inc32(&s->gen);
+        rv = stress_socket(s, (int)(s - st->slots), s->pool);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        rv = stress_add(st, s);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        apr_atomic_set32(&s->state, STRESS_IDLE);
+        replaced++;
+    }
+    st->stop = 1;
+
+    for (i = 0; i < npollers; i++) {
+        apr_thread_join(&retval, thds[i]);
+        valid += pollers[i].valid;
+        stale += pollers[i].stale;
+        raced += pollers[i].raced;
+        stray += pollers[i].stray;
+        errors += pollers[i].errors;
+        apr_socket_close(pollers[i].sender);
+    }
+    apr_socket_close(sender);
+    if (st->pollset) {
+        apr_pollset_destroy(st->pollset);
+    }
+    for (i = 0; i < STRESS_SLOTS; i++) {
+        apr_pool_destroy(st->slots[i].pool);
+    }
+    ABTS_ASSERT(tc, apr_psprintf(p, "%s %s: %d stale returns (%d valid, %d "
+                                 "raced, %d stray, %d replaced)",
+                                 apr_poll_method_name(m),
+                                 (st->api == STRESS_POLLCB
+                                  ? "pollcb"
+                                  : (st->api == STRESS_POLLSET
+                                     ? "pollset"
+                                     : "pollers")),
+                                 stale, valid, raced, stray, replaced),
+                stale == 0);
+    ABTS_INT_EQUAL(tc, 0, errors);
+    ABTS_TRUE(tc, valid > 0);
+}
+
+static void pollset_threadsafe_stress(abts_case *tc, void *data)
+{
+    const stress_case_t *c = data;
+    struct stress st;
+
+    memset(&st, 0, sizeof(st));
+    st.api = c->api;
+    if (!oneshot_supported(c->method)
+        || apr_pollset_create_ex(&st.pollset, STRESS_SLOTS, p,
+                                 APR_POLLSET_THREADSAFE |
+                                 (c->api == STRESS_POLLER
+                                  ? APR_POLLSET_NOCOPY : 0) |
+                                 APR_POLLSET_NODEFAULT,
+                                 c->method) != APR_SUCCESS) {
+        ABTS_NOT_IMPL(tc, apr_psprintf(p, "%s: THREADSAFE pollset with "
+                                       "APR_POLLONESHOT not supported",
+                                       apr_poll_method_name(c->method)));
+        return;
+    }
+    stress_run(tc, &st, c->method);
+}
+
+static void pollcb_threadsafe_stress(abts_case *tc, void *data)
+{
+    apr_pollset_method_e m = *(const apr_pollset_method_e *)data;
+    struct stress st;
 
     if (!oneshot_supported(m)) {
         ABTS_NOT_IMPL(tc, apr_psprintf(p, "%s: no APR_POLLONESHOT",
@@ -3612,68 +3817,12 @@ static void pollcb_threadsafe_stress(abts_case *tc, void *data)
         return;
     }
     memset(&st, 0, sizeof(st));
+    st.api = STRESS_POLLCB;
     if (!contract_pollcb_create(tc, &st.pollcb, STRESS_SLOTS,
                                 APR_POLLSET_THREADSAFE, data)) {
         return;
     }
-
-    for (i = 0; i < STRESS_SLOTS; i++) {
-        struct stress_slot *s = &st.slots[i];
-
-        apr_pool_create(&s->pool, p);
-        rv = stress_socket(s, i, s->pool);
-        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-        rv = apr_pollcb_add(st.pollcb, &s->pfd);
-        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-    }
-    rv = apr_socket_create(&sender, APR_INET, SOCK_DGRAM, APR_PROTO_UDP, p);
-    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-    st.seed = 0x9E3779B9u;
-    rv = apr_socket_create(&st.sender, APR_INET, SOCK_DGRAM, APR_PROTO_UDP,
-                           p);
-    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-    for (i = 0; i < STRESS_INFLIGHT; i++) {
-        stress_send(&st, sender, &seed);
-    }
-    rv = apr_thread_create(&thd, NULL, stress_poll, &st, p);
-    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-
-    end = apr_time_now() + apr_time_from_msec(STRESS_MSECS);
-    while (apr_time_now() < end) {
-        struct stress_slot *s = &st.slots[stress_rand(&seed) % STRESS_SLOTS];
-        apr_size_t len = 1;
-
-        if (apr_atomic_cas32(&s->state, STRESS_REPLACING,
-                             STRESS_IDLE) != STRESS_IDLE) {
-            continue;
-        }
-        apr_socket_sendto(sender, s->sa, 0, "x", &len);
-        rv = apr_pollcb_remove(st.pollcb, &s->pfd);
-        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-        apr_pool_clear(s->pool); /* closes the socket */
-        apr_atomic_inc32(&s->gen);
-        rv = stress_socket(s, (int)(s - st.slots), s->pool);
-        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-        rv = apr_pollcb_add(st.pollcb, &s->pfd);
-        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-        apr_atomic_set32(&s->state, STRESS_IDLE);
-        replaced++;
-    }
-    st.stop = 1;
-
-    apr_thread_join(&retval, thd);
-    apr_socket_close(st.sender);
-    apr_socket_close(sender);
-    for (i = 0; i < STRESS_SLOTS; i++) {
-        apr_pool_destroy(st.slots[i].pool);
-    }
-    ABTS_ASSERT(tc, apr_psprintf(p, "%s pollcb: %d stale callbacks (%d "
-                                 "valid, %d raced, %d replaced)",
-                                 apr_poll_method_name(m), st.stale, st.valid,
-                                 st.raced, replaced),
-                st.stale == 0);
-    ABTS_INT_EQUAL(tc, 0, st.errors);
-    ABTS_TRUE(tc, st.valid > 0);
+    stress_run(tc, &st, m);
 }
 #endif /* APR_HAS_THREADS */
 
@@ -4276,6 +4425,14 @@ abts_suite *testpoll(abts_suite *suite)
 #if APR_HAS_THREADS
     abts_run_test(suite, pollset_threadsafe, NULL);
     abts_run_test(suite, pollset_threadsafe_remove_close, NULL);
+    abts_run_test(suite, pollset_threadsafe_stress,
+                  (void *)&stress_cases[0]);
+    abts_run_test(suite, pollset_threadsafe_stress,
+                  (void *)&stress_cases[1]);
+    abts_run_test(suite, pollset_threadsafe_stress,
+                  (void *)&stress_cases[2]);
+    abts_run_test(suite, pollset_threadsafe_stress,
+                  (void *)&stress_cases[3]);
 #endif
     for (i = 0; i < NUM_POLLCB_CONTRACT_METHODS; i++) {
         void *m = (void *)&pollcb_contract_methods[i];

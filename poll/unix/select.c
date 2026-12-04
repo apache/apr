@@ -169,6 +169,12 @@ struct apr_pollset_private_t
      */
     apr_thread_mutex_t *lock;
     apr_pollfd_t *poll_query;
+    /* when each descriptor was last added (or re-armed): the value of narms
+     * then (incremented by each add, 64-bit so that it never wraps), so that
+     * a select of copies skips the ones added after the copies were taken
+     */
+    apr_uint64_t *arm_seq;
+    apr_uint64_t narms;
     /* number of threads in select(), to wake them up on add */
     apr_uint32_t polling;
     /* number of removals, for poll_error() (only compared, wraps) */
@@ -242,6 +248,7 @@ static apr_status_t impl_pollset_create(apr_pollset_t *pollset,
             return rv;
         }
         pollset->p->poll_query = apr_palloc(p, size * sizeof(apr_pollfd_t));
+        pollset->p->arm_seq = apr_palloc(p, size * sizeof(apr_uint64_t));
     }
 #endif
 
@@ -271,6 +278,7 @@ static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
 {
     apr_os_sock_t fd;
     apr_status_t rv;
+    apr_int32_t k = -1;
     int wakeup = 0;
 
     if ((rv = get_desc_fd(descriptor, &fd)) != APR_SUCCESS) {
@@ -289,24 +297,28 @@ static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
      * (disarmed), the next add re-arms it.
      */
     if (descriptor->reqevents & APR_POLLONESHOT) {
-        apr_int32_t k = find_desc(pollset, descriptor, 0);
-        if (k >= 0 && (pollset->p->query_set[k].reqevents & APR_POLLONESHOT)) {
-            pollset->p->query_set[k] = *descriptor;
-            pollset->p->disarmed[k] = 0;
-            goto set_fd;
+        k = find_desc(pollset, descriptor, 0);
+        if (k >= 0
+            && !(pollset->p->query_set[k].reqevents & APR_POLLONESHOT)) {
+            k = -1;
         }
     }
-
-    if (pollset->nelts == pollset->nalloc) {
-        pollset_unlock(pollset);
-        return APR_ENOMEM;
+    if (k < 0) {
+        if (pollset->nelts == pollset->nalloc) {
+            pollset_unlock(pollset);
+            return APR_ENOMEM;
+        }
+        k = pollset->nelts++;
     }
 
-    pollset->p->query_set[pollset->nelts] = *descriptor;
-    pollset->p->disarmed[pollset->nelts] = 0;
-    pollset->nelts++;
+    pollset->p->query_set[k] = *descriptor;
+    pollset->p->disarmed[k] = 0;
+#if APR_HAS_THREADS
+    if (pollset->p->arm_seq) {
+        pollset->p->arm_seq[k] = ++pollset->p->narms;
+    }
+#endif
 
-set_fd:
     /* The events of a descriptor re-armed (still armed or not) are replaced */
     FD_CLR(fd, &(pollset->p->readset));
     FD_CLR(fd, &(pollset->p->writeset));
@@ -345,7 +357,13 @@ set_fd:
 static apr_status_t impl_pollset_remove(apr_pollset_t * pollset,
                                         const apr_pollfd_t * descriptor)
 {
-    apr_uint32_t i;
+    const apr_socket_t *s = descriptor->desc.s;
+    apr_pollfd_t *query_set;
+    char *disarmed;
+#if APR_HAS_THREADS
+    apr_uint64_t *arm_seq;
+#endif
+    apr_uint32_t nelts, i, j, dst;
     apr_os_sock_t fd;
     apr_status_t rv;
 
@@ -355,38 +373,53 @@ static apr_status_t impl_pollset_remove(apr_pollset_t * pollset,
 
     pollset_lock(pollset);
 
-    for (i = 0; i < pollset->nelts; i++) {
-        if (descriptor->desc.s == pollset->p->query_set[i].desc.s) {
-            /* Found an instance of the fd: remove this and any other copies */
-            apr_uint32_t dst = i;
+    query_set = pollset->p->query_set;
+    nelts = pollset->nelts;
+    for (i = 0; i < nelts && query_set[i].desc.s != s; i++) {
+        continue;
+    }
+    if (i == nelts) {
+        pollset_unlock(pollset);
+        return APR_NOTFOUND;
+    }
+
+    /* Found an instance of the fd: remove this and any other copies, moving
+     * each run of the other descriptors in every array at once.
+     */
+    disarmed = pollset->p->disarmed;
 #if APR_HAS_THREADS
-            pollset->p->nremovals++;
+    arm_seq = pollset->p->arm_seq;
+    pollset->p->nremovals++;
 #endif
-            apr_uint32_t old_nelts = pollset->nelts;
-            pollset->nelts--;
-            for (i++; i < old_nelts; i++) {
-                if (descriptor->desc.s == pollset->p->query_set[i].desc.s) {
-                    pollset->nelts--;
-                }
-                else {
-                    pollset->p->query_set[dst] = pollset->p->query_set[i];
-                    pollset->p->disarmed[dst] = pollset->p->disarmed[i];
-                    dst++;
-                }
-            }
-            FD_CLR(fd, &(pollset->p->readset));
-            FD_CLR(fd, &(pollset->p->writeset));
-            FD_CLR(fd, &(pollset->p->exceptset));
-            if (((int) fd == pollset->p->maxfd) && (pollset->p->maxfd > 0)) {
-                pollset->p->maxfd--;
-            }
-            pollset_unlock(pollset);
-            return APR_SUCCESS;
+    for (dst = i; i < nelts; i = j) {
+        apr_uint32_t n;
+
+        for (j = ++i; j < nelts && query_set[j].desc.s != s; j++) {
+            continue;
         }
+        if ((n = j - i) == 0) {
+            continue;
+        }
+        memmove(&query_set[dst], &query_set[i], n * sizeof(*query_set));
+        memmove(&disarmed[dst], &disarmed[i], n * sizeof(*disarmed));
+#if APR_HAS_THREADS
+        if (arm_seq) {
+            memmove(&arm_seq[dst], &arm_seq[i], n * sizeof(*arm_seq));
+        }
+#endif
+        dst += n;
+    }
+    pollset->nelts = dst;
+
+    FD_CLR(fd, &(pollset->p->readset));
+    FD_CLR(fd, &(pollset->p->writeset));
+    FD_CLR(fd, &(pollset->p->exceptset));
+    if (((int) fd == pollset->p->maxfd) && (pollset->p->maxfd > 0)) {
+        pollset->p->maxfd--;
     }
 
     pollset_unlock(pollset);
-    return APR_NOTFOUND;
+    return APR_SUCCESS;
 }
 
 static int do_select(int maxfd, fd_set *readset, fd_set *writeset,
@@ -419,17 +452,35 @@ static int do_select(int maxfd, fd_set *readset, fd_set *writeset,
     return select(maxfd + 1, readset, writeset, exceptset, tvptr);
 }
 
+/* Whether the descriptor at index k in the pollset was added (or re-armed)
+ * after the copies selected were taken (narms then): the events selected for
+ * its fd may be another descriptor's (removed and closed meanwhile, the fd
+ * reused) or consumed already (returned by another thread, then re-armed),
+ * so it's left armed for the next call.  With the pollset locked.
+ */
+static APR_INLINE int added_since(apr_pollset_t *pollset, apr_int32_t k,
+                                  apr_uint64_t narms)
+{
+#if APR_HAS_THREADS
+    return pollset->p->arm_seq && pollset->p->arm_seq[k] > narms;
+#else
+    return 0;
+#endif
+}
+
 /* Fill in the results (at most max) from the selected sets for the nelts
- * descriptors of query (the pollset's own query_set or a copy of it): the
- * descriptors still in the pollset (and still armed for APR_POLLONESHOT
+ * descriptors of query (the pollset's own query_set or a copy of it, the
+ * sets copied when the pollset's narms was narms): the descriptors still in
+ * the pollset and not added since (and still armed for APR_POLLONESHOT
  * ones, disarmed then); the wakeup pipe drained and *woken set if woken is
  * not NULL (else skipped, not drained). With the pollset locked.
  */
 static apr_int32_t get_results(apr_pollset_t *pollset,
                                fd_set *readset, fd_set *writeset,
                                fd_set *exceptset, apr_pollfd_t *query,
-                               apr_uint32_t nelts, int *woken,
-                               apr_pollfd_t *results, apr_int32_t max)
+                               apr_uint32_t nelts, apr_uint64_t narms,
+                               int *woken, apr_pollfd_t *results,
+                               apr_int32_t max)
 {
     apr_uint32_t i;
     apr_int32_t j, k;
@@ -447,6 +498,9 @@ static apr_int32_t get_results(apr_pollset_t *pollset,
         }
         else if ((k = find_desc(pollset, &query[i], i)) < 0) {
             continue; /* removed meanwhile */
+        }
+        if (added_since(pollset, k, narms)) {
+            continue; /* added again meanwhile */
         }
         if (get_desc_fd(&pollset->p->query_set[k], &fd) != APR_SUCCESS) {
             continue;
@@ -516,6 +570,7 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
     apr_uint32_t nelts;
     apr_status_t rv = APR_SUCCESS;
     apr_uint32_t nremovals = 0;
+    apr_uint64_t narms = 0;
 
     *num = 0;
 
@@ -531,6 +586,7 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
         memcpy(query, pollset->p->query_set, nelts * sizeof(*query));
         pollset->p->polling++;
         nremovals = pollset->p->nremovals;
+        narms = pollset->p->narms;
     }
 #endif
     pollset_unlock(pollset);
@@ -553,8 +609,8 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
         int woken = 0;
 
         *num = get_results(pollset, &readset, &writeset, &exceptset,
-                           query, nelts, &woken, pollset->p->result_set,
-                           nelts);
+                           query, nelts, narms, &woken,
+                           pollset->p->result_set, nelts);
         if (descriptors) {
             *descriptors = pollset->p->result_set;
         }
@@ -580,6 +636,7 @@ static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
     int rs, maxfd;
     apr_status_t rv;
     apr_uint32_t nremovals = 0;
+    apr_uint64_t narms = 0;
 
     pollset_lock(pollset);
     maxfd = pollset->p->maxfd;
@@ -589,6 +646,7 @@ static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
 #if APR_HAS_THREADS
     pollset->p->polling++;
     nremovals = pollset->p->nremovals;
+    narms = pollset->p->narms;
 #endif
     pollset_unlock(pollset);
 
@@ -607,12 +665,13 @@ static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
     else {
         int woken = 0;
 
-        /* The descriptors still in the pollset (a removed one isn't, one
-         * added meanwhile is returned if its fd was polled ready)
+        /* The descriptors still in the pollset and not added since (a
+         * removed one isn't, one added meanwhile is selected by the next
+         * call)
          */
         *num = get_results(pollset, &readset, &writeset, &exceptset,
-                           pollset->p->query_set, pollset->nelts, &woken,
-                           poller->results, poller->max);
+                           pollset->p->query_set, pollset->nelts, narms,
+                           &woken, poller->results, poller->max);
         /* EINTR for the wakeup alone, SUCCESS with no descriptor for the
          * events consumed here
          */
