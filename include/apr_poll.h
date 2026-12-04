@@ -178,7 +178,10 @@ APR_DECLARE(apr_status_t) apr_pollset_create(apr_pollset_t **pollset,
  * @param flags Optional flags to modify the operation of the pollset.
  * @param method Poll method to use. See #apr_pollset_method_e.  If this
  *         method cannot be used, the default method will be used unless the
- *         APR_POLLSET_NODEFAULT flag has been specified.
+ *         APR_POLLSET_NODEFAULT flag has been specified.  If the default
+ *         method is not implemented at run time (APR_ENOTIMPL), the poll
+ *         method is used where available, unless an explicit method was
+ *         asked with APR_POLLSET_NODEFAULT.
  *
  * @remark If flags contains APR_POLLSET_THREADSAFE, then a pollset is
  *         created on which it is safe to make concurrent calls to
