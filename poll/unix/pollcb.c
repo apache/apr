@@ -23,7 +23,6 @@
 #include "apr_poll.h"
 #include "apr_time.h"
 #include "apr_portable.h"
-#include "apr_atomic.h"
 #include "apr_arch_file_io.h"
 #include "apr_arch_networkio.h"
 #include "apr_arch_poll_private.h"
@@ -40,6 +39,9 @@ extern const apr_pollcb_provider_t *apr_pollcb_provider_epoll;
 #endif
 #if defined(HAVE_POLL)
 extern const apr_pollcb_provider_t *apr_pollcb_provider_poll;
+#endif
+#if defined(WIN32)
+extern const apr_pollcb_provider_t *apr_pollcb_provider_iocp;
 #endif
 
 static const apr_pollcb_provider_t *pollcb_provider(apr_pollset_method_e method)
@@ -66,6 +68,11 @@ static const apr_pollcb_provider_t *pollcb_provider(apr_pollset_method_e method)
             provider = apr_pollcb_provider_poll;
 #endif
         break;
+        case APR_POLLSET_IOCP:
+#if defined(WIN32)
+            provider = apr_pollcb_provider_iocp;
+#endif
+        break;
         case APR_POLLSET_SELECT:
         case APR_POLLSET_AIO_MSGQ:
         case APR_POLLSET_DEFAULT:
@@ -80,13 +87,6 @@ static apr_status_t pollcb_cleanup(void *p)
 
     if (pollcb->provider->cleanup) {
         (*pollcb->provider->cleanup)(pollcb);
-    }
-    if (pollcb->flags & APR_POLLSET_WAKEABLE) {
-#if WAKEUP_USES_PIPE
-        apr_poll_close_wakeup_pipe(pollcb->wakeup_pipe);
-#else
-        apr_poll_close_wakeup_socket(pollcb->wakeup_socket);
-#endif
     }
 
     return APR_SUCCESS;
@@ -103,17 +103,6 @@ APR_DECLARE(apr_status_t) apr_pollcb_create_ex(apr_pollcb_t **ret_pollcb,
     const apr_pollcb_provider_t *provider = NULL;
 
     *ret_pollcb = NULL;
-
- #ifdef WIN32
-    /* This will work only if ws2_32.dll has WSAPoll funtion.
-     * We could check the presence of the function here,
-     * but someone might implement other pollcb method in
-     * the future.
-     */
-    if (method == APR_POLLSET_DEFAULT) {
-        method = APR_POLLSET_POLL;
-    }
- #endif
 
     if (method == APR_POLLSET_DEFAULT)
         method = pollset_default_method;
@@ -166,30 +155,10 @@ APR_DECLARE(apr_status_t) apr_pollcb_create_ex(apr_pollcb_t **ret_pollcb,
         return rv;
     }
 
-    if (flags & APR_POLLSET_WAKEABLE) {
-#if WAKEUP_USES_PIPE
-        /* Create wakeup pipe */
-        if ((rv = apr_poll_create_wakeup_pipe(pollcb->pool, &pollcb->wakeup_pfd,
-                                              pollcb->wakeup_pipe))
-            != APR_SUCCESS) {
-            return rv;
-        }
-#else
-        /* Create wakeup socket */
-        if ((rv = apr_poll_create_wakeup_socket(pollcb->pool, &pollcb->wakeup_pfd,
-                                                pollcb->wakeup_socket))
-            != APR_SUCCESS) {
-            return rv;
-        }
-#endif
-
-        if ((rv = apr_pollcb_add(pollcb, &pollcb->wakeup_pfd)) != APR_SUCCESS) {
-            return rv;
-        }
-    }
-    if ((flags & APR_POLLSET_WAKEABLE) || provider->cleanup)
+    if (provider->cleanup) {
         apr_pool_cleanup_register(p, pollcb, pollcb_cleanup,
                                   apr_pool_cleanup_null);
+    }
 
     *ret_pollcb = pollcb;
     return APR_SUCCESS;
@@ -236,19 +205,7 @@ APR_DECLARE(apr_status_t) apr_pollcb_poll(apr_pollcb_t *pollcb,
 
 APR_DECLARE(apr_status_t) apr_pollcb_wakeup(apr_pollcb_t *pollcb)
 {
-    if (!(pollcb->flags & APR_POLLSET_WAKEABLE))
-        return APR_EINIT;
-
-    if (apr_atomic_cas32(&pollcb->wakeup_set, 1, 0) == 0) {
-#if WAKEUP_USES_PIPE
-        return apr_file_putc(1, pollcb->wakeup_pipe[1]);
-#else
-        apr_size_t len = 1;
-        return apr_socket_send(pollcb->wakeup_socket[1], "\1", &len);
-#endif
-    }
-
-    return APR_SUCCESS;
+    return (*pollcb->provider->wakeup)(pollcb);
 }
 
 APR_DECLARE(const char *) apr_pollcb_method_name(apr_pollcb_t *pollcb)

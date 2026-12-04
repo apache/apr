@@ -56,6 +56,9 @@
 #elif defined(HAVE_AIO_MSGQ)
 #define POLLSET_USES_AIO_MSGQ
 #define POLLSET_DEFAULT_METHOD APR_POLLSET_AIO_MSGQ
+#elif defined(WIN32)
+#define POLLSET_USES_IOCP
+#define POLLSET_DEFAULT_METHOD APR_POLLSET_IOCP
 #elif defined(HAVE_POLL)
 #define POLLSET_USES_POLL
 #define POLLSET_DEFAULT_METHOD APR_POLLSET_POLL
@@ -66,8 +69,6 @@
 
 #ifdef WIN32
 #define POLL_USES_SELECT
-#undef POLLSET_DEFAULT_METHOD
-#define POLLSET_DEFAULT_METHOD APR_POLLSET_SELECT
 #else
 #ifdef HAVE_POLL
 #define POLL_USES_POLL
@@ -82,7 +83,7 @@
 #define WAKEUP_USES_PIPE 1
 #endif
 
-#if defined(POLLSET_USES_KQUEUE) || defined(POLLSET_USES_EPOLL) || defined(POLLSET_USES_PORT) || defined(POLLSET_USES_AIO_MSGQ)
+#if defined(POLLSET_USES_KQUEUE) || defined(POLLSET_USES_EPOLL) || defined(POLLSET_USES_PORT) || defined(POLLSET_USES_AIO_MSGQ) || defined(POLLSET_USES_IOCP)
 
 #include "apr_ring.h"
 
@@ -189,6 +190,9 @@ typedef union {
 #if defined(HAVE_POLL)
     struct pollfd *ps;
 #endif
+#ifdef WIN32
+    struct apr_pollcb_iocp_t *iocp;
+#endif
     void *undef;
 } apr_pollcb_pset;
 
@@ -223,6 +227,7 @@ struct apr_pollset_provider_t {
     apr_status_t (*add)(apr_pollset_t *, const apr_pollfd_t *);
     apr_status_t (*remove)(apr_pollset_t *, const apr_pollfd_t *);
     apr_status_t (*poll)(apr_pollset_t *, apr_interval_time_t, apr_int32_t *, const apr_pollfd_t **);
+    apr_status_t (*wakeup)(apr_pollset_t *);
     /* NOCOPY pollsets only, poller_poll NULL if not supported (APR_ENOTIMPL),
      * poller_create NULL if the poller needs no buffer
      */
@@ -240,6 +245,7 @@ struct apr_pollcb_provider_t {
     apr_status_t (*add)(apr_pollcb_t *, apr_pollfd_t *);
     apr_status_t (*remove)(apr_pollcb_t *, apr_pollfd_t *);
     apr_status_t (*poll)(apr_pollcb_t *, apr_interval_time_t, apr_pollcb_cb_t, void *);
+    apr_status_t (*wakeup)(apr_pollcb_t *);
     apr_status_t (*cleanup)(apr_pollcb_t *);
     const char *name;
     apr_poll_method_e method;

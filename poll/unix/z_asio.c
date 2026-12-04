@@ -37,6 +37,7 @@
 #include "apr_poll.h"
 #include "apr_time.h"
 #include "apr_portable.h"
+#include "apr_atomic.h"
 #include "apr_arch_inherit.h"
 #include "apr_arch_file_io.h"
 #include "apr_arch_networkio.h"
@@ -889,6 +890,36 @@ static void asio_reissue(asio_elem_t *elem)
     }
 }
 
+static apr_status_t impl_pollset_wakeup(apr_pollset_t *pollset)
+{
+    if (!(pollset->flags & APR_POLLSET_WAKEABLE))
+        return APR_EINIT;
+
+    if (apr_atomic_cas32(&pollset->wakeup_set, 1, 0) == 0) {
+        return apr_file_putc(1, pollset->wakeup_pipe[1]);
+    }
+
+    return APR_SUCCESS;
+}
+
+static apr_status_t impl_pollset_cleanup(apr_pollset_t *pollset)
+{
+    DBG_BUFF
+    int rv;
+
+    DBG(4, "entered\n");
+    if (pollset->flags & APR_POLLSET_THREADSAFE) {
+        rv = msgctl(pollset->p->msg_q, IPC_RMID, NULL);
+        DBG1(4, "asio_pollset_cleanup: msgctl(IPC_RMID) returned %d\n", rv);
+    }
+
+    if (pollset->flags & APR_POLLSET_WAKEABLE) {
+        apr_poll_close_wakeup_pipe(pollset->wakeup_pipe);
+    }
+
+    return rv;
+}
+
 /* apr_pollset_poller_poll(): msgrcv() delivers each completion to a single
  * thread, so the pollers wait in msgrcv() without the ring lock, then handle
  * what they received with it held: the results copied (the wakeup pipe
@@ -990,6 +1021,7 @@ static const apr_pollset_provider_t impl = {
     asio_pollset_add,
     asio_pollset_remove,
     asio_pollset_poll,
+    impl_pollset_wakeup,
     NULL,
     asio_pollset_poller_poll,
     asio_pollset_cleanup,

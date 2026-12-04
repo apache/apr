@@ -156,12 +156,6 @@ static apr_status_t call_port_getn(int port, port_event_t list[],
     return rv;
 }
 
-static apr_status_t impl_pollset_cleanup(apr_pollset_t *pollset)
-{
-    close(pollset->p->port_fd);
-    return APR_SUCCESS;
-}
-
 static apr_status_t impl_pollset_create(apr_pollset_t *pollset,
                                              apr_uint32_t size,
                                              apr_pool_t *p,
@@ -587,6 +581,29 @@ static apr_status_t impl_pollset_poller_create(apr_pollset_poller_t *poller,
     return APR_SUCCESS;
 }
 
+static apr_status_t impl_pollset_wakeup(apr_pollset_t *pollset)
+{
+    if (!(pollset->flags & APR_POLLSET_WAKEABLE))
+        return APR_EINIT;
+
+    if (apr_atomic_cas32(&pollset->wakeup_set, 1, 0) == 0) {
+        return apr_file_putc(1, pollset->wakeup_pipe[1]);
+    }
+
+    return APR_SUCCESS;
+}
+
+static apr_status_t impl_pollset_cleanup(apr_pollset_t *pollset)
+{
+    close(pollset->p->port_fd);
+
+    if (pollset->flags & APR_POLLSET_WAKEABLE) {
+        apr_poll_close_wakeup_pipe(pollset->wakeup_pipe);
+    }
+
+    return APR_SUCCESS;
+}
+
 static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
                                              apr_interval_time_t timeout,
                                              apr_int32_t *num)
@@ -657,6 +674,7 @@ static const apr_pollset_provider_t impl = {
     impl_pollset_add,
     impl_pollset_remove,
     impl_pollset_poll,
+    impl_pollset_wakeup,
     impl_pollset_poller_create,
     impl_pollset_poller_poll,
     impl_pollset_cleanup,
@@ -666,12 +684,6 @@ static const apr_pollset_provider_t impl = {
 };
 
 const apr_pollset_provider_t *apr_pollset_provider_port = &impl;
-
-static apr_status_t impl_pollcb_cleanup(apr_pollcb_t *pollcb)
-{
-    close(pollcb->fd);
-    return APR_SUCCESS;
-}
 
 static apr_status_t impl_pollcb_create(apr_pollcb_t *pollcb,
                                        apr_uint32_t size,
@@ -782,11 +794,35 @@ static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
     return rv;
 }
 
+static apr_status_t impl_pollcb_wakeup(apr_pollcb_t *pollcb)
+{
+    if (!(pollcb->flags & APR_POLLSET_WAKEABLE))
+        return APR_EINIT;
+
+    if (apr_atomic_cas32(&pollcb->wakeup_set, 1, 0) == 0) {
+        return apr_file_putc(1, pollcb->wakeup_pipe[1]);
+    }
+
+    return APR_SUCCESS;
+}
+
+static apr_status_t impl_pollcb_cleanup(apr_pollcb_t *pollcb)
+{
+    close(pollcb->fd);
+
+    if (pollcb->flags & APR_POLLSET_WAKEABLE) {
+        apr_poll_close_wakeup_pipe(pollcb->wakeup_pipe);
+    }
+
+    return APR_SUCCESS;
+}
+
 static const apr_pollcb_provider_t impl_cb = {
     impl_pollcb_create,
     impl_pollcb_add,
     impl_pollcb_remove,
     impl_pollcb_poll,
+    impl_pollcb_wakeup,
     impl_pollcb_cleanup,
     "port",
     APR_POLLSET_PORT,

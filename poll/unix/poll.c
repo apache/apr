@@ -18,6 +18,7 @@
 #include "apr_poll.h"
 #include "apr_time.h"
 #include "apr_portable.h"
+#include "apr_atomic.h"
 #include "apr_arch_file_io.h"
 #include "apr_arch_networkio.h"
 #include "apr_arch_misc.h"
@@ -272,6 +273,30 @@ static apr_status_t impl_pollset_create(apr_pollset_t *pollset,
         pollset->p->poll_query = apr_palloc(p, size * sizeof(apr_pollfd_t));
     }
 #endif
+
+    if (flags & APR_POLLSET_WAKEABLE) {
+
+        apr_status_t rv;
+
+#if WAKEUP_USES_PIPE
+        /* Create wakeup pipe */
+        if ((rv = apr_poll_create_wakeup_pipe(pollset->pool, &pollset->wakeup_pfd,
+                                              pollset->wakeup_pipe))
+                != APR_SUCCESS) {
+            return rv;
+        }
+#else
+        /* Create wakeup socket */
+        if ((rv = apr_poll_create_wakeup_socket(pollset->pool, &pollset->wakeup_pfd,
+                                                pollset->wakeup_socket))
+            != APR_SUCCESS) {
+            return rv;
+        }
+#endif
+        if ((rv = apr_pollset_add(pollset, &pollset->wakeup_pfd)) != APR_SUCCESS) {
+            return rv;
+        }
+    }
 
     return APR_SUCCESS;
 }
@@ -609,6 +634,36 @@ static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
     return (j || !woken) ? APR_SUCCESS : APR_EINTR;
 }
 
+static apr_status_t impl_pollset_wakeup(apr_pollset_t *pollset)
+{
+    if (!(pollset->flags & APR_POLLSET_WAKEABLE))
+        return APR_EINIT;
+
+    if (apr_atomic_cas32(&pollset->wakeup_set, 1, 0) == 0) {
+#if WAKEUP_USES_PIPE
+        return apr_file_putc(1, pollset->wakeup_pipe[1]);
+#else
+        apr_size_t len = 1;
+        return apr_socket_send(pollset->wakeup_socket[1], "\1", &len);
+#endif
+    }
+
+    return APR_SUCCESS;
+}
+
+static apr_status_t impl_pollset_cleanup(apr_pollset_t *pollset)
+{
+    if (pollset->flags & APR_POLLSET_WAKEABLE) {
+#if WAKEUP_USES_PIPE
+        apr_poll_close_wakeup_pipe(pollset->wakeup_pipe);
+#else
+        apr_poll_close_wakeup_socket(pollset->wakeup_socket);
+#endif
+    }
+
+    return APR_SUCCESS;
+}
+
 /* The reqevents honored (apr_poll_method_options()) */
 #ifdef POLLRDHUP
 #define POLL_OPTIONS_RDHUP APR_POLLRDHUP
@@ -623,9 +678,10 @@ static const apr_pollset_provider_t impl = {
     impl_pollset_add,
     impl_pollset_remove,
     impl_pollset_poll,
+    impl_pollset_wakeup,
     impl_pollset_poller_create,
     impl_pollset_poller_poll,
-    NULL,
+    impl_pollset_cleanup,
     "poll",
     APR_POLLSET_POLL,
     POLL_OPTIONS
@@ -648,6 +704,31 @@ static apr_status_t impl_pollcb_create(apr_pollcb_t *pollcb,
 
     pollcb->pollset.ps = apr_palloc(p, size * sizeof(struct pollfd));
     pollcb->copyset = apr_palloc(p, size * sizeof(apr_pollfd_t *));
+
+    if (flags & APR_POLLSET_WAKEABLE) {
+
+        apr_status_t rv;
+
+#if WAKEUP_USES_PIPE
+        /* Create wakeup pipe */
+        if ((rv = apr_poll_create_wakeup_pipe(pollcb->pool, &pollcb->wakeup_pfd,
+                                              pollcb->wakeup_pipe))
+            != APR_SUCCESS) {
+            return rv;
+        }
+#else
+        /* Create wakeup socket */
+        if ((rv = apr_poll_create_wakeup_socket(pollcb->pool, &pollcb->wakeup_pfd,
+                                                pollcb->wakeup_socket))
+            != APR_SUCCESS) {
+            return rv;
+        }
+#endif
+
+        if ((rv = apr_pollcb_add(pollcb, &pollcb->wakeup_pfd)) != APR_SUCCESS) {
+            return rv;
+        }
+    }
 
     return APR_SUCCESS;
 #endif
@@ -763,12 +844,43 @@ static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
     return rv;
 }
 
+static apr_status_t impl_pollcb_wakeup(apr_pollcb_t *pollcb)
+{
+    if (!(pollcb->flags & APR_POLLSET_WAKEABLE))
+        return APR_EINIT;
+
+    if (apr_atomic_cas32(&pollcb->wakeup_set, 1, 0) == 0) {
+#if WAKEUP_USES_PIPE
+        return apr_file_putc(1, pollcb->wakeup_pipe[1]);
+#else
+        apr_size_t len = 1;
+        return apr_socket_send(pollcb->wakeup_socket[1], "\1", &len);
+#endif
+    }
+
+    return APR_SUCCESS;
+}
+
+static apr_status_t impl_pollcb_cleanup(apr_pollcb_t *pollcb)
+{
+    if (pollcb->flags & APR_POLLSET_WAKEABLE) {
+#if WAKEUP_USES_PIPE
+        apr_poll_close_wakeup_pipe(pollcb->wakeup_pipe);
+#else
+        apr_poll_close_wakeup_socket(pollcb->wakeup_socket);
+#endif
+    }
+
+    return APR_SUCCESS;
+}
+
 static const apr_pollcb_provider_t impl_cb = {
     impl_pollcb_create,
     impl_pollcb_add,
     impl_pollcb_remove,
     impl_pollcb_poll,
-    NULL,
+    impl_pollcb_wakeup,
+    impl_pollcb_cleanup,
     "poll",
     APR_POLLSET_POLL,
     POLL_OPTIONS
