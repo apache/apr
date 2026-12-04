@@ -852,8 +852,11 @@ static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
     return rv;
 }
 
-/* The reqevents honored (apr_poll_method_options()) */
-#ifdef POLLRDHUP
+/* The reqevents honored (apr_poll_method_options()).  illumos defines
+ * POLLRDHUP for its epoll emulation, but its poll() doesn't report it for a
+ * socket whose peer shut down its writing side.
+ */
+#if defined(POLLRDHUP) && !defined(__sun)
 #define POLL_OPTIONS_RDHUP APR_POLLRDHUP
 #else
 #define POLL_OPTIONS_RDHUP 0
