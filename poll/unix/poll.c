@@ -22,11 +22,14 @@
 #include "apr_arch_networkio.h"
 #include "apr_arch_misc.h"
 #include "apr_arch_poll_private.h"
+#include "apr_thread_cond.h"
 
 #define APR_WANT_MEMFUNC
 #include "apr_want.h"
 
 #if defined(HAVE_POLL)
+
+#include "apr_arch_poll_copy.h"
 
 #ifdef HAVE_ALLOCA_H
 #include <alloca.h>
@@ -217,10 +220,11 @@ struct poll_set_t {
     struct pollfd *pollset;
     apr_pollfd_t *query_set;
     apr_pollfd_t **desc_set;        /* the pollcb's, else NULL */
-    /* When each descriptor was last added (or re-armed): the value of narms
-     * then (incremented by each add, 64-bit so that it never wraps), so that
-     * a poll of a copy skips the ones added after the copy was taken.  NULL
-     * if the set is not locked.
+    /* The value of narms when each descriptor was last added or re-armed.
+     * Each add increments narms, 64-bit so that it never wraps.  A poll of a
+     * copy skips the descriptors added after the copy was taken, and the
+     * pollcb calls back only those still holding the stamp they were
+     * reported with.  NULL if the set is neither locked nor a pollcb's.
      */
     apr_uint64_t *arm_seq;
     apr_uint64_t narms;
@@ -278,6 +282,9 @@ static apr_status_t poll_set_create(poll_set_t **ret_set, apr_uint32_t size,
     if (descs) {
         set->desc_set = apr_palloc(p, size * sizeof(apr_pollfd_t *));
     }
+    if (descs || locked) {
+        set->arm_seq = apr_palloc(p, size * sizeof(apr_uint64_t));
+    }
     set->wakeup_pfd = wakeup_pfd;
 #if APR_HAS_THREADS
     if (locked) {
@@ -289,7 +296,6 @@ static apr_status_t poll_set_create(poll_set_t **ret_set, apr_uint32_t size,
         }
         set->poll_set = apr_palloc(p, size * sizeof(struct pollfd));
         set->poll_query = apr_palloc(p, size * sizeof(apr_pollfd_t));
-        set->arm_seq = apr_palloc(p, size * sizeof(apr_uint64_t));
     }
 #endif
 
@@ -549,9 +555,6 @@ static apr_int32_t poll_set_next(poll_set_t *set, poll_set_ready_t *r)
         apr_uint32_t i = r->i++;
         apr_int32_t k;
 
-        if (r->query == set->query_set && i >= set->nelts) {
-            break; /* the set itself polled, shrunk since (a pollcb's) */
-        }
         if (r->fds[i].revents == 0 || r->fds[i].fd == DISARMED_FD) {
             continue; /* not ready, or disarmed */
         }
@@ -810,41 +813,95 @@ static const apr_pollset_provider_t impl = {
 
 const apr_pollset_provider_t *apr_pollset_provider_poll = &impl;
 
-/* Poll method pollcb.
- * This is probably usable only for WIN32 having WSAPoll
+/* The pollcb's set is always locked, so adds and removes may come from any
+ * thread, and it polls a copy of its descriptors.  None of this applies
+ * without APR_HAS_THREADS.  The ready descriptors are collected first, with
+ * the stamp of their add.  They are then called back without the lock, each
+ * only if the set still holds that stamp.  So a descriptor removed or added
+ * again since it was reported is not called back with that report.  The
+ * caller's apr_pollfd_t is never read once removed.
  */
+struct poll_cb_t {
+    poll_set_t *set;            /* its lock for copy too */
+    pollcb_copy_t copy;         /* the batch and the callback's mark */
+};
+
+/* After a callback's error, re-arm the APR_POLLONESHOT descriptor of the
+ * result res not called back, if the set still holds its add.  This report
+ * disarmed it, so it would not be reported again otherwise.  The other
+ * descriptors are level-triggered.
+ */
+static void poll_cb_rearm(poll_cb_t *cb, const pollcb_copy_result_t *res)
+{
+    poll_set_t *set = cb->set;
+    apr_int32_t k = pollcb_copy_find(set->arm_seq, set->nelts, res);
+
+    if (k >= 0 && (set->query_set[k].reqevents & APR_POLLONESHOT)) {
+        poll_set_fd(&set->query_set[k], &set->pollset[k].fd);
+    }
+}
+
 static apr_status_t impl_pollcb_create(apr_pollcb_t *pollcb,
                                        apr_uint32_t size,
                                        apr_pool_t *p,
                                        apr_uint32_t flags)
 {
-#if APR_HAS_THREADS
-    return APR_ENOTIMPL;
-#else
-    pollcb->fd = -1;
+    poll_cb_t *cb;
+    apr_status_t rv;
 
-    return poll_set_create(&pollcb->pollset.poll, size, p,
-                           (flags & APR_POLLSET_WAKEABLE) ? &pollcb->wakeup_pfd
-                                                          : NULL,
-                           1, 0);
-#endif
+    cb = apr_pcalloc(p, sizeof(*cb));
+    /* Always locked: adds and removes may come from any thread */
+    rv = poll_set_create(&cb->set, size, p,
+                         (flags & APR_POLLSET_WAKEABLE) ? &pollcb->wakeup_pfd
+                                                        : NULL,
+                         1, 1);
+    if (rv != APR_SUCCESS) {
+        return rv;
+    }
+    rv = pollcb_copy_init(&cb->copy, size, p);
+    if (rv != APR_SUCCESS) {
+        return rv;
+    }
+    pollcb->fd = -1;
+    pollcb->pollset.poll = cb;
+
+    return APR_SUCCESS;
 }
 
 static apr_status_t impl_pollcb_add(apr_pollcb_t *pollcb,
                                     apr_pollfd_t *descriptor)
 {
+    poll_cb_t *cb = pollcb->pollset.poll;
+    apr_status_t rv;
     int wakeup;
 
-    return poll_set_add(pollcb->pollset.poll, descriptor, descriptor, &wakeup);
+    poll_set_lock(cb->set);
+    rv = poll_set_add(cb->set, descriptor, descriptor, &wakeup);
+    if (rv == APR_SUCCESS) {
+        pollcb_copy_adding(&cb->copy, descriptor->desc.s);
+    }
+    poll_set_unlock(cb->set);
+
+    if (wakeup) {
+        apr_pollcb_wakeup(pollcb);
+    }
+    return rv;
 }
 
 static apr_status_t impl_pollcb_remove(apr_pollcb_t *pollcb,
                                        apr_pollfd_t *descriptor)
 {
-    if (!poll_set_compact(pollcb->pollset.poll, descriptor->desc.s)) {
-        return APR_NOTFOUND;
-    }
-    return APR_SUCCESS;
+    poll_cb_t *cb = pollcb->pollset.poll;
+    /* Read once: the descriptor may change once its callback returns */
+    const apr_socket_t *s = descriptor->desc.s;
+    int found;
+
+    poll_set_lock(cb->set);
+    found = poll_set_compact(cb->set, s);
+    pollcb_copy_wait_called(&cb->copy, s, cb->set->lock);
+    poll_set_unlock(cb->set);
+
+    return found ? APR_SUCCESS : APR_NOTFOUND;
 }
 
 static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
@@ -852,27 +909,76 @@ static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
                                      apr_pollcb_cb_t func,
                                      void *baton)
 {
-    poll_set_t *set = pollcb->pollset.poll;
+    poll_cb_t *cb = pollcb->pollset.poll;
+    poll_set_t *set = cb->set;
     poll_set_ready_t r;
     apr_status_t rv;
+    apr_uint32_t i;
     apr_int32_t k;
+    int woken = 0;
+
+    /* Not from a callback, which would overwrite the batch being called
+     * back.
+     */
+    if (cb->copy.in_callbacks) {
+        return APR_EINVAL;
+    }
 
     rv = poll_set_poll(set, timeout, &r);
-    while (rv == APR_SUCCESS
-           && (k = poll_set_next(set, &r)) != POLL_SET_DONE) {
+    if (rv != APR_SUCCESS) {
+        poll_set_unlock(set);
+        return rv;
+    }
+
+    cb->copy.nresults = 0;
+    while ((k = poll_set_next(set, &r)) != POLL_SET_DONE) {
+        if (k == POLL_SET_WAKEUP) {
+            /* APR_EINTR once the batch is called back, else (a callback's
+             * error) the wakeup stays for the next call
+             */
+            woken = 1;
+            continue;
+        }
+        pollcb_copy_collect(&cb->copy, set->arm_seq[k], k, r.rtnevents);
+    }
+
+    cb->copy.in_callbacks = 1;
+
+    for (i = 0; i < cb->copy.nresults; i++) {
+        const pollcb_copy_result_t *res = &cb->copy.results[i];
+        const apr_socket_t *s;
         apr_pollfd_t *pollfd;
 
-        if (k == POLL_SET_WAKEUP) {
-            pollcb_drain_wakeup(pollcb);
-            rv = APR_EINTR;
-            break;
+        if ((k = pollcb_copy_find(set->arm_seq, set->nelts, res)) < 0) {
+            continue; /* removed or added again since */
         }
         pollfd = set->desc_set[k];
-        pollfd->rtnevents = r.rtnevents;
-        rv = func(baton, pollfd);
-    }
-    poll_set_unlock(set);
+        pollfd->rtnevents = res->rtnevents;
+        pollcb_copy_calling(&cb->copy, set->query_set[k].desc.s);
 
+        poll_set_unlock(set);
+        rv = func(baton, pollfd);
+        poll_set_lock(set);
+
+        if ((s = pollcb_copy_called(&cb->copy)) != NULL) {
+            poll_set_compact(set, s);
+        }
+        if (rv != APR_SUCCESS) {
+            /* The rest of the batch is for the next call */
+            while (++i < cb->copy.nresults) {
+                poll_cb_rearm(cb, &cb->copy.results[i]);
+            }
+            break;
+        }
+    }
+
+    poll_set_unlock(set);
+    cb->copy.in_callbacks = 0;
+
+    if (woken && rv == APR_SUCCESS) {
+        pollcb_drain_wakeup(pollcb);
+        rv = APR_EINTR;
+    }
     return rv;
 }
 

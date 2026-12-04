@@ -470,8 +470,8 @@ typedef struct apr_pollcb_t apr_pollcb_t;
  * @remark apr_pollcb_add() and apr_pollcb_remove() may be called from any
  *         thread, also during apr_pollcb_poll(); APR_POLLSET_THREADSAFE is
  *         implied.  apr_pollcb_poll() is called by one thread at a time.
- * @remark The callback guarantees below hold with the epoll, kqueue and port
- *         methods for now.
+ * @remark The callback guarantees below hold with the epoll, kqueue, port and
+ *         poll methods for now.
  */
 APR_DECLARE(apr_status_t) apr_pollcb_create(apr_pollcb_t **pollcb,
                                             apr_uint32_t size,
