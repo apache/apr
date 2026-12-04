@@ -108,8 +108,8 @@ static apr_size_t boundary_size;
 /*
  * Allocator
  *
- * @note The max_free_index and current_free_index fields are not really
- * indices, but quantities of BOUNDARY_SIZE big memory blocks.
+ * @note The max_free_index and kept_index fields are not really indices, but
+ * quantities of BOUNDARY_SIZE big memory blocks.
  */
 
 struct apr_allocator_t {
@@ -122,10 +122,11 @@ struct apr_allocator_t {
      */
     apr_size_t        max_free_index;
     /**
-     * Memory size (in BOUNDARY_SIZE multiples) that currently must be freed
-     * before blocks are given back. Range: 0..max_free_index
+     * Total size (in BOUNDARY_SIZE multiples) of the nodes in free[]. It may
+     * be more than max_free_index if there is no limit, or if more than the
+     * limit was already kept when it was set.
      */
-    apr_size_t        current_free_index;
+    apr_size_t        kept_index;
 #if APR_HAS_THREADS
     apr_thread_mutex_t *mutex;
 #endif /* APR_HAS_THREADS */
@@ -241,11 +242,7 @@ APR_DECLARE(void) apr_allocator_max_free_set(apr_allocator_t *allocator,
     allocator_lock(allocator);
 
     max_free_index = APR_ALIGN(size, BOUNDARY_SIZE) >> BOUNDARY_INDEX;
-    allocator->current_free_index += max_free_index;
-    allocator->current_free_index -= allocator->max_free_index;
     allocator->max_free_index = max_free_index;
-    if (allocator->current_free_index > max_free_index)
-        allocator->current_free_index = max_free_index;
 
     allocator_unlock(allocator);
 }
@@ -346,9 +343,7 @@ apr_memnode_t *allocator_alloc(apr_allocator_t *allocator, apr_size_t in_size)
                 allocator->max_index = max_index;
             }
 
-            allocator->current_free_index += node->index + 1;
-            if (allocator->current_free_index > allocator->max_free_index)
-                allocator->current_free_index = allocator->max_free_index;
+            allocator->kept_index -= node->index + 1;
 
             allocator_unlock(allocator);
 
@@ -374,9 +369,7 @@ apr_memnode_t *allocator_alloc(apr_allocator_t *allocator, apr_size_t in_size)
         if (node) {
             *ref = node->next;
 
-            allocator->current_free_index += node->index + 1;
-            if (allocator->current_free_index > allocator->max_free_index)
-                allocator->current_free_index = allocator->max_free_index;
+            allocator->kept_index -= node->index + 1;
 
             allocator_unlock(allocator);
 
@@ -424,13 +417,13 @@ void allocator_free(apr_allocator_t *allocator, apr_memnode_t *node)
 {
     apr_memnode_t *next, *freelist = NULL;
     apr_size_t index, max_index;
-    apr_size_t max_free_index, current_free_index;
+    apr_size_t max_free_index, kept_index;
 
     allocator_lock(allocator);
 
     max_index = allocator->max_index;
     max_free_index = allocator->max_free_index;
-    current_free_index = allocator->current_free_index;
+    kept_index = allocator->kept_index;
 
     /* Walk the list of submitted nodes and free them one by one,
      * shoving them in the right 'size' buckets as we go.
@@ -443,7 +436,8 @@ void allocator_free(apr_allocator_t *allocator, apr_memnode_t *node)
                               (node->index+1) << BOUNDARY_INDEX);
 
         if (max_free_index != APR_ALLOCATOR_MAX_FREE_UNLIMITED
-            && index + 1 > current_free_index) {
+            && (kept_index >= max_free_index
+                || index + 1 > max_free_index - kept_index)) {
             node->next = freelist;
             freelist = node;
         }
@@ -456,10 +450,7 @@ void allocator_free(apr_allocator_t *allocator, apr_memnode_t *node)
                 max_index = index;
             }
             allocator->free[index] = node;
-            if (current_free_index >= index + 1)
-                current_free_index -= index + 1;
-            else
-                current_free_index = 0;
+            kept_index += index + 1;
         }
         else {
             /* This node is too large to keep in a specific size bucket,
@@ -467,15 +458,12 @@ void allocator_free(apr_allocator_t *allocator, apr_memnode_t *node)
              */
             node->next = allocator->free[MAX_INDEX];
             allocator->free[MAX_INDEX] = node;
-            if (current_free_index >= index + 1)
-                current_free_index -= index + 1;
-            else
-                current_free_index = 0;
+            kept_index += index + 1;
         }
     } while ((node = next) != NULL);
 
     allocator->max_index = max_index;
-    allocator->current_free_index = current_free_index;
+    allocator->kept_index = kept_index;
 
     allocator_unlock(allocator);
 
