@@ -95,6 +95,7 @@ struct asio_elem_t
     struct pollfd               os_pfd;
     struct aiocb                a;
     asio_state_e                state;
+    int                         reported; /* returned by asio_pollset_poll() */
     struct asio_msgbuf_t        msg;
 };
 
@@ -356,6 +357,7 @@ static apr_status_t asio_pollset_add(apr_pollset_t *pollset,
         elem->os_pfd.events = get_event(descriptor->reqevents);
         if (elem->state == ASIO_DISARMED) {
             elem->state = ASIO_INIT;
+            elem->reported = 0;
             elem->a.aio_cflags &= ~AIO_OK2COMPIMD;
             if (0 != asyncio(&elem->a)) {
                 rv = errno;
@@ -374,6 +376,7 @@ static apr_status_t asio_pollset_add(apr_pollset_t *pollset,
         APR_RING_REMOVE(elem, link);
         DBG1(3, "used recycled memory at %08p\n", elem);
         elem->state = ASIO_INIT;
+        elem->reported = 0;
         elem->a.aio_cflags = 0;
     }
     else {
@@ -565,14 +568,17 @@ static apr_status_t asio_pollset_poll(apr_pollset_t *pollset,
             continue;  /* do not re-add if it has been _removed */
         }
 
-        if ((elem->pfd.reqevents & APR_POLLONESHOT)
+        if ((elem->pfd.reqevents & APR_POLLONESHOT) && elem->reported
             && elem->state != ASIO_REARMED) {
-            /* returned already, re-issued by the next add */
+            /* Returned already, so re-issued by the next add.  One beyond
+             * the results of the last poll is polled again.
+             */
             elem->state = ASIO_DISARMED;
             continue;
         }
 
         elem->state = ASIO_INIT;
+        elem->reported = 0;
         elem->a.aio_cflags     = AIO_OK2COMPIMD;
 
         if (0 != (ret = asyncio(&elem->a))) {
@@ -651,6 +657,7 @@ static apr_status_t asio_pollset_poll(apr_pollset_t *pollset,
              priv->result_set[i] = elem->pfd;
              priv->result_set[i].rtnevents
                                     = get_revent(elem->os_pfd.revents);
+             elem->reported = 1;
              (*num)++;
 
              elem = APR_RING_NEXT(elem, link);
