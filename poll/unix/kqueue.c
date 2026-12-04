@@ -443,13 +443,12 @@ static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
     if (!(pollset->flags & APR_POLLSET_NOCOPY)) {
         kqueue_set_lock(set);
 
-        if (descriptor->reqevents & (APR_POLLONESHOT | APR_POLLET)) {
-            /* A one-shot (disarmed) or edge-triggered descriptor added again
-             * is still registered, its element reused rather than leaked
-             */
-            elem = pfd_ring_take(&(pollset->p->query_ring), descriptor);
-            reused = (elem != NULL);
-        }
+        /* A descriptor added again without a remove, one-shot (disarmed),
+         * edge-triggered or one-shot before, is still registered, its
+         * element reused rather than leaked
+         */
+        elem = pfd_ring_take(&(pollset->p->query_ring), descriptor);
+        reused = (elem != NULL);
         if (!elem) {
             elem = pfd_ring_get(&(pollset->p->free_ring), pollset->pool);
         }
