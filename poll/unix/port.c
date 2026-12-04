@@ -24,6 +24,9 @@
 #include "apr_arch_networkio.h"
 #include "apr_arch_poll_private.h"
 #include "apr_arch_inherit.h"
+#if APR_HAS_THREADS
+#include "apr_thread_mutex.h"
+#endif
 
 #if defined(HAVE_PORT_CREATE)
 
@@ -63,48 +66,129 @@ static apr_int16_t get_revent(apr_int16_t event)
 }
 
 
-struct apr_pollset_private_t
-{
+/* What a pollset and a pollcb share.  It holds the event port, the rules to
+ * associate and dissociate its descriptors, the wait and the wakeup.  Each
+ * keeps its own descriptors beside it, a pollset's elements or the caller's
+ * apr_pollfd_t in the user value.
+ *
+ * A descriptor (PORT_SOURCE_FD) is dissociated from the port once
+ * port_getn() returns its event, so its owner associates it again to have it
+ * reported again.  The pollset does it with its add ring, and the pollcb
+ * after the callback.  This holds for the wakeup pipe too.
+ */
+struct port_set_t {
     int port_fd;
-    port_event_t *port_set;
-    apr_pollfd_t *result_set;
+    /* The polls' (nevents), not the pollers' */
+    port_event_t *events;
+    unsigned int nevents;
+    /* The pollset's or pollcb's wakeup pipe, NULL if not APR_POLLSET_WAKEABLE */
+    apr_file_t **wakeup_pipe;
+    volatile apr_uint32_t *wakeup_set;
 #if APR_HAS_THREADS
-    /* A thread mutex to protect operations on the rings */
-    apr_thread_mutex_t *ring_lock;
+    /* The lock of what the pollset or pollcb keeps beside the port, if it
+     * needs one, else NULL.  The port itself is thread-safe.
+     */
+    apr_thread_mutex_t *lock;
 #endif
-    /* A ring containing all of the pollfd_t that are active */
-    struct pfd_ring_t query_ring;
-    /* A ring containing the pollfd_t that will be added on the
-     * next call to apr_pollset_poll().
-     */
-    struct pfd_ring_t add_ring;
-    /* A ring of pollfd_t that have been used, and then _remove'd (or fired
-     * one-shot), recycled by the last thread holding them (each event is
-     * returned once): see release_elem() and poll_fired()
-     */
-    struct pfd_ring_t free_ring;
-    /* Removed pollfd_t that a poller might still hold (see release_elem()),
-     * per epoch: each one goes to the current epoch's dead ring, and each
-     * poller counts in the current epoch from poll_begin() to poll_end(); the
-     * other epoch's dead ring is recycled once that epoch has no poller left,
-     * then it becomes the current one (poll_end()).  Waiting for no poller at
-     * all instead might never end with several threads polling.
-     */
-    struct pfd_ring_t dead_ring[2];
-    apr_uint32_t pollers[2];
-    unsigned int epoch;
-    /* The elements of the APR_POLLONESHOT descriptors in the pollset (on the
-     * add or query ring), by descriptor, for apr_pollset_add() to reuse the
-     * element of one added again
-     */
-    apr_hash_t *oneshots;
-    /* number of threads in port_getn() (atomic, see apr_pollset_add()) */
-    volatile apr_uint32_t waiting;
 };
 
-static apr_status_t call_port_getn(int port, port_event_t list[],
-                                   unsigned int max, unsigned int *nget,
-                                   apr_interval_time_t timeout)
+#if APR_HAS_THREADS
+#define port_set_lock(set) do { \
+    if ((set)->lock) { \
+        apr_thread_mutex_lock((set)->lock); \
+    } \
+} while (0)
+#define port_set_unlock(set) do { \
+    if ((set)->lock) { \
+        apr_thread_mutex_unlock((set)->lock); \
+    } \
+} while (0)
+#else
+#define port_set_lock(set)   do { } while (0)
+#define port_set_unlock(set) do { } while (0)
+#endif
+
+/* Create the set of a pollset or a pollcb of size descriptors, with its
+ * wakeup pipe if wakeable (else NULL), and a lock if locked.
+ */
+static apr_status_t port_set_create(port_set_t **ret_set, apr_uint32_t size,
+                                    apr_pool_t *p, apr_file_t **wakeup_pipe,
+                                    volatile apr_uint32_t *wakeup_set,
+                                    int locked)
+{
+    port_set_t *set;
+    int fd, fd_flags;
+
+    fd = port_create();
+    if (fd < 0) {
+        return apr_get_netos_error();
+    }
+    if ((fd_flags = fcntl(fd, F_GETFD)) == -1
+        || fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC) == -1) {
+        apr_status_t rv = errno;
+
+        close(fd);
+        return rv;
+    }
+
+    set = apr_pcalloc(p, sizeof(*set));
+#if APR_HAS_THREADS
+    if (locked) {
+        apr_status_t rv = apr_thread_mutex_create(&set->lock,
+                                                  APR_THREAD_MUTEX_DEFAULT, p);
+        if (rv != APR_SUCCESS) {
+            close(fd);
+            return rv;
+        }
+    }
+#endif
+    set->port_fd = fd;
+    set->nevents = size;
+    set->events = apr_palloc(p, size * sizeof(port_event_t));
+    set->wakeup_pipe = wakeup_pipe;
+    set->wakeup_set = wakeup_set;
+
+    *ret_set = set;
+    return APR_SUCCESS;
+}
+
+static void port_set_cleanup(port_set_t *set)
+{
+    close(set->port_fd);
+}
+
+/* Associate fd with the port for reqevents and user, or update its events
+ * and user if it is associated already.
+ */
+static apr_status_t port_set_associate(port_set_t *set, apr_os_sock_t fd,
+                                       apr_int16_t reqevents, void *user)
+{
+    if (port_associate(set->port_fd, PORT_SOURCE_FD, fd,
+                       get_event(reqevents), user) < 0) {
+        return apr_get_netos_error();
+    }
+    return APR_SUCCESS;
+}
+
+/* Dissociate fd from the port, returning 0 or the errno.  ENOENT means that
+ * fd is not associated, either never or since port_getn() returned its
+ * event.
+ */
+static int port_set_dissociate(port_set_t *set, apr_os_sock_t fd)
+{
+    if (port_dissociate(set->port_fd, PORT_SOURCE_FD, fd) < 0) {
+        return errno;
+    }
+    return 0;
+}
+
+/* Wait for at most max events, with a timeout in microseconds, negative for
+ * none.  The events go to list and their number to *nget, else it returns
+ * APR_TIMEUP or the error.
+ */
+static apr_status_t port_set_wait(port_set_t *set, port_event_t list[],
+                                  unsigned int max, unsigned int *nget,
+                                  apr_interval_time_t timeout)
 {
     struct timespec tv, *tvptr;
     int ret;
@@ -112,11 +196,12 @@ static apr_status_t call_port_getn(int port, port_event_t list[],
 
     tvptr = poll_timespec(timeout, &tv);
 
+    *nget = 1; /* wait for one event at least */
     list[0].portev_user = (void *)-1; /* so we can double check that an
                                        * event was returned
                                        */
 
-    ret = port_getn(port, list, max, nget, tvptr);
+    ret = port_getn(set->port_fd, list, max, nget, tvptr);
     /* Note: 32-bit port_getn() on Solaris 10 x86 returns large negative
      * values instead of 0 when returning immediately.
      */
@@ -156,59 +241,82 @@ static apr_status_t call_port_getn(int port, port_event_t list[],
     return rv;
 }
 
+/* Whether the descriptor d is the wakeup pipe */
+static APR_INLINE int port_set_is_wakeup(port_set_t *set,
+                                         const apr_pollfd_t *d)
+{
+    return (set->wakeup_pipe
+            && d->desc_type == APR_POLL_FILE
+            && d->desc.f == set->wakeup_pipe[0]);
+}
+
+static APR_INLINE void port_set_drain_wakeup(port_set_t *set)
+{
+    apr_poll_drain_wakeup_pipe(set->wakeup_set, set->wakeup_pipe);
+}
+
+struct apr_pollset_private_t
+{
+    port_set_t *set;            /* its lock for the rings too */
+    apr_pollfd_t *result_set;
+    /* A ring containing all of the pollfd_t that are active */
+    struct pfd_ring_t query_ring;
+    /* A ring containing the pollfd_t that will be added on the
+     * next call to apr_pollset_poll().
+     */
+    struct pfd_ring_t add_ring;
+    /* A ring of pollfd_t that have been used, and then _remove'd (or fired
+     * one-shot), recycled by the last thread holding them (each event is
+     * returned once): see release_elem() and poll_fired()
+     */
+    struct pfd_ring_t free_ring;
+    /* Removed pollfd_t that a poller might still hold (see release_elem()),
+     * per epoch: each one goes to the current epoch's dead ring, and each
+     * poller counts in the current epoch from poll_begin() to poll_end(); the
+     * other epoch's dead ring is recycled once that epoch has no poller left,
+     * then it becomes the current one (poll_end()).  Waiting for no poller at
+     * all instead might never end with several threads polling.
+     */
+    struct pfd_ring_t dead_ring[2];
+    apr_uint32_t pollers[2];
+    unsigned int epoch;
+    /* The elements of the APR_POLLONESHOT descriptors in the pollset (on the
+     * add or query ring), by descriptor, for apr_pollset_add() to reuse the
+     * element of one added again
+     */
+    apr_hash_t *oneshots;
+    /* number of threads in port_getn() (atomic, see apr_pollset_add()) */
+    volatile apr_uint32_t waiting;
+};
+
 static apr_status_t impl_pollset_cleanup(apr_pollset_t *pollset)
 {
-    close(pollset->p->port_fd);
+    port_set_cleanup(pollset->p->set);
     return APR_SUCCESS;
 }
 
 static apr_status_t impl_pollset_create(apr_pollset_t *pollset,
-                                             apr_uint32_t size,
-                                             apr_pool_t *p,
-                                             apr_uint32_t flags)
+                                        apr_uint32_t size,
+                                        apr_pool_t *p,
+                                        apr_uint32_t flags)
 {
-    apr_status_t rv = APR_SUCCESS;
-    pollset->p = apr_pcalloc(p, sizeof(apr_pollset_private_t));
-#if APR_HAS_THREADS
-    if (flags & APR_POLLSET_THREADSAFE &&
-        ((rv = apr_thread_mutex_create(&pollset->p->ring_lock,
-                                       APR_THREAD_MUTEX_DEFAULT,
-                                       p)) != APR_SUCCESS)) {
-        pollset->p = NULL;
-        return rv;
-    }
-#else
+    apr_status_t rv;
+
+#if !APR_HAS_THREADS
     if (flags & APR_POLLSET_THREADSAFE) {
         pollset->p = NULL;
         return APR_ENOTIMPL;
     }
 #endif
-    pollset->p->port_set = apr_palloc(p, size * sizeof(port_event_t));
-
-    pollset->p->port_fd = port_create();
-
-    if (pollset->p->port_fd < 0) {
+    pollset->p = apr_pcalloc(p, sizeof(apr_pollset_private_t));
+    /* Locked for the rings */
+    rv = port_set_create(&pollset->p->set, size, p,
+                         (flags & APR_POLLSET_WAKEABLE) ? pollset->wakeup_pipe : NULL,
+                         &pollset->wakeup_set,
+                         (flags & APR_POLLSET_THREADSAFE) != 0);
+    if (rv != APR_SUCCESS) {
         pollset->p = NULL;
-        return apr_get_netos_error();
-    }
-
-    {
-        int flags;
-
-        if ((flags = fcntl(pollset->p->port_fd, F_GETFD)) == -1) {
-            rv = errno;
-            close(pollset->p->port_fd);
-            pollset->p = NULL;
-            return rv;
-        }
-
-        flags |= FD_CLOEXEC;
-        if (fcntl(pollset->p->port_fd, F_SETFD, flags) == -1) {
-            rv = errno;
-            close(pollset->p->port_fd);
-            pollset->p = NULL;
-            return rv;
-        }
+        return rv;
     }
 
     pollset->p->result_set = apr_palloc(p, size * sizeof(apr_pollfd_t));
@@ -220,7 +328,7 @@ static apr_status_t impl_pollset_create(apr_pollset_t *pollset,
     APR_RING_INIT(&pollset->p->dead_ring[1], pfd_elem_t, link);
     pollset->p->oneshots = apr_hash_make(p);
 
-    return rv;
+    return APR_SUCCESS;
 }
 
 /* With the ring lock held: recycle an element taken out of the pollset, given
@@ -265,6 +373,7 @@ static apr_status_t oneshot_readd(apr_pollset_t *pollset, pfd_elem_t *elem,
                                   const apr_pollfd_t *descriptor,
                                   apr_os_sock_t fd)
 {
+    apr_status_t rv;
     int held, err;
 
     oneshot_track(pollset, elem, 0);
@@ -278,15 +387,10 @@ static apr_status_t oneshot_readd(apr_pollset_t *pollset, pfd_elem_t *elem,
     /* Associated, or fired and held by a poller (which then keeps it in the
      * pollset, see poll_fired())
      */
-    err = 0;
-    if (port_dissociate(pollset->p->port_fd, PORT_SOURCE_FD, fd) < 0) {
-        err = errno;
-    }
+    err = port_set_dissociate(pollset->p->set, fd);
     held = (err == ENOENT || elem->rearmed);
-    if (port_associate(pollset->p->port_fd, PORT_SOURCE_FD, fd,
-                       get_event(descriptor->reqevents), elem) < 0) {
-        apr_status_t rv = apr_get_netos_error();
-
+    rv = port_set_associate(pollset->p->set, fd, descriptor->reqevents, elem);
+    if (rv != APR_SUCCESS) {
         /* Not in the pollset anymore */
         APR_RING_REMOVE(elem, link);
         release_elem(pollset, elem, held ? ENOENT : err);
@@ -303,21 +407,21 @@ static apr_status_t oneshot_readd(apr_pollset_t *pollset, pfd_elem_t *elem,
 static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
                                      const apr_pollfd_t *descriptor)
 {
+    port_set_t *set = pollset->p->set;
     apr_os_sock_t fd;
     pfd_elem_t *elem;
-    int res;
     apr_status_t rv = APR_SUCCESS;
 
     fd = poll_desc_fd(descriptor);
 
-    pollset_lock_rings();
+    port_set_lock(set);
 
     /* A one-shot descriptor added again reuses its element */
     elem = apr_hash_get(pollset->p->oneshots, &descriptor->desc.s,
                         sizeof(descriptor->desc.s));
     if (elem) {
         rv = oneshot_readd(pollset, elem, descriptor, fd);
-        pollset_unlock_rings();
+        port_set_unlock(set);
         return rv;
     }
 
@@ -331,11 +435,8 @@ static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
      * wait until the next call to apr_pollset_poll().
      */
     if (apr_atomic_read32(&pollset->p->waiting)) {
-        res = port_associate(pollset->p->port_fd, PORT_SOURCE_FD, fd,
-                             get_event(descriptor->reqevents), (void *)elem);
-
-        if (res < 0) {
-            rv = apr_get_netos_error();
+        rv = port_set_associate(set, fd, descriptor->reqevents, elem);
+        if (rv != APR_SUCCESS) {
             APR_RING_INSERT_TAIL(&(pollset->p->free_ring), elem, pfd_elem_t, link);
         }
         else {
@@ -349,7 +450,7 @@ static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
         oneshot_track(pollset, elem, 1);
     }
 
-    pollset_unlock_rings();
+    port_set_unlock(set);
 
     return rv;
 }
@@ -357,14 +458,14 @@ static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
 static apr_status_t impl_pollset_remove(apr_pollset_t *pollset,
                                         const apr_pollfd_t *descriptor)
 {
+    port_set_t *set = pollset->p->set;
     apr_os_sock_t fd;
     pfd_elem_t *ep;
     apr_status_t rv = APR_SUCCESS;
-    int res;
     int err = 0;
     int found;
 
-    pollset_lock_rings();
+    port_set_lock(set);
 
     fd = poll_desc_fd(descriptor);
 
@@ -386,16 +487,14 @@ static apr_status_t impl_pollset_remove(apr_pollset_t *pollset,
     }
 
     if (!found) {
-        res = port_dissociate(pollset->p->port_fd, PORT_SOURCE_FD, fd);
-
-        if (res < 0) {
+        err = port_set_dissociate(set, fd);
+        if (err) {
             /* The expected case for this failure is that another
              * thread's call to port_getn() returned this fd and
              * disassociated the fd from the event port, and
              * impl_pollset_poll() is blocked on the ring lock,
              * which this thread holds.
              */
-            err = errno;
             rv = APR_NOTFOUND;
         }
 
@@ -410,7 +509,7 @@ static apr_status_t impl_pollset_remove(apr_pollset_t *pollset,
         }
     }
 
-    pollset_unlock_rings();
+    port_set_unlock(set);
 
     return rv;
 }
@@ -423,7 +522,6 @@ static apr_status_t impl_pollset_remove(apr_pollset_t *pollset,
 static apr_status_t poll_begin(apr_pollset_t *pollset, unsigned int *epoch)
 {
     apr_os_sock_t fd;
-    int ret;
     pfd_elem_t *ep;
     apr_status_t rv = APR_SUCCESS;
 
@@ -435,10 +533,8 @@ static apr_status_t poll_begin(apr_pollset_t *pollset, unsigned int *epoch)
 
         fd = poll_desc_fd(&ep->pfd);
 
-        ret = port_associate(pollset->p->port_fd, PORT_SOURCE_FD,
-                             fd, get_event(ep->pfd.reqevents), ep);
-        if (ret < 0) {
-            rv = apr_get_netos_error();
+        rv = port_set_associate(pollset->p->set, fd, ep->pfd.reqevents, ep);
+        if (rv != APR_SUCCESS) {
             oneshot_track(pollset, ep, 0);
             APR_RING_INSERT_TAIL(&(pollset->p->free_ring), ep, pfd_elem_t, link);
             break;
@@ -518,43 +614,42 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
                                       apr_int32_t *num,
                                       const apr_pollfd_t **descriptors)
 {
+    port_set_t *set = pollset->p->set;
     unsigned int nget, i, epoch;
     apr_int32_t j;
     pfd_elem_t *ep;
     apr_status_t rv;
 
     *num = 0;
-    nget = 1;
 
-    pollset_lock_rings();
+    port_set_lock(set);
     rv = poll_begin(pollset, &epoch);
-    pollset_unlock_rings();
+    port_set_unlock(set);
     if (rv != APR_SUCCESS) {
         return rv;
     }
 
-    rv = call_port_getn(pollset->p->port_fd, pollset->p->port_set,
-                        pollset->nalloc, &nget, timeout);
+    rv = port_set_wait(set, set->events, set->nevents, &nget, timeout);
 
     /* decrease the waiting ASAP to reduce the window for calling
        port_associate within apr_pollset_add() */
     apr_atomic_dec32(&pollset->p->waiting);
 
-    pollset_lock_rings();
+    port_set_lock(set);
 
     for (i = 0, j = 0; i < nget; i++) {
-        ep = (pfd_elem_t *)pollset->p->port_set[i].portev_user;
+        ep = (pfd_elem_t *)set->events[i].portev_user;
         if (!poll_fired(pollset, ep)) {
             continue; /* removed meanwhile */
         }
-        if (pollset_is_wakeup(pollset, &ep->pfd)) {
-            pollset_drain_wakeup(pollset);
+        if (port_set_is_wakeup(set, &ep->pfd)) {
+            port_set_drain_wakeup(set);
             rv = APR_EINTR;
         }
         else {
             pollset->p->result_set[j] = ep->pfd;
             pollset->p->result_set[j].rtnevents =
-                get_revent(pollset->p->port_set[i].portev_events);
+                get_revent(set->events[i].portev_events);
             j++;
         }
     }
@@ -567,7 +662,7 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
 
     poll_end(pollset, epoch);
 
-    pollset_unlock_rings();
+    port_set_unlock(set);
 
     return rv;
 }
@@ -588,6 +683,7 @@ static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
                                              apr_int32_t *num)
 {
     apr_pollset_t *pollset = poller->pollset;
+    port_set_t *set = pollset->p->set;
     apr_pollfd_t *results = poller->results;
     port_event_t *events = poller->buf;
     unsigned int nget, i, epoch;
@@ -597,29 +693,27 @@ static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
     int woken = 0;
 
     *num = 0;
-    nget = 1;
 
-    pollset_lock_rings();
+    port_set_lock(set);
     rv = poll_begin(pollset, &epoch);
-    pollset_unlock_rings();
+    port_set_unlock(set);
     if (rv != APR_SUCCESS) {
         return rv;
     }
 
-    rv = call_port_getn(pollset->p->port_fd, events, poller->max, &nget,
-                        timeout);
+    rv = port_set_wait(set, events, poller->max, &nget, timeout);
 
     apr_atomic_dec32(&pollset->p->waiting);
 
-    pollset_lock_rings();
+    port_set_lock(set);
 
     for (i = 0, j = 0; i < nget; i++) {
         ep = (pfd_elem_t *)events[i].portev_user;
         if (!poll_fired(pollset, ep)) {
             continue; /* removed meanwhile */
         }
-        if (pollset_is_wakeup(pollset, &ep->pfd)) {
-            pollset_drain_wakeup(pollset);
+        if (port_set_is_wakeup(set, &ep->pfd)) {
+            port_set_drain_wakeup(set);
             woken = 1;
         }
         else {
@@ -631,7 +725,7 @@ static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
 
     poll_end(pollset, epoch);
 
-    pollset_unlock_rings();
+    port_set_unlock(set);
 
     if ((*num = j)) {
         return APR_SUCCESS;
@@ -665,7 +759,7 @@ const apr_pollset_provider_t *apr_pollset_provider_port = &impl;
 
 static apr_status_t impl_pollcb_cleanup(apr_pollcb_t *pollcb)
 {
-    close(pollcb->fd);
+    port_set_cleanup(pollcb->pollset.port);
     return APR_SUCCESS;
 }
 
@@ -674,67 +768,24 @@ static apr_status_t impl_pollcb_create(apr_pollcb_t *pollcb,
                                        apr_pool_t *p,
                                        apr_uint32_t flags)
 {
-    pollcb->fd = port_create();
-
-    if (pollcb->fd < 0) {
-        return apr_get_netos_error();
-    }
-
-    {
-        int flags;
-        apr_status_t rv;
-
-        if ((flags = fcntl(pollcb->fd, F_GETFD)) == -1) {
-            rv = errno;
-            close(pollcb->fd);
-            pollcb->fd = -1;
-            return rv;
-        }
-
-        flags |= FD_CLOEXEC;
-        if (fcntl(pollcb->fd, F_SETFD, flags) == -1) {
-            rv = errno;
-            close(pollcb->fd);
-            pollcb->fd = -1;
-            return rv;
-        }
-    }
-
-    pollcb->pollset.port = apr_palloc(p, size * sizeof(port_event_t));
-
-    return APR_SUCCESS;
+    return port_set_create(&pollcb->pollset.port, size, p,
+                           (flags & APR_POLLSET_WAKEABLE) ? pollcb->wakeup_pipe : NULL,
+                           &pollcb->wakeup_set, 0);
 }
 
 static apr_status_t impl_pollcb_add(apr_pollcb_t *pollcb,
                                     apr_pollfd_t *descriptor)
 {
-    int ret, fd;
-
-    fd = poll_desc_fd(descriptor);
-
-    ret = port_associate(pollcb->fd, PORT_SOURCE_FD, fd,
-                         get_event(descriptor->reqevents), descriptor);
-
-    if (ret == -1) {
-        return apr_get_netos_error();
-    }
-
-    return APR_SUCCESS;
+    return port_set_associate(pollcb->pollset.port, poll_desc_fd(descriptor),
+                              descriptor->reqevents, descriptor);
 }
 
 static apr_status_t impl_pollcb_remove(apr_pollcb_t *pollcb,
                                        apr_pollfd_t *descriptor)
 {
-    int fd, ret;
-
-    fd = poll_desc_fd(descriptor);
-
-    ret = port_dissociate(pollcb->fd, PORT_SOURCE_FD, fd);
-
-    if (ret < 0) {
+    if (port_set_dissociate(pollcb->pollset.port, poll_desc_fd(descriptor))) {
         return APR_NOTFOUND;
     }
-
     return APR_SUCCESS;
 }
 
@@ -743,35 +794,31 @@ static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
                                      apr_pollcb_cb_t func,
                                      void *baton)
 {
+    port_set_t *set = pollcb->pollset.port;
     apr_status_t rv;
-    unsigned int nget = 1;
+    unsigned int nget, i;
 
-    rv = call_port_getn(pollcb->fd, pollcb->pollset.port, pollcb->nalloc,
-                        &nget, timeout);
+    rv = port_set_wait(set, set->events, set->nevents, &nget, timeout);
 
-    if (nget) {
-        unsigned int i;
+    for (i = 0; i < nget; i++) {
+        apr_pollfd_t *pollfd = (apr_pollfd_t *)(set->events[i].portev_user);
 
-        for (i = 0; i < nget; i++) {
-            apr_pollfd_t *pollfd = (apr_pollfd_t *)(pollcb->pollset.port[i].portev_user);
+        if (port_set_is_wakeup(set, pollfd)) {
+            port_set_drain_wakeup(set);
+            return APR_EINTR;
+        }
 
-            if (pollcb_is_wakeup(pollcb, pollfd)) {
-                pollcb_drain_wakeup(pollcb);
-                return APR_EINTR;
-            }
+        pollfd->rtnevents = get_revent(set->events[i].portev_events);
 
-            pollfd->rtnevents = get_revent(pollcb->pollset.port[i].portev_events);
-
-            rv = func(baton, pollfd);
-            if (rv) {
-                return rv;
-            }
-            /* Re-associate it (fired ones are dissociated by the port),
-             * unless one-shot: then it's the next apr_pollcb_add()'s.
-             */
-            if (!(pollfd->reqevents & APR_POLLONESHOT)) {
-                rv = apr_pollcb_add(pollcb, pollfd);
-            }
+        rv = func(baton, pollfd);
+        if (rv) {
+            return rv;
+        }
+        /* Re-associate it (fired ones are dissociated by the port),
+         * unless one-shot: then it's the next apr_pollcb_add()'s.
+         */
+        if (!(pollfd->reqevents & APR_POLLONESHOT)) {
+            rv = apr_pollcb_add(pollcb, pollfd);
         }
     }
 
