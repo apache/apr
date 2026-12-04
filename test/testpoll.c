@@ -38,6 +38,11 @@
 #include "arch/unix/apr_private.h"
 #include <sched.h>
 #endif
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) \
+    || defined(__OpenBSD__) || defined(__DragonFly__)
+#include <sys/event.h> /* kqueue() for a descriptor with no write filter */
+#define TEST_KQUEUE_FD 1
+#endif
 #ifndef HAVE_EPOLL_WAIT_RELIABLE_TIMEOUT
 #define HAVE_EPOLL_WAIT_RELIABLE_TIMEOUT 0
 #endif
@@ -5440,6 +5445,84 @@ static void pollset_poller_readd(abts_case *tc, void *data)
 }
 #endif /* APR_HAS_THREADS */
 
+#ifdef TEST_KQUEUE_FD
+/* An add for APR_POLLIN and APR_POLLOUT of a kqueue fd, which has a read
+ * filter but no write filter, fails with kqueue.  The read filter it added
+ * must not stay: nothing is returned, by the pollset nor by the pollcb, and
+ * the pollset doesn't return the next descriptor added with the stale
+ * filter's events.
+ */
+static void kqueue_failed_add(abts_case *tc, void *data)
+{
+    apr_pollset_t *pollset;
+    apr_pollcb_t *pollcb;
+    apr_pollfd_t pfd, ppfd;
+    apr_file_t *kf, *prd, *pwr;
+    apr_os_file_t kfd;
+    const apr_pollfd_t *descriptors;
+    apr_int32_t num;
+    apr_status_t rv;
+    int calls = 0;
+
+    if (apr_pollset_create_ex(&pollset, 4, p, APR_POLLSET_NODEFAULT,
+                              APR_POLLSET_KQUEUE) != APR_SUCCESS) {
+        ABTS_NOT_IMPL(tc, "kqueue not supported");
+        return;
+    }
+    rv = apr_pollcb_create_ex(&pollcb, 4, p, APR_POLLSET_NODEFAULT,
+                              APR_POLLSET_KQUEUE);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    kfd = kqueue();
+    ABTS_ASSERT(tc, "kqueue()", kfd >= 0);
+    rv = apr_os_file_put(&kf, &kfd, 0, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    /* Readable as a kqueue with an event pending */
+    rv = apr_file_pipe_create(&prd, &pwr, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    {
+        struct kevent ev;
+        apr_os_file_t pfd_w;
+
+        apr_os_file_get(&pfd_w, pwr);
+        EV_SET(&ev, pfd_w, EVFILT_WRITE, EV_ADD, 0, 0, NULL);
+        ABTS_INT_EQUAL(tc, 0, kevent(kfd, &ev, 1, NULL, 0, NULL));
+    }
+
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.desc_type = APR_POLL_FILE;
+    pfd.desc.f = kf;
+    pfd.reqevents = APR_POLLIN | APR_POLLOUT;
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_ASSERT(tc, "pollset add fails", rv != APR_SUCCESS);
+    rv = apr_pollcb_add(pollcb, &pfd);
+    ABTS_ASSERT(tc, "pollcb add fails", rv != APR_SUCCESS);
+
+    rv = apr_pollcb_poll(pollcb, apr_time_from_msec(100), count_pollcb_cb,
+                         &calls);
+    ABTS_INT_EQUAL(tc, APR_TIMEUP, rv);
+    ABTS_INT_EQUAL(tc, 0, calls);
+
+    memset(&ppfd, 0, sizeof(ppfd));
+    ppfd.desc_type = APR_POLL_FILE;
+    ppfd.desc.f = prd; /* never readable */
+    ppfd.reqevents = APR_POLLIN;
+    rv = apr_pollset_add(pollset, &ppfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    num = -1;
+    rv = apr_pollset_poll(pollset, apr_time_from_msec(100), &num,
+                          &descriptors);
+    ABTS_INT_EQUAL(tc, APR_TIMEUP, rv);
+    ABTS_INT_EQUAL(tc, 0, num);
+
+    apr_pollset_remove(pollset, &ppfd);
+    apr_pollset_destroy(pollset);
+    apr_file_close(kf);
+    apr_file_close(prd);
+    apr_file_close(pwr);
+}
+#endif
+
 abts_suite *testpoll(abts_suite *suite)
 {
     apr_size_t i;
@@ -5519,6 +5602,9 @@ abts_suite *testpoll(abts_suite *suite)
     abts_run_test(suite, pollset_poller, NULL);
     abts_run_test(suite, pollset_poller_disarmed, NULL);
     abts_run_test(suite, pollset_oneshot_remove_both, NULL);
+#ifdef TEST_KQUEUE_FD
+    abts_run_test(suite, kqueue_failed_add, NULL);
+#endif
 #if APR_HAS_THREADS
     abts_run_test(suite, pollset_poller_readd, NULL);
 #endif
