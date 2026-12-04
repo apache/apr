@@ -119,6 +119,18 @@ static apr_status_t pollcb_cleanup(void *p)
     return APR_SUCCESS;
 }
 
+/* Undo the provider's create when the creation fails after it, before the
+ * pool cleanup is registered
+ */
+static apr_status_t pollcb_create_failed(apr_pollcb_t *pollcb,
+                                         apr_status_t rv)
+{
+    if (pollcb->provider->cleanup) {
+        (*pollcb->provider->cleanup)(pollcb);
+    }
+    return rv;
+}
+
 APR_DECLARE(apr_status_t) apr_pollcb_create_ex(apr_pollcb_t **ret_pollcb,
                                                apr_uint32_t size,
                                                apr_pool_t *p,
@@ -183,19 +195,19 @@ APR_DECLARE(apr_status_t) apr_pollcb_create_ex(apr_pollcb_t **ret_pollcb,
         if ((rv = apr_poll_create_wakeup_pipe(pollcb->pool, &pollcb->wakeup_pfd,
                                               pollcb->wakeup_pipe))
             != APR_SUCCESS) {
-            return rv;
+            return pollcb_create_failed(pollcb, rv);
         }
 #else
         /* Create wakeup socket */
         if ((rv = apr_poll_create_wakeup_socket(pollcb->pool, &pollcb->wakeup_pfd,
                                                 pollcb->wakeup_socket))
             != APR_SUCCESS) {
-            return rv;
+            return pollcb_create_failed(pollcb, rv);
         }
 #endif
 
         if ((rv = apr_pollcb_add(pollcb, &pollcb->wakeup_pfd)) != APR_SUCCESS) {
-            return rv;
+            return pollcb_create_failed(pollcb, rv);
         }
     }
     if (pollcb_has_wakeup(pollcb) || provider->cleanup)

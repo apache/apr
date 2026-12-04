@@ -147,6 +147,18 @@ static apr_status_t pollset_provider_create(apr_pollset_t *pollset,
     return (*provider->create)(pollset, pollset->nalloc, p, flags);
 }
 
+/* Undo the provider's create when the creation fails after it, before the
+ * pool cleanup is registered
+ */
+static apr_status_t pollset_create_failed(apr_pollset_t *pollset,
+                                          apr_status_t rv)
+{
+    if (pollset->provider->cleanup) {
+        (*pollset->provider->cleanup)(pollset);
+    }
+    return rv;
+}
+
 APR_DECLARE(apr_status_t) apr_pollset_create_ex(apr_pollset_t **ret_pollset,
                                                 apr_uint32_t size,
                                                 apr_pool_t *p,
@@ -203,18 +215,18 @@ APR_DECLARE(apr_status_t) apr_pollset_create_ex(apr_pollset_t **ret_pollset,
         if ((rv = apr_poll_create_wakeup_pipe(pollset->pool, &pollset->wakeup_pfd,
                                               pollset->wakeup_pipe))
                 != APR_SUCCESS) {
-            return rv;
+            return pollset_create_failed(pollset, rv);
         }
 #else
         /* Create wakeup socket */
         if ((rv = apr_poll_create_wakeup_socket(pollset->pool, &pollset->wakeup_pfd,
                                                 pollset->wakeup_socket))
             != APR_SUCCESS) {
-            return rv;
+            return pollset_create_failed(pollset, rv);
         }
 #endif
         if ((rv = apr_pollset_add(pollset, &pollset->wakeup_pfd)) != APR_SUCCESS) {
-            return rv;
+            return pollset_create_failed(pollset, rv);
         }
     }
     if (pollset_has_wakeup(pollset) || pollset->provider->cleanup)
