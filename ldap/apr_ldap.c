@@ -3237,6 +3237,7 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_poll(apr_pool_t *pool,
     conn.socket_write.desc.s = opt.socket;
     conn.socket_write.client_data = opt.socket;
 
+    conn.pool = pool;
     conn.ldap = ldap;
     conn.poll = poll;
     conn.err = err;
