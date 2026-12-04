@@ -22,6 +22,9 @@
 #include "apr_arch_networkio.h"
 #include "apr_arch_poll_private.h"
 #include "apr_arch_inherit.h"
+#if APR_HAS_THREADS
+#include "apr_thread_mutex.h"
+#endif
 
 #ifdef HAVE_KQUEUE
 
@@ -49,9 +52,7 @@ static apr_uint16_t get_kqueue_add_flags(apr_int16_t reqevents)
     return EV_ADD;
 }
 
-/* Queue a delete (EV_RECEIPT), else submit it alone (see
- * add_kqueue_filters())
- */
+/* Queue a delete with EV_RECEIPT, else submit it alone (see kqueue_set_add()) */
 #ifdef EV_RECEIPT
 #define KQUEUE_DEL_NEXT(kq, changes, n) ((n)++)
 #else
@@ -59,10 +60,99 @@ static apr_uint16_t get_kqueue_add_flags(apr_int16_t reqevents)
     ((void)kevent((kq), &(changes)[(n)], 1, NULL, 0, NULL))
 #endif
 
-/* Register the filters of fd for reqevents. Adding a one-shot or edge-triggered
- * descriptor again changes its events as with epoll (EPOLL_CTL_MOD), so:
- * - a filter of an event not requested anymore is deleted, else it would stay
- *   armed with this udata (which its caller may then reuse or free),
+/* What a pollset and a pollcb share.  It holds the kqueue, the rules to add
+ * and remove its descriptors' filters, the wait and the wakeup.  Each keeps
+ * its own descriptors beside it, a copying pollset's elements or the
+ * caller's apr_pollfd_t in the udata.
+ */
+struct kqueue_set_t {
+    int kqueue_fd;
+    /* The polls' (nevents), not the pollers'.  APR_POLLIN and APR_POLLOUT
+     * are reported by different filters, so there are two per descriptor.
+     */
+    struct kevent *events;
+    int nevents;
+    /* The pollset's or pollcb's wakeup pipe, NULL if not APR_POLLSET_WAKEABLE */
+    apr_file_t **wakeup_pipe;
+    volatile apr_uint32_t *wakeup_set;
+#if APR_HAS_THREADS
+    /* The lock of what the pollset or pollcb keeps beside the kqueue, if it
+     * needs one, else NULL.  The kqueue itself is thread-safe.
+     */
+    apr_thread_mutex_t *lock;
+#endif
+};
+
+#if APR_HAS_THREADS
+#define kqueue_set_lock(set) do { \
+    if ((set)->lock) { \
+        apr_thread_mutex_lock((set)->lock); \
+    } \
+} while (0)
+#define kqueue_set_unlock(set) do { \
+    if ((set)->lock) { \
+        apr_thread_mutex_unlock((set)->lock); \
+    } \
+} while (0)
+#else
+#define kqueue_set_lock(set)   do { } while (0)
+#define kqueue_set_unlock(set) do { } while (0)
+#endif
+
+/* Create the set of a pollset or a pollcb of size descriptors, with its
+ * wakeup pipe if wakeable (else NULL), and a lock if locked.
+ */
+static apr_status_t kqueue_set_create(kqueue_set_t **ret_set, apr_uint32_t size,
+                                      apr_pool_t *p, apr_file_t **wakeup_pipe,
+                                      volatile apr_uint32_t *wakeup_set,
+                                      int locked)
+{
+    kqueue_set_t *set;
+    int fd, fd_flags;
+
+    fd = kqueue();
+    if (fd < 0) {
+        return apr_get_netos_error();
+    }
+    if ((fd_flags = fcntl(fd, F_GETFD)) == -1
+        || fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC) == -1) {
+        apr_status_t rv = errno;
+
+        close(fd);
+        return rv;
+    }
+
+    set = apr_pcalloc(p, sizeof(*set));
+#if APR_HAS_THREADS
+    if (locked) {
+        apr_status_t rv = apr_thread_mutex_create(&set->lock,
+                                                  APR_THREAD_MUTEX_DEFAULT, p);
+        if (rv != APR_SUCCESS) {
+            close(fd);
+            return rv;
+        }
+    }
+#endif
+    set->kqueue_fd = fd;
+    set->nevents = 2 * size;
+    set->events = apr_palloc(p, set->nevents * sizeof(struct kevent));
+    set->wakeup_pipe = wakeup_pipe;
+    set->wakeup_set = wakeup_set;
+
+    *ret_set = set;
+    return APR_SUCCESS;
+}
+
+static void kqueue_set_cleanup(kqueue_set_t *set)
+{
+    close(set->kqueue_fd);
+}
+
+/* Add the filters of fd for reqevents with udata, or add it again.  Another
+ * add changes its events and re-arms a one-shot or edge-triggered
+ * descriptor, as EPOLL_CTL_MOD does with epoll.  So:
+ * - A filter of an event not requested anymore is deleted.  Else it would
+ *   stay armed with this udata, which its caller may then reuse or free.
  * - EV_ADD on an existing filter only changes its udata and enables it,
  *   keeping the flags it was created with (EV_DISPATCH, EV_CLEAR), so the
  *   filters of an edge-triggered descriptor are deleted first (e.g. it was
@@ -72,11 +162,11 @@ static apr_uint16_t get_kqueue_add_flags(apr_int16_t reqevents)
  * reporting its own result (no pending event returned), the deletes' ENOENT
  * ignored; without it a failing change may stop the following ones, so each
  * delete is submitted alone before the adds (KQUEUE_DEL_NEXT()).
- * Returns 0, or -1 with errno set.
  */
-static int add_kqueue_filters(int kq, apr_os_sock_t fd, apr_int16_t reqevents,
-                              void *udata)
+static apr_status_t kqueue_set_add(kqueue_set_t *set, apr_os_sock_t fd,
+                                   apr_int16_t reqevents, void *udata)
 {
+    int kq = set->kqueue_fd;
     struct kevent changes[4];
     apr_uint16_t flags = get_kqueue_add_flags(reqevents);
     int n = 0, first_add;
@@ -108,7 +198,7 @@ static int add_kqueue_filters(int kq, apr_os_sock_t fd, apr_int16_t reqevents,
         n++;
     }
     if (n == 0) {
-        return 0;
+        return APR_SUCCESS;
     }
 
 #ifdef EV_RECEIPT
@@ -116,20 +206,101 @@ static int add_kqueue_filters(int kq, apr_os_sock_t fd, apr_int16_t reqevents,
         struct kevent receipts[4];
         int i, ret = kevent(kq, changes, n, receipts, n, NULL);
         if (ret < 0) {
-            return -1;
+            return apr_get_netos_error();
         }
         /* One receipt per change, in order, its flags being EV_ERROR only */
         for (i = 0; i < ret; i++) {
             if ((receipts[i].flags & EV_ERROR) && receipts[i].data
                 && !(i < first_add && receipts[i].data == ENOENT)) {
-                errno = (int)receipts[i].data;
-                return -1;
+                return (apr_status_t)receipts[i].data;
             }
         }
-        return 0;
+        return APR_SUCCESS;
     }
 #endif
-    return kevent(kq, changes, n, NULL, 0, NULL);
+    if (kevent(kq, changes, n, NULL, 0, NULL) < 0) {
+        return apr_get_netos_error();
+    }
+    return APR_SUCCESS;
+}
+
+/* Remove the descriptor fd added with reqevents.  Delete each of its
+ * filters, even when the other one is not registered anymore, so that none
+ * stays with the udata of the removed descriptor.  Where EV_DISPATCH is
+ * missing, an EV_ONESHOT filter is deleted once returned.  Return
+ * APR_NOTFOUND if no filter was registered.
+ */
+static apr_status_t kqueue_set_remove(kqueue_set_t *set, apr_os_sock_t fd,
+                                      apr_int16_t reqevents)
+{
+    struct kevent changes[2];
+#ifdef EV_RECEIPT
+    struct kevent receipts[2];
+    apr_uint16_t del = EV_DELETE | EV_RECEIPT;
+#else
+    apr_uint16_t del = EV_DELETE;
+#endif
+    int i, n = 0, found = 0;
+
+    if (reqevents & APR_POLLIN) {
+        EV_SET(&changes[n], fd, EVFILT_READ, del, 0, 0, NULL);
+        n++;
+    }
+    if (reqevents & APR_POLLOUT) {
+        EV_SET(&changes[n], fd, EVFILT_WRITE, del, 0, 0, NULL);
+        n++;
+    }
+
+#ifdef EV_RECEIPT
+    /* One receipt per change, in order, each with its own result */
+    n = (n) ? kevent(set->kqueue_fd, changes, n, receipts, n, NULL) : 0;
+    for (i = 0; i < n; i++) {
+        if (!(receipts[i].flags & EV_ERROR) || !receipts[i].data) {
+            found = 1;
+        }
+    }
+#else
+    for (i = 0; i < n; i++) {
+        if (kevent(set->kqueue_fd, &changes[i], 1, NULL, 0, NULL) == 0) {
+            found = 1;
+        }
+    }
+#endif
+
+    return (found) ? APR_SUCCESS : APR_NOTFOUND;
+}
+
+/* Wait for at most nevents events, with a timeout in microseconds (negative
+ * for no timeout): *num events in events, else APR_TIMEUP or the error.
+ */
+static apr_status_t kqueue_set_wait(kqueue_set_t *set, struct kevent *events,
+                                    int nevents, apr_interval_time_t timeout,
+                                    int *num)
+{
+    struct timespec ts, *tsp = poll_timespec(timeout, &ts);
+    int ret;
+
+    ret = kevent(set->kqueue_fd, NULL, 0, events, nevents, tsp);
+    if (ret < 0) {
+        *num = 0;
+        return apr_get_netos_error();
+    }
+    *num = ret;
+    return (ret > 0) ? APR_SUCCESS : APR_TIMEUP;
+}
+
+/* Whether the descriptor d is the wakeup pipe */
+static APR_INLINE int kqueue_set_is_wakeup(kqueue_set_t *set,
+                                           const apr_pollfd_t *d)
+{
+    return (set->wakeup_pipe
+            && d->desc_type == APR_POLL_FILE
+            && d->desc.f == set->wakeup_pipe[0]);
+}
+
+static APR_INLINE void kqueue_set_drain_wakeup(kqueue_set_t *set)
+{
+    apr_poll_drain_wakeup_pipe(set->wakeup_set, set->wakeup_pipe);
 }
 
 /* EV_EOF: the peer shut down its writing side (read filter) or the
@@ -160,14 +331,8 @@ static apr_int16_t get_kqueue_revent(apr_int16_t event, apr_int16_t flags,
 
 struct apr_pollset_private_t
 {
-    int kqueue_fd;
-    apr_uint32_t setsize;
-    struct kevent *ke_set;
+    kqueue_set_t *set;
     apr_pollfd_t *result_set;
-#if APR_HAS_THREADS
-    /* A thread mutex to protect operations on the rings */
-    apr_thread_mutex_t *ring_lock;
-#endif
     /* A ring containing all of the pollfd_t that are active */
     struct pfd_ring_t query_ring;
     /* A ring of pollfd_t that have been used, and then _remove'd */
@@ -179,7 +344,7 @@ struct apr_pollset_private_t
 
 static apr_status_t impl_pollset_cleanup(apr_pollset_t *pollset)
 {
-    close(pollset->p->kqueue_fd);
+    kqueue_set_cleanup(pollset->p->set);
     return APR_SUCCESS;
 }
 
@@ -190,60 +355,28 @@ static apr_status_t impl_pollset_create(apr_pollset_t *pollset,
 {
     apr_status_t rv;
 
-    pollset->p = apr_pcalloc(p, sizeof(apr_pollset_private_t));
-
-#if APR_HAS_THREADS
-    if (flags & APR_POLLSET_THREADSAFE &&
-        !(flags & APR_POLLSET_NOCOPY) &&
-        ((rv = apr_thread_mutex_create(&pollset->p->ring_lock,
-                                       APR_THREAD_MUTEX_DEFAULT,
-                                       p)) != APR_SUCCESS)) {
-        pollset->p = NULL;
-        return rv;
-    }
-#else
+#if !APR_HAS_THREADS
     if (flags & APR_POLLSET_THREADSAFE) {
         pollset->p = NULL;
         return APR_ENOTIMPL;
     }
 #endif
-
-    /* POLLIN and POLLOUT are represented in different returned
-     * events, so we need 2 entries per descriptor in the result set,
-     * both for what is returned by kevent() and what is returned to
-     * the caller of apr_pollset_poll() (since it doesn't spend the
-     * CPU to coalesce separate APR_POLLIN and APR_POLLOUT events
-     * for the same descriptor)
-     */
-    pollset->p->setsize = 2 * size;
-    pollset->p->ke_set = apr_pcalloc(p, pollset->p->setsize * sizeof(struct kevent));
-
-    pollset->p->kqueue_fd = kqueue();
-    if (pollset->p->kqueue_fd == -1) {
+    pollset->p = apr_pcalloc(p, sizeof(apr_pollset_private_t));
+    /* Locked for a copying pollset's rings (a NOCOPY one has none) */
+    rv = kqueue_set_create(&pollset->p->set, size, p,
+                           (flags & APR_POLLSET_WAKEABLE) ? pollset->wakeup_pipe : NULL,
+                           &pollset->wakeup_set,
+                           (flags & APR_POLLSET_THREADSAFE)
+                           && !(flags & APR_POLLSET_NOCOPY));
+    if (rv != APR_SUCCESS) {
         pollset->p = NULL;
-        return apr_get_netos_error();
+        return rv;
     }
-
-    {
-        int flags;
-
-        if ((flags = fcntl(pollset->p->kqueue_fd, F_GETFD)) == -1) {
-            rv = errno;
-            close(pollset->p->kqueue_fd);
-            pollset->p = NULL;
-            return rv;
-        }
-
-        flags |= FD_CLOEXEC;
-        if (fcntl(pollset->p->kqueue_fd, F_SETFD, flags) == -1) {
-            rv = errno;
-            close(pollset->p->kqueue_fd);
-            pollset->p = NULL;
-            return rv;
-        }
-    }
-
-    pollset->p->result_set = apr_palloc(p, pollset->p->setsize * sizeof(apr_pollfd_t));
+    /* One result per filter, since APR_POLLIN and APR_POLLOUT of a
+     * descriptor are not coalesced
+     */
+    pollset->p->result_set = apr_palloc(p, pollset->p->set->nevents *
+                                           sizeof(apr_pollfd_t));
 
     if (!(flags & APR_POLLSET_NOCOPY)) {
         APR_RING_INIT(&pollset->p->query_ring, pfd_elem_t, link);
@@ -257,14 +390,14 @@ static apr_status_t impl_pollset_create(apr_pollset_t *pollset,
 static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
                                      const apr_pollfd_t *descriptor)
 {
-    apr_os_sock_t fd;
-    apr_status_t rv = APR_SUCCESS;
+    kqueue_set_t *set = pollset->p->set;
     pfd_elem_t *elem = NULL;
-    int reused = 0;
     void *udata = (void *)descriptor;
+    int reused = 0;
+    apr_status_t rv;
 
     if (!(pollset->flags & APR_POLLSET_NOCOPY)) {
-        pollset_lock_rings();
+        kqueue_set_lock(set);
 
         if (descriptor->reqevents & (APR_POLLONESHOT | APR_POLLET)) {
             /* A one-shot (disarmed) or edge-triggered descriptor added again
@@ -277,16 +410,11 @@ static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
             elem = pfd_ring_get(&(pollset->p->free_ring), pollset->pool);
         }
         elem->pfd = *descriptor;
-
         udata = elem;
     }
 
-    fd = poll_desc_fd(descriptor);
-
-    if (add_kqueue_filters(pollset->p->kqueue_fd, fd, descriptor->reqevents,
-                           udata) == -1) {
-        rv = apr_get_netos_error();
-    }
+    rv = kqueue_set_add(set, poll_desc_fd(descriptor), descriptor->reqevents,
+                        udata);
 
     if (!(pollset->flags & APR_POLLSET_NOCOPY)) {
         if (rv == APR_SUCCESS || reused) {
@@ -295,8 +423,7 @@ static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
         else {
             APR_RING_INSERT_TAIL(&(pollset->p->free_ring), elem, pfd_elem_t, link);
         }
-
-        pollset_unlock_rings();
+        kqueue_set_unlock(set);
     }
 
     return rv;
@@ -305,39 +432,22 @@ static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
 static apr_status_t impl_pollset_remove(apr_pollset_t *pollset,
                                         const apr_pollfd_t *descriptor)
 {
+    kqueue_set_t *set = pollset->p->set;
+    pfd_elem_t *ep;
     apr_status_t rv;
-    apr_os_sock_t fd;
-    struct kevent events[2];
-    int nevents = 0;
 
-    fd = poll_desc_fd(descriptor);
-
-    if (descriptor->reqevents & APR_POLLIN) {
-        EV_SET(&events[nevents], fd, EVFILT_READ, EV_DELETE, 0, 0, NULL);
-        nevents++;
-    }
-    if (descriptor->reqevents & APR_POLLOUT) {
-        EV_SET(&events[nevents], fd, EVFILT_WRITE, EV_DELETE, 0, 0, NULL);
-        nevents++;
-    }
-
-    rv = APR_NOTFOUND; /* unless at least one of the specified conditions is */
-    if (nevents && kevent(pollset->p->kqueue_fd, events, nevents, NULL, 0,
-                          NULL) != -1) {
-        rv = APR_SUCCESS;
-    }
+    rv = kqueue_set_remove(set, poll_desc_fd(descriptor),
+                           descriptor->reqevents);
 
     if (!(pollset->flags & APR_POLLSET_NOCOPY)) {
-        pfd_elem_t *ep;
-
-        pollset_lock_rings();
+        kqueue_set_lock(set);
 
         ep = pfd_ring_take(&(pollset->p->query_ring), descriptor);
         if (ep) {
             APR_RING_INSERT_TAIL(&(pollset->p->dead_ring), ep, pfd_elem_t, link);
         }
 
-        pollset_unlock_rings();
+        kqueue_set_unlock(set);
     }
 
     return rv;
@@ -348,51 +458,40 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
                                       apr_int32_t *num,
                                       const apr_pollfd_t **descriptors)
 {
+    kqueue_set_t *set = pollset->p->set;
+    apr_status_t rv;
     int ret;
-    struct timespec tv, *tvptr;
-    apr_status_t rv = APR_SUCCESS;
 
     *num = 0;
 
-    tvptr = poll_timespec(timeout, &tv);
+    rv = kqueue_set_wait(set, set->events, set->nevents, timeout, &ret);
 
-    ret = kevent(pollset->p->kqueue_fd, NULL, 0, pollset->p->ke_set,
-                 pollset->p->setsize, tvptr);
-
-    /* A copying pollset's elements are copied with the ring lock held, so
-     * that none is rewritten by an add (re-armed one-shot) nor recycled by
-     * another poller (dead ring) meanwhile.
+    /* A copying pollset's elements are copied with the lock held, so that
+     * an add re-arming a one-shot descriptor doesn't rewrite one meanwhile,
+     * nor does another poller recycle one from the dead ring.
      */
-    if (!(pollset->flags & APR_POLLSET_NOCOPY)) {
-        pollset_lock_rings();
-    }
-    if (ret < 0) {
-        rv = apr_get_netos_error();
-    }
-    else if (ret == 0) {
-        rv = APR_TIMEUP;
-    }
-    else {
+    kqueue_set_lock(set);
+    if (rv == APR_SUCCESS) {
         int i, j;
         const apr_pollfd_t *fd;
 
         for (i = 0, j = 0; i < ret; i++) {
             if (pollset->flags & APR_POLLSET_NOCOPY) {
-                fd = (apr_pollfd_t *)pollset->p->ke_set[i].udata;
+                fd = (apr_pollfd_t *)set->events[i].udata;
             }
             else {
-                fd = &((pfd_elem_t *)pollset->p->ke_set[i].udata)->pfd;
+                fd = &((pfd_elem_t *)set->events[i].udata)->pfd;
             }
 
-            if (pollset_is_wakeup(pollset, fd)) {
-                pollset_drain_wakeup(pollset);
+            if (kqueue_set_is_wakeup(set, fd)) {
+                kqueue_set_drain_wakeup(set);
                 rv = APR_EINTR;
             }
             else {
                 pollset->p->result_set[j] = *fd;
                 pollset->p->result_set[j].rtnevents =
-                        get_kqueue_revent(pollset->p->ke_set[i].filter,
-                                          pollset->p->ke_set[i].flags,
+                        get_kqueue_revent(set->events[i].filter,
+                                          set->events[i].flags,
                                           fd->reqevents);
                 j++;
             }
@@ -409,9 +508,8 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
         /* Shift all PFDs in the Dead Ring to the Free Ring */
         APR_RING_CONCAT(&(pollset->p->free_ring), &(pollset->p->dead_ring),
                         pfd_elem_t, link);
-
-        pollset_unlock_rings();
     }
+    kqueue_set_unlock(set);
 
     return rv;
 }
@@ -431,29 +529,24 @@ static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
                                              apr_interval_time_t timeout,
                                              apr_int32_t *num)
 {
-    apr_pollset_t *pollset = poller->pollset;
+    kqueue_set_t *set = poller->pollset->p->set;
     apr_pollfd_t *results = poller->results;
     struct kevent *events = poller->buf;
-    struct timespec tv, *tvptr;
+    apr_status_t rv;
     int ret, i, j, woken = 0;
 
     *num = 0;
 
-    tvptr = poll_timespec(timeout, &tv);
-
-    ret = kevent(pollset->p->kqueue_fd, NULL, 0, events, poller->max, tvptr);
-    if (ret < 0) {
-        return apr_get_netos_error();
-    }
-    if (ret == 0) {
-        return APR_TIMEUP;
+    rv = kqueue_set_wait(set, events, poller->max, timeout, &ret);
+    if (rv != APR_SUCCESS) {
+        return rv;
     }
 
     for (i = 0, j = 0; i < ret; i++) {
         const apr_pollfd_t *fd = (apr_pollfd_t *)events[i].udata;
 
-        if (pollset_is_wakeup(pollset, fd)) {
-            pollset_drain_wakeup(pollset);
+        if (kqueue_set_is_wakeup(set, fd)) {
+            kqueue_set_drain_wakeup(set);
             woken = 1;
             continue;
         }
@@ -490,7 +583,7 @@ const apr_pollset_provider_t *apr_pollset_provider_kqueue = &impl;
 
 static apr_status_t impl_pollcb_cleanup(apr_pollcb_t *pollcb)
 {
-    close(pollcb->fd);
+    kqueue_set_cleanup(pollcb->pollset.kqueue);
     return APR_SUCCESS;
 }
 
@@ -499,121 +592,54 @@ static apr_status_t impl_pollcb_create(apr_pollcb_t *pollcb,
                                        apr_pool_t *p,
                                        apr_uint32_t flags)
 {
-    int fd;
-
-    fd = kqueue();
-    if (fd < 0) {
-        return apr_get_netos_error();
-    }
-
-    {
-        int flags;
-        apr_status_t rv;
-
-        if ((flags = fcntl(fd, F_GETFD)) == -1) {
-            rv = errno;
-            close(fd);
-            pollcb->fd = -1;
-            return rv;
-        }
-
-        flags |= FD_CLOEXEC;
-        if (fcntl(fd, F_SETFD, flags) == -1) {
-            rv = errno;
-            close(fd);
-            pollcb->fd = -1;
-            return rv;
-        }
-    }
-
-    pollcb->fd = fd;
-    pollcb->pollset.ke = (struct kevent *) apr_pcalloc(p, 2 * size * sizeof(struct kevent));
-
-    return APR_SUCCESS;
+    return kqueue_set_create(&pollcb->pollset.kqueue, size, p,
+                             (flags & APR_POLLSET_WAKEABLE) ? pollcb->wakeup_pipe : NULL,
+                             &pollcb->wakeup_set, 0);
 }
 
 static apr_status_t impl_pollcb_add(apr_pollcb_t *pollcb,
                                     apr_pollfd_t *descriptor)
 {
-    apr_os_sock_t fd;
-    apr_status_t rv = APR_SUCCESS;
-
-    fd = poll_desc_fd(descriptor);
-
-    if (add_kqueue_filters(pollcb->fd, fd, descriptor->reqevents,
-                           descriptor) == -1) {
-        rv = apr_get_netos_error();
-    }
-
-    return rv;
+    return kqueue_set_add(pollcb->pollset.kqueue, poll_desc_fd(descriptor),
+                          descriptor->reqevents, descriptor);
 }
 
 static apr_status_t impl_pollcb_remove(apr_pollcb_t *pollcb,
                                        apr_pollfd_t *descriptor)
 {
-    apr_status_t rv;
-    apr_os_sock_t fd;
-    struct kevent events[2];
-    int nevents = 0;
-
-    fd = poll_desc_fd(descriptor);
-
-    if (descriptor->reqevents & APR_POLLIN) {
-        EV_SET(&events[nevents], fd, EVFILT_READ, EV_DELETE, 0, 0, NULL);
-        nevents++;
-    }
-    if (descriptor->reqevents & APR_POLLOUT) {
-        EV_SET(&events[nevents], fd, EVFILT_WRITE, EV_DELETE, 0, 0, NULL);
-        nevents++;
-    }
-
-    rv = APR_NOTFOUND; /* unless at least one of the specified conditions is */
-    if (nevents && kevent(pollcb->fd, events, nevents, NULL, 0, NULL) != -1) {
-        rv = APR_SUCCESS;
-    }
-
-    return rv;
+    return kqueue_set_remove(pollcb->pollset.kqueue, poll_desc_fd(descriptor),
+                             descriptor->reqevents);
 }
-
 
 static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
                                      apr_interval_time_t timeout,
                                      apr_pollcb_cb_t func,
                                      void *baton)
 {
+    kqueue_set_t *set = pollcb->pollset.kqueue;
+    apr_status_t rv;
     int ret, i;
-    struct timespec tv, *tvptr;
-    apr_status_t rv = APR_SUCCESS;
 
-    tvptr = poll_timespec(timeout, &tv);
-
-    ret = kevent(pollcb->fd, NULL, 0, pollcb->pollset.ke, 2 * pollcb->nalloc,
-                 tvptr);
-
-    if (ret < 0) {
-        rv = apr_get_netos_error();
+    rv = kqueue_set_wait(set, set->events, set->nevents, timeout, &ret);
+    if (rv != APR_SUCCESS) {
+        return rv;
     }
-    else if (ret == 0) {
-        rv = APR_TIMEUP;
-    }
-    else {
-        for (i = 0; i < ret; i++) {
-            apr_pollfd_t *pollfd = (apr_pollfd_t *)(pollcb->pollset.ke[i].udata);
 
-            if (pollcb_is_wakeup(pollcb, pollfd)) {
-                pollcb_drain_wakeup(pollcb);
-                return APR_EINTR;
-            }
+    for (i = 0; i < ret; i++) {
+        apr_pollfd_t *pollfd = (apr_pollfd_t *)(set->events[i].udata);
 
-            pollfd->rtnevents = get_kqueue_revent(pollcb->pollset.ke[i].filter,
-                                                  pollcb->pollset.ke[i].flags,
-                                                  pollfd->reqevents);
+        if (kqueue_set_is_wakeup(set, pollfd)) {
+            kqueue_set_drain_wakeup(set);
+            return APR_EINTR;
+        }
 
-            rv = func(baton, pollfd);
+        pollfd->rtnevents = get_kqueue_revent(set->events[i].filter,
+                                              set->events[i].flags,
+                                              pollfd->reqevents);
 
-            if (rv) {
-                return rv;
-            }
+        rv = func(baton, pollfd);
+        if (rv) {
+            return rv;
         }
     }
 

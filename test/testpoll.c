@@ -3750,6 +3750,104 @@ static void pollset_poller_disarmed(abts_case *tc, void *data)
     }
 }
 
+/* A one-shot descriptor polled for APR_POLLIN and APR_POLLOUT is returned
+ * readable while not writable (its send buffer full), then removed.  It is
+ * not returned once writable.  kqueue deletes both filters, also where the
+ * returned one is deleted already (EV_ONESHOT where EV_DISPATCH is missing).
+ */
+static void oneshot_remove_both_method(abts_case *tc, apr_pollset_method_e m,
+                                       int *n)
+{
+    apr_status_t rv;
+    apr_pollset_t *pollset;
+    apr_pollfd_t pfd, wpfd;
+    readable_t r;
+    apr_int32_t num;
+    const apr_pollfd_t *descriptors;
+    char buf[8192];
+    apr_size_t len;
+    int i;
+
+    if (!oneshot_supported(m)) {
+        return;
+    }
+    rv = apr_pollset_create_ex(&pollset, 1, p, APR_POLLSET_NODEFAULT, m);
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+    ++*n;
+
+    make_readable(tc, &r, &pfd, 0);
+    memset(buf, 'x', sizeof(buf));
+    rv = apr_socket_opt_set(r.srd, APR_SO_NONBLOCK, 1);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_socket_opt_set(r.swr, APR_SO_NONBLOCK, 1);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    /* Fill the send buffer and the peer's receive buffer, sized so that they
+     * don't grow, until not writable once the data in flight settled.
+     */
+    apr_socket_opt_set(r.srd, APR_SO_SNDBUF, 8192);
+    apr_socket_opt_set(r.swr, APR_SO_RCVBUF, 8192);
+    wpfd = pfd;
+    wpfd.reqevents = APR_POLLOUT;
+    for (i = 0; i < 100; i++) {
+        do {
+            len = sizeof(buf);
+            rv = apr_socket_send(r.srd, buf, &len);
+        } while (rv == APR_SUCCESS);
+        ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_EAGAIN(rv));
+        if (apr_poll(&wpfd, 1, &num, apr_time_from_msec(10)) == APR_TIMEUP) {
+            break;
+        }
+    }
+    ABTS_ASSERT(tc, "not writable", i < 100);
+
+    pfd.reqevents = APR_POLLIN | APR_POLLOUT | APR_POLLONESHOT;
+    pfd.client_data = &r;
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poll(pollset, apr_time_from_sec(1), &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, num);
+    ABTS_INT_EQUAL(tc, APR_POLLIN, descriptors[0].rtnevents);
+
+    apr_pollset_remove(pollset, &pfd);
+
+    /* Writable once the peer read everything (sent as it reads) */
+    for (i = 0; i < 100; i++) {
+        do {
+            len = sizeof(buf);
+            rv = apr_socket_recv(r.swr, buf, &len);
+        } while (rv == APR_SUCCESS);
+        ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_EAGAIN(rv));
+        if (apr_poll(&wpfd, 1, &num, apr_time_from_msec(10)) == APR_SUCCESS) {
+            break;
+        }
+    }
+    ABTS_ASSERT(tc, "writable", i < 100);
+
+    num = -1;
+    rv = apr_pollset_poll(pollset, apr_time_from_msec(100), &num,
+                          &descriptors);
+    ABTS_INT_EQUAL(tc, APR_TIMEUP, rv);
+    ABTS_INT_EQUAL(tc, 0, num);
+
+    close_readable(&r);
+    apr_pollset_destroy(pollset);
+}
+
+static void pollset_oneshot_remove_both(abts_case *tc, void *data)
+{
+    int i, n = 0;
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        oneshot_remove_both_method(tc, pollset_methods[i], &n);
+    }
+    if (!n) {
+        ABTS_NOT_IMPL(tc, "APR_POLLONESHOT not supported");
+    }
+}
+
 /* Stores the events of the descriptor returned by apr_pollcb_poll() */
 static apr_status_t rdhup_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
 {
@@ -4121,6 +4219,7 @@ abts_suite *testpoll(abts_suite *suite)
     }
     abts_run_test(suite, pollset_poller, NULL);
     abts_run_test(suite, pollset_poller_disarmed, NULL);
+    abts_run_test(suite, pollset_oneshot_remove_both, NULL);
     abts_run_test(suite, methods_options, NULL);
     abts_run_test(suite, pollset_rdhup, NULL);
     abts_run_test(suite, pollcb_rdhup, NULL);
