@@ -33,6 +33,11 @@
  * April 2012
  */
 
+/* For __msgrcv_timed() in <sys/msg.h>, before any system header */
+#ifndef _OPEN_SYS_TIMED_EXT
+#define _OPEN_SYS_TIMED_EXT 1
+#endif
+
 #include "apr.h"
 #include "apr_hash.h"
 #include "apr_poll.h"
@@ -253,10 +258,12 @@ static apr_int16_t get_revent(apr_int16_t event)
 static apr_status_t asio_pollset_cleanup(apr_pollset_t *pollset)
 {
     DBG_BUFF
-    int rv;
+    apr_status_t rv = APR_SUCCESS;
 
     DBG(4, "entered\n");
-    rv = msgctl(pollset->p->msg_q, IPC_RMID, NULL);
+    if (msgctl(pollset->p->msg_q, IPC_RMID, NULL) < 0) {
+        rv = errno;
+    }
     DBG1(4, "asio_pollset_cleanup: msgctl(IPC_RMID) returned %d\n", rv);
 
     return rv;
@@ -492,7 +499,7 @@ static apr_status_t asio_pollset_remove(apr_pollset_t *pollset,
     return rv;
 }   /* end of asio_pollset_remove */
 
-static process_msg(apr_pollset_t *pollset, struct asio_msgbuf_t *msg)
+static void process_msg(apr_pollset_t *pollset, struct asio_msgbuf_t *msg)
 {
     DBG_BUFF
     asio_elem_t *elem = msg->msg_elem;
@@ -526,8 +533,9 @@ static apr_status_t asio_pollset_poll(apr_pollset_t *pollset,
                                       const apr_pollfd_t **descriptors)
 {
     DBG_BUFF
-    int i, ret;
-    asio_elem_t *elem, *next_elem;
+    apr_uint32_t i;
+    int ret;
+    asio_elem_t *elem;
     struct asio_msgbuf_t msg_buff;
     struct timespec tv;
     apr_status_t rv = APR_SUCCESS;
@@ -592,8 +600,13 @@ static apr_status_t asio_pollset_poll(apr_pollset_t *pollset,
             else {
                 DBG2(1, "asyncio() failed, ret: %d, errno: %d\n",
                         ret, errno);
-                pollset_unlock_rings();
-                return errno;
+                /* Not polled anymore, so reported in error for the caller
+                 * to remove it.  Returning here would drop the ready ring.
+                 */
+                elem->os_pfd.revents = POLLERR;
+                elem->state = ASIO_COMPLETE;
+                APR_RING_INSERT_TAIL(&(priv->ready_ring), elem, asio_elem_t,
+                                     link);
             }
         }
         DBG1(4, "asyncio() completed rc %d\n", ret);
@@ -625,7 +638,7 @@ static apr_status_t asio_pollset_poll(apr_pollset_t *pollset,
         pollset_unlock_rings();   /* allow other apr_pollset_* calls while blocked */
 
         if (0 >= (ret = __msgrcv_timed(priv->msg_q, &msg_buff,
-                                       sizeof(asio_elem_t *), 0, NULL, &tv))) {
+                                       sizeof(asio_elem_t *), 0, 0, &tv))) {
 #if DEBUG
             if (errno == EAGAIN) {
                 DBG(6, "__msgrcv_timed timed out\n"); /* timeout path, so 6 */
