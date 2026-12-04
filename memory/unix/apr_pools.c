@@ -87,7 +87,7 @@ int apr_running_on_valgrind = 0;
 
 #if APR_ALLOCATOR_USES_MMAP && defined(_SC_PAGESIZE)
 static unsigned int boundary_index;
-static unsigned int boundary_size;
+static apr_size_t boundary_size;
 #define BOUNDARY_INDEX  boundary_index
 #define BOUNDARY_SIZE   boundary_size
 #else
