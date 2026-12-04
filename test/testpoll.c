@@ -1354,6 +1354,104 @@ static void pollset_edge(abts_case *tc, void *data)
     }
 }
 
+/* APR_POLLEXCL descriptors, where the method honors it, in a pollset with
+ * flags.  Level-triggered, edge-triggered and one-shot ones are added, the
+ * last two added again (a re-arm) while still readable.  They are removed
+ * (not returned anymore, even with more to read), added back, and returned
+ * each time they are added.  APR_POLLEXCL is a hint, so it doesn't fail the
+ * add where the method can't honor it with the other events (epoll with
+ * APR_POLLONESHOT, APR_POLLPRI or APR_POLLRDHUP).
+ */
+static void exclusive_method(abts_case *tc, apr_pollset_method_e m,
+                             apr_uint32_t flags, int *n)
+{
+    static const apr_int16_t reqevents[] = {
+        APR_POLLIN | APR_POLLEXCL,
+        APR_POLLIN | APR_POLLET | APR_POLLEXCL,
+        APR_POLLIN | APR_POLLONESHOT | APR_POLLEXCL,
+        APR_POLLIN | APR_POLLPRI | APR_POLLEXCL,
+        APR_POLLIN | APR_POLLRDHUP | APR_POLLEXCL
+    };
+    apr_int16_t options = apr_poll_method_options(m);
+    apr_status_t rv;
+    apr_pollset_t *pollset;
+    apr_pollfd_t pfd;
+    readable_t r;
+    apr_int32_t num;
+    const apr_pollfd_t *descriptors;
+    int i, j;
+
+    if (!(options & APR_POLLEXCL)) {
+        return;
+    }
+    rv = apr_pollset_create_ex(&pollset, 1, p,
+                               flags | APR_POLLSET_NODEFAULT, m);
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+    ++*n;
+
+    for (i = 0; i < (int)(sizeof(reqevents) / sizeof(reqevents[0])); i++) {
+        if ((reqevents[i] & options) != reqevents[i]) {
+            continue; /* not all honored by the method */
+        }
+        make_readable(tc, &r, &pfd, 0);
+        pfd.reqevents = reqevents[i];
+        pfd.client_data = &r;
+
+        /* Added, then added again if edge-triggered or one-shot.  A
+         * level-triggered descriptor can't be added twice.
+         */
+        for (j = 0; j < 2; j++) {
+            if (j && !(reqevents[i] & (APR_POLLET | APR_POLLONESHOT))) {
+                break;
+            }
+            rv = apr_pollset_add(pollset, &pfd);
+            ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+            rv = apr_pollset_poll(pollset, apr_time_from_sec(1), &num,
+                                  &descriptors);
+            ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+            ABTS_INT_EQUAL(tc, 1, num);
+            if (num == 1) {
+                ABTS_PTR_EQUAL(tc, &r, descriptors[0].client_data);
+            }
+        }
+
+        rv = apr_pollset_remove(pollset, &pfd);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        feed_readable(tc, &r);
+        rv = apr_pollset_poll(pollset, apr_time_from_msec(100), &num,
+                              &descriptors);
+        ABTS_INT_EQUAL(tc, APR_TIMEUP, rv);
+
+        /* Added back */
+        rv = apr_pollset_add(pollset, &pfd);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        rv = apr_pollset_poll(pollset, apr_time_from_sec(1), &num,
+                              &descriptors);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        ABTS_INT_EQUAL(tc, 1, num);
+
+        rv = apr_pollset_remove(pollset, &pfd);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        close_readable(&r);
+    }
+    apr_pollset_destroy(pollset);
+}
+
+static void pollset_exclusive(abts_case *tc, void *data)
+{
+    int i, n = 0;
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        exclusive_method(tc, pollset_methods[i], 0, &n);
+        exclusive_method(tc, pollset_methods[i], APR_POLLSET_NOCOPY, &n);
+    }
+    if (!n) {
+        ABTS_NOT_IMPL(tc, "APR_POLLEXCL not supported");
+    }
+}
+
 /* Counts the descriptors returned by apr_pollcb_poll() */
 static apr_status_t oneshot_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
 {
@@ -2123,6 +2221,7 @@ abts_suite *testpoll(abts_suite *suite)
     abts_run_test(suite, pollset_edge, NULL);
     abts_run_test(suite, pollset_oneshot_readd, NULL);
     abts_run_test(suite, pollset_edge_oneshot, NULL);
+    abts_run_test(suite, pollset_exclusive, NULL);
 #if APR_HAS_THREADS
     abts_run_test(suite, pollset_threadsafe, NULL);
     abts_run_test(suite, pollset_threadsafe_remove_close, NULL);

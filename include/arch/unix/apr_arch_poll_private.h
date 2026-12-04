@@ -176,9 +176,14 @@ struct apr_pollset_t
     const apr_pollset_provider_t *provider;
 };
 
+#if defined(HAVE_EPOLL)
+/* What the epoll method's pollset and pollcb share (poll/unix/epoll.c) */
+typedef struct epoll_set_t epoll_set_t;
+#endif
+
 typedef union {
 #if defined(HAVE_EPOLL)
-    struct epoll_event *epoll;
+    epoll_set_t *epoll;
 #endif
 #if defined(HAVE_PORT_CREATE)
     port_event_t *port;
