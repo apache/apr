@@ -168,7 +168,7 @@ static apr_status_t impl_pollset_create(apr_pollset_t *pollset,
                                              apr_uint32_t flags)
 {
     apr_status_t rv = APR_SUCCESS;
-    pollset->p = apr_palloc(p, sizeof(apr_pollset_private_t));
+    pollset->p = apr_pcalloc(p, sizeof(apr_pollset_private_t));
 #if APR_HAS_THREADS
     if (flags & APR_POLLSET_THREADSAFE &&
         ((rv = apr_thread_mutex_create(&pollset->p->ring_lock,
@@ -183,10 +183,6 @@ static apr_status_t impl_pollset_create(apr_pollset_t *pollset,
         return APR_ENOTIMPL;
     }
 #endif
-    pollset->p->waiting = 0;
-    pollset->p->pollers[0] = pollset->p->pollers[1] = 0;
-    pollset->p->epoch = 0;
-
     pollset->p->port_set = apr_palloc(p, size * sizeof(port_event_t));
 
     pollset->p->port_fd = port_create();

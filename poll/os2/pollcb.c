@@ -40,7 +40,7 @@ APR_DECLARE(apr_status_t) apr_pollcb_create_ex(apr_pollcb_t **ret_pollcb,
                                                apr_uint32_t flags,
                                                apr_pollset_method_e method)
 {
-    apr_pollcb_t *pollcb = apr_palloc(p, sizeof(apr_pollcb_t));
+    apr_pollcb_t *pollcb = apr_pcalloc(p, sizeof(apr_pollcb_t));
     pollcb->pool = p;
     *ret_pollcb = pollcb;
     return apr_pollset_create_ex(&pollcb->pollset, size, p, flags, method);

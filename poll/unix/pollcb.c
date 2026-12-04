@@ -133,13 +133,11 @@ APR_DECLARE(apr_status_t) apr_pollcb_create_ex(apr_pollcb_t **ret_pollcb,
         size++;
     }
 
-    pollcb = apr_palloc(p, sizeof(*pollcb));
-    pollcb->nelts = 0;
+    pollcb = apr_pcalloc(p, sizeof(*pollcb));
     pollcb->nalloc = size;
     pollcb->flags = flags;
     pollcb->pool = p;
     pollcb->provider = provider;
-    pollcb->wakeup_set = 0;
 
     rv = (*provider->create)(pollcb, size, p, flags);
     if (rv == APR_ENOTIMPL) {

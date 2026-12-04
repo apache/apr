@@ -139,13 +139,11 @@ APR_DECLARE(apr_status_t) apr_pollset_create_ex(apr_pollset_t **ret_pollset,
         size++;
     }
 
-    pollset = apr_palloc(p, sizeof(*pollset));
-    pollset->nelts = 0;
+    pollset = apr_pcalloc(p, sizeof(*pollset));
     pollset->nalloc = size;
     pollset->pool = p;
     pollset->flags = flags;
     pollset->provider = provider;
-    pollset->wakeup_set = 0;
 
     rv = (*provider->create)(pollset, size, p, flags);
     if (rv == APR_ENOTIMPL) {
