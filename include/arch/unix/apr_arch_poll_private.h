@@ -197,6 +197,10 @@ typedef struct kqueue_cb_t kqueue_cb_t;
 typedef struct port_set_t port_set_t;
 typedef struct port_cb_t port_cb_t;
 #endif
+#if defined(HAVE_POLL)
+/* What the poll method's pollset and pollcb share (poll/unix/poll.c) */
+typedef struct poll_set_t poll_set_t;
+#endif
 
 typedef union {
 #if defined(HAVE_EPOLL)
@@ -209,7 +213,7 @@ typedef union {
     kqueue_cb_t *kqueue;
 #endif
 #if defined(HAVE_POLL)
-    struct pollfd *ps;
+    poll_set_t *poll;
 #endif
     void *undef;
 } apr_pollcb_pset;
