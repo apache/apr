@@ -42,6 +42,8 @@
   *
   * Digital certificates:
   *
+  * - TESTLDAP_CACERT=/path/to/ca.pem (PEM CA certificate, set globally)
+  * - TESTLDAP_KDB=/path/to/ca.kdb (IBM CMS key database with a .sth stash)
   * - TESTLDAPTLSURI="pkcs11:type=cert pkcs11:type=private"
   * - TESTLDAPTLSCACERTURI=pkcs11:
   *
@@ -89,12 +91,46 @@
 
 #if APR_HAS_LDAP
 
+/* Set a process wide CA from the environment, returns 1 if it was accepted */
+static int add_env_cert(const char *name, int type)
+{
+    const char *path = getenv(name);
+    apr_ldap_opt_t opt;
+    apr_ldap_opt_tls_cert_t *cert;
+    apr_status_t status;
+    apu_err_t err;
+
+    if (!path) {
+        return 0;
+    }
+
+    opt.certs = apr_array_make(p, 1, sizeof(apr_ldap_opt_tls_cert_t));
+    cert = apr_array_push(opt.certs);
+    memset(cert, 0, sizeof(*cert));
+    cert->type = type;
+    cert->path = path;  /* a NULL password uses a CMS stash file */
+    status = apr_ldap_option_set(p, NULL, APR_LDAP_OPT_TLS_CERT, &opt, &err);
+    if (APR_SUCCESS != status) {
+        abts_log_message("%s %s not used: %s - %s (%d)\n", name, path,
+                         err.reason, err.msg, err.rc);
+        return 0;
+    }
+    return 1;
+}
+
 static int add_ldap_certs(abts_case *tc)
 {
     apr_status_t status;
     apr_dir_t *thedir;
     apr_finfo_t dirent;
     apu_err_t err;
+
+    /* each LDAP SDK takes one of these formats, at least one must work */
+    if (getenv("TESTLDAP_CACERT") || getenv("TESTLDAP_KDB")) {
+        int added = add_env_cert("TESTLDAP_CACERT", APR_LDAP_CA_TYPE_BASE64);
+        added += add_env_cert("TESTLDAP_KDB", APR_LDAP_CA_TYPE_CMS);
+        ABTS_ASSERT(tc, "could not set TESTLDAP_CACERT or TESTLDAP_KDB", added > 0);
+    }
 
     if ((status = apr_dir_open(&thedir, DIRNAME, p)) == APR_SUCCESS) {
         apr_ldap_opt_t opt;
@@ -1019,8 +1055,15 @@ static void test_ldap_connection(abts_case *tc, apr_pool_t *pool, apr_ldap_t *ld
         }
     }
 
+    if (APR_ENOTIMPL == status) {
+        abts_log_message("%s - %s (%d), skipping test\n", err.reason, err.msg, err.rc);
+        return;
+    }
     if (APR_SUCCESS != status) {
         abts_log_message("%s - %s (%d)\n", err.reason, err.msg, err.rc);
+    }
+    ABTS_ASSERT(tc, "LDAP connect failed", status == APR_SUCCESS);
+    if (APR_SUCCESS != status) {
         return;
     }
 
@@ -1624,16 +1667,10 @@ static void test_ldap_tls(abts_case *tc, void *data)
 
     apr_pool_create(&pool, p);
 
-    opt.tls = APR_LDAP_TLS_STARTTLS;
-
     url = strchr(testldap_tls, ':') ? apr_psprintf(pool, "ldap://%s", testldap_tls)
                                     : apr_psprintf(pool, "ldap://%s:%d", testldap_tls, APR_LDAP_PORT);
 
     apr_ldap_initialise(pool, &ldap, &(err));
-
-    if (err.rc == APR_SUCCESS) {
-        apr_ldap_option_set(pool, ldap, APR_LDAP_OPT_TLS, &opt, &(err));
-    }
 
     ABTS_TRUE(tc, ldap != NULL);
 
@@ -1642,6 +1679,23 @@ static void test_ldap_tls(abts_case *tc, void *data)
 
     if (status == APR_SUCCESS) {
         add_ldap_certs(tc);
+
+        /* StartTLS is an LDAPv3 extended operation */
+        opt.pv = APR_LDAP_VERSION3;
+        apr_ldap_option_set(pool, ldap, APR_LDAP_OPT_PROTOCOL_VERSION, &opt, &err);
+
+        /* StartTLS needs the handle from the URI, and must not fail quietly */
+        opt.tls = APR_LDAP_TLS_STARTTLS;
+        status = apr_ldap_option_set(pool, ldap, APR_LDAP_OPT_TLS, &opt, &err);
+        if (APR_SUCCESS != status) {
+            abts_log_message("StartTLS failed: %s - %s (%d)\n",
+                             err.reason, err.msg, err.rc);
+        }
+        ABTS_ASSERT(tc, "StartTLS failed", status == APR_SUCCESS);
+        if (APR_SUCCESS != status) {
+            apr_pool_destroy(pool);
+            return;
+        }
 
         test_ldap_connection(tc, pool, ldap, "EXTERNAL", bind_interact_external);
         test_ldap_connection(tc, pool, ldap, "PLAIN", bind_interact_plain);
