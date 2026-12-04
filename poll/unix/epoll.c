@@ -24,9 +24,12 @@
 #include "apr_arch_inherit.h"
 #if APR_HAS_THREADS
 #include "apr_thread_mutex.h"
+#include "apr_thread_cond.h"
 #endif
 
 #if defined(HAVE_EPOLL)
+
+#include "apr_arch_poll_slots.h"
 
 #if defined(HAVE_EPOLL_PWAIT2)
 #include <time.h>
@@ -97,8 +100,9 @@ static apr_int16_t get_epoll_revent(unsigned event)
 
 /* What a pollset and a pollcb share.  It holds the epoll set, the rules to
  * add and remove its descriptors, the wait and the wakeup.  Each keeps its
- * own descriptors beside it, a copying pollset's elements or the caller's
- * apr_pollfd_t in the epoll data.
+ * own descriptors beside it.  A copying pollset keeps elements, a NOCOPY
+ * pollset passes the caller's apr_pollfd_t in the epoll data, and the pollcb
+ * keeps slots (apr_arch_poll_slots.h).
  */
 struct epoll_set_t {
     int epoll_fd;
@@ -577,9 +581,158 @@ static const apr_pollset_provider_t impl = {
 
 const apr_pollset_provider_t *const apr_pollset_provider_epoll = &impl;
 
+/* The pollcb's descriptors are kept in the slots of apr_arch_poll_slots.h,
+ * found by their fd, so that an add, a remove and the check of a reported
+ * event each find theirs at once.  The epoll event of a descriptor carries
+ * its fd and the stamp of its add, and a callback runs only if the slot
+ * still holds that stamp.  So a descriptor removed or added again since it
+ * was reported is not called back with that report, and the caller's
+ * apr_pollfd_t is never read once removed.  The kernel reports each fd with
+ * the data of its last add, so only the batch being called back can be
+ * stale.  A stale event could pass for a valid one only if its page got
+ * exactly 2^32 adds while its batch was called back.
+ */
+typedef pollcb_slot_t epoll_cb_slot_t;
+
+struct epoll_cb_t {
+    epoll_set_t *set;           /* its lock for the slots too */
+    pollcb_slots_t slots;
+    /* apr_pollcb_poll() is calling back.  It needs no lock since only the
+     * polling thread, where the callbacks run, sets, clears and reads it.
+     * It doesn't detect concurrent polls, which the contract forbids.
+     */
+    int in_callbacks;
+#if APR_HAS_THREADS
+    apr_thread_cond_t *called;  /* the callback of calling returned */
+    apr_os_thread_t poller;     /* the thread calling back */
+    int calling;                /* the fd called back, -1 if none */
+    int drop;                   /* a remover waits for calling's callback */
+    int readded;                /* calling's callback added it back */
+    apr_uint32_t ncalled;       /* callbacks returned (wraps) */
+#endif
+};
+
+/* The epoll data of the add of fd with stamp */
+#define EPOLL_CB_DATA(fd, stamp) \
+    (((apr_uint64_t)(stamp) << 32) | (apr_uint32_t)(fd))
+
+/* The slot of the event ev if still the add reported, else NULL */
+static APR_INLINE epoll_cb_slot_t *epoll_cb_slot(epoll_cb_t *cb,
+                                                 const struct epoll_event *ev)
+{
+    apr_uint32_t fd = (apr_uint32_t)ev->data.u64;
+    apr_uint32_t stamp = (apr_uint32_t)(ev->data.u64 >> 32);
+    epoll_cb_slot_t *slot = pollcb_slot_find(&cb->slots, fd);
+
+    if (slot && slot->stamp == stamp) {
+        return slot;
+    }
+    return NULL;
+}
+
+/* The fd of the event ev */
+#define EPOLL_CB_FD(ev) ((int)(apr_uint32_t)(ev)->data.u64)
+
+/* Take the descriptor of the slot of fd out of the epoll set and free the
+ * slot, which can't be used after this.  The events of a disarmed
+ * descriptor carry the freed slot's stamp, so impl_pollcb_poll() ignores
+ * them.
+ */
+static apr_status_t epoll_cb_unregister(epoll_cb_t *cb, epoll_cb_slot_t *slot,
+                                        int fd)
+{
+    epoll_data_t data;
+    apr_status_t rv;
+
+    data.u64 = EPOLL_CB_DATA(fd, slot->stamp);
+    rv = epoll_set_remove(cb->set, fd, slot->reqevents, data);
+    pollcb_slot_put(&cb->slots, fd);
+    return rv;
+}
+
+#if APR_HAS_THREADS
+/* Under the lock, mark fd as being called back by this thread */
+static void epoll_cb_calling(epoll_cb_t *cb, int fd)
+{
+    cb->calling = fd;
+    cb->poller = apr_os_thread_current();
+}
+
+/* Under the lock, after the callback of cb->calling.  If a remover waits for
+ * it, remove the descriptor again if the callback itself added it back, then
+ * wake up the remover.  Another descriptor of that fd, added by another
+ * thread once the callback closed the first, stays.
+ */
+static void epoll_cb_called(epoll_cb_t *cb)
+{
+    if (cb->drop) {
+        epoll_cb_slot_t *slot = pollcb_slot_find(&cb->slots, cb->calling);
+
+        if (slot && cb->readded) {
+            epoll_cb_unregister(cb, slot, cb->calling);
+        }
+        cb->drop = 0;
+        apr_thread_cond_broadcast(cb->called);
+    }
+    cb->readded = 0;
+    cb->calling = -1;
+    cb->ncalled++;
+}
+
+/* Under the lock, an add of fd.  Note whether the callback of fd adds it
+ * back, for epoll_cb_called().
+ */
+static void epoll_cb_adding(epoll_cb_t *cb, int fd)
+{
+    if (fd == cb->calling) {
+        cb->readded = apr_os_thread_equal(cb->poller,
+                                          apr_os_thread_current());
+    }
+}
+
+/* Under the lock, wait for the callback of fd running in another thread,
+ * which removes the descriptor again (epoll_cb_called()).  A callback
+ * doesn't wait for itself.  Only the callback running now is waited for,
+ * since a later callback of fd is for a descriptor added since.
+ */
+static void epoll_cb_wait_called(epoll_cb_t *cb, int fd)
+{
+    apr_uint32_t ncalled = cb->ncalled;
+
+    while (cb->calling == fd && cb->ncalled == ncalled
+           && !apr_os_thread_equal(cb->poller, apr_os_thread_current())) {
+        cb->drop = 1;
+        apr_thread_cond_wait(cb->called, cb->set->lock);
+    }
+}
+#else
+#define epoll_cb_calling(cb, fd)     do { } while (0)
+#define epoll_cb_called(cb)          do { } while (0)
+#define epoll_cb_adding(cb, fd)      do { } while (0)
+#define epoll_cb_wait_called(cb, fd) do { } while (0)
+#endif
+
+/* After a callback's error, re-arm the one-shot or edge-triggered
+ * descriptor of the event ev not called back, if still the add reported.
+ * This report disarmed it or consumed its edge, so it would not be reported
+ * again otherwise.  The add reports it again if ready.
+ */
+static void epoll_cb_rearm(epoll_cb_t *cb, const struct epoll_event *ev)
+{
+    epoll_cb_slot_t *slot = epoll_cb_slot(cb, ev);
+
+    if (slot && (slot->reqevents & (APR_POLLONESHOT | APR_POLLET))) {
+        /* An error is ignored.  Only the add after the delete of an
+         * exclusive descriptor could fail, on memory, and the caller gets
+         * the callback's error already.
+         */
+        epoll_set_add(cb->set, EPOLL_CB_FD(ev), slot->reqevents, ev->data);
+    }
+}
+
 static apr_status_t impl_pollcb_cleanup(apr_pollcb_t *pollcb)
 {
-    epoll_set_cleanup(pollcb->pollset.epoll);
+    epoll_set_cleanup(pollcb->pollset.epoll->set);
     return APR_SUCCESS;
 }
 
@@ -588,30 +741,95 @@ static apr_status_t impl_pollcb_create(apr_pollcb_t *pollcb,
                                        apr_pool_t *p,
                                        apr_uint32_t flags)
 {
-    return epoll_set_create(&pollcb->pollset.epoll, size, p,
-                            (flags & APR_POLLSET_WAKEABLE) ? pollcb->wakeup_pipe : NULL,
-                            &pollcb->wakeup_set, 0);
+    epoll_cb_t *cb;
+    apr_status_t rv;
+
+    cb = apr_pcalloc(p, sizeof(*cb));
+    /* Always locked: adds and removes may come from any thread */
+    rv = epoll_set_create(&cb->set, size, p,
+                          (flags & APR_POLLSET_WAKEABLE) ? pollcb->wakeup_pipe : NULL,
+                          &pollcb->wakeup_set, 1);
+    if (rv != APR_SUCCESS) {
+        return rv;
+    }
+#if APR_HAS_THREADS
+    rv = apr_thread_cond_create(&cb->called, p);
+    if (rv != APR_SUCCESS) {
+        epoll_set_cleanup(cb->set);
+        return rv;
+    }
+    cb->calling = -1;
+#endif
+    apr_pool_cleanup_register(p, &cb->slots, pollcb_slots_cleanup,
+                              apr_pool_cleanup_null);
+
+    pollcb->pollset.epoll = cb;
+
+    return APR_SUCCESS;
 }
 
 static apr_status_t impl_pollcb_add(apr_pollcb_t *pollcb,
                                     apr_pollfd_t *descriptor)
 {
+    epoll_cb_t *cb = pollcb->pollset.epoll;
+    apr_int16_t reqevents = descriptor->reqevents;
+    int fd = poll_desc_fd(descriptor);
+    epoll_cb_slot_t *slot;
     epoll_data_t data;
+    apr_status_t rv;
 
-    data.ptr = descriptor;
-    return epoll_set_add(pollcb->pollset.epoll, poll_desc_fd(descriptor),
-                         descriptor->reqevents, data);
+    if (fd < 0) {
+        return APR_EBADF;
+    }
+
+    epoll_set_lock(cb->set);
+
+    if ((rv = pollcb_slot_get(&cb->slots, fd, &slot)) != APR_SUCCESS) {
+        epoll_set_unlock(cb->set);
+        return rv;
+    }
+
+    data.u64 = EPOLL_CB_DATA(fd, slot->stamp + 1);
+    rv = epoll_set_add(cb->set, fd, reqevents, data);
+    if (rv != APR_SUCCESS) {
+        if (!slot->pfd) {
+            pollcb_slot_put(&cb->slots, fd); /* frees an unused page */
+        }
+    }
+    else {
+        epoll_cb_adding(cb, fd);
+        pollcb_slot_set(&cb->slots, fd, descriptor, reqevents);
+    }
+
+    epoll_set_unlock(cb->set);
+
+    return rv;
 }
 
 static apr_status_t impl_pollcb_remove(apr_pollcb_t *pollcb,
                                        apr_pollfd_t *descriptor)
 {
-    epoll_data_t data;
+    epoll_cb_t *cb = pollcb->pollset.epoll;
+    apr_status_t rv = APR_NOTFOUND;
+    /* Read once: the descriptor may change once its callback returns */
+    int fd = poll_desc_fd(descriptor);
+    epoll_cb_slot_t *slot;
 
-    /* A disarmed descriptor is ignored by impl_pollcb_poll() (NULL data) */
-    data.ptr = NULL;
-    return epoll_set_remove(pollcb->pollset.epoll, poll_desc_fd(descriptor),
-                            descriptor->reqevents, data);
+    if (fd < 0) {
+        return APR_NOTFOUND;
+    }
+
+    epoll_set_lock(cb->set);
+
+    slot = pollcb_slot_find(&cb->slots, fd);
+    if (slot) {
+        rv = epoll_cb_unregister(cb, slot, fd);
+    }
+    epoll_cb_wait_called(cb, fd);
+
+    epoll_set_unlock(cb->set);
+
+    return rv;
 }
 
 static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
@@ -619,34 +837,65 @@ static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
                                      apr_pollcb_cb_t func,
                                      void *baton)
 {
-    epoll_set_t *set = pollcb->pollset.epoll;
+    epoll_cb_t *cb = pollcb->pollset.epoll;
+    struct epoll_event *events = cb->set->events;
     apr_status_t rv;
-    int ret, i;
+    int ret, i, woken = 0;
 
-    rv = epoll_set_wait(set, set->events, pollcb->nalloc, timeout, &ret);
+    /* Not from a callback: the batch being called back would be
+     * overwritten
+     */
+    if (cb->in_callbacks) {
+        return APR_EINVAL;
+    }
+
+    rv = epoll_set_wait(cb->set, events, pollcb->nalloc, timeout, &ret);
     if (rv != APR_SUCCESS) {
         return rv;
     }
 
+    cb->in_callbacks = 1;
+    epoll_set_lock(cb->set);
+
     for (i = 0; i < ret; i++) {
-        apr_pollfd_t *pollfd = (apr_pollfd_t *)(set->events[i].data.ptr);
+        epoll_cb_slot_t *slot = epoll_cb_slot(cb, &events[i]);
+        apr_pollfd_t *pollfd;
 
-        if (!pollfd) {
-            continue; /* disarmed (ERR/HUP) */
+        if (!slot) {
+            continue; /* removed or added again since, or disarmed */
         }
-        if (epoll_set_is_wakeup(set, pollfd)) {
-            epoll_set_drain_wakeup(set);
-            return APR_EINTR;
+        pollfd = slot->pfd;
+        if (epoll_set_is_wakeup(cb->set, pollfd)) {
+            /* APR_EINTR once the batch is called back.  After a callback's
+             * error, the wakeup stays for the next call.
+             */
+            woken = 1;
+            continue;
         }
+        pollfd->rtnevents = get_epoll_revent(events[i].events);
+        epoll_cb_calling(cb, EPOLL_CB_FD(&events[i]));
 
-        pollfd->rtnevents = get_epoll_revent(set->events[i].events);
-
+        epoll_set_unlock(cb->set);
         rv = func(baton, pollfd);
-        if (rv) {
-            return rv;
+        epoll_set_lock(cb->set);
+
+        epoll_cb_called(cb);
+        if (rv != APR_SUCCESS) {
+            /* The rest of the batch is for the next call */
+            while (++i < ret) {
+                epoll_cb_rearm(cb, &events[i]);
+            }
+            break;
         }
     }
 
+    epoll_set_unlock(cb->set);
+    cb->in_callbacks = 0;
+
+    if (woken && rv == APR_SUCCESS) {
+        epoll_set_drain_wakeup(cb->set);
+        rv = APR_EINTR;
+    }
     return rv;
 }
 

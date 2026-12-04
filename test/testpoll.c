@@ -22,10 +22,19 @@
 #include "apr_network_io.h"
 #include "apr_poll.h"
 #include "apr_thread_proc.h"
+#include "apr_atomic.h"
 #include "apr_time.h"
+#include "apr_portable.h"
 
+#if APR_HAVE_UNISTD_H && !defined(WIN32)
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/resource.h>
+#endif
 #if defined(__linux__)
 #include "arch/unix/apr_private.h"
+#include <sched.h>
 #endif
 #ifndef HAVE_EPOLL_WAIT_RELIABLE_TIMEOUT
 #define HAVE_EPOLL_WAIT_RELIABLE_TIMEOUT 0
@@ -842,12 +851,20 @@ static apr_status_t wakeup_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
     return APR_SUCCESS;
 }
 
+/* With the default method, or the method data */
 static void pollcb_wakeup(abts_case *tc, void *data)
 {
     apr_status_t rv;
     apr_pollcb_t *pcb;
 
-    rv = apr_pollcb_create(&pcb, 1, p, APR_POLLSET_WAKEABLE);
+    if (data) {
+        rv = apr_pollcb_create_ex(&pcb, 1, p,
+                                  APR_POLLSET_WAKEABLE | APR_POLLSET_NODEFAULT,
+                                  *(const apr_pollset_method_e *)data);
+    }
+    else {
+        rv = apr_pollcb_create(&pcb, 1, p, APR_POLLSET_WAKEABLE);
+    }
     if (rv == APR_ENOTIMPL) {
         ABTS_NOT_IMPL(tc, "pollcb interface not supported");
         return;
@@ -870,6 +887,30 @@ static const apr_pollset_method_e pollset_methods[] = {
 };
 #define NUM_POLLSET_METHODS \
     (sizeof(pollset_methods) / sizeof(pollset_methods[0]))
+
+/* The pollcb tests above, with every other method available.  They run
+ * before pollset_wakeup() leaves a datagram to read on s[0].
+ */
+static void pollcb_methods(abts_case *tc, void *data)
+{
+    apr_pollcb_t *default_pollcb = pollcb;
+    int i;
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        apr_pollset_method_e m = pollset_methods[i];
+
+        if ((default_pollcb && m == apr_pollcb_method_get(default_pollcb))
+            || apr_pollcb_create_ex(&pollcb, LARGE_NUM_SOCKETS, p,
+                                    APR_POLLSET_NODEFAULT, m) != APR_SUCCESS) {
+            continue;
+        }
+        trigger_pollcb(tc, NULL);
+        timeout_pollcb(tc, NULL);
+        timeout_pollin_pollcb(tc, NULL);
+        pollcb_wakeup(tc, (void *)&pollset_methods[i]);
+    }
+    pollcb = default_pollcb;
+}
 
 /* apr_pollset_add() (with ps) or apr_pollcb_add() of pfd requesting
  * APR_POLLIN and event: added where the options honor event, else refused
@@ -1727,6 +1768,1827 @@ static void pollset_threadsafe_remove_close(abts_case *tc, void *data)
 }
 #endif
 
+/* The methods whose pollcb meets the contract documented in apr_poll.h (the
+ * other methods are added as they are converted), the tests below run for
+ * each one available
+ */
+static const apr_pollset_method_e pollcb_contract_methods[] = {
+    APR_POLLSET_EPOLL
+};
+#define NUM_POLLCB_CONTRACT_METHODS \
+    (sizeof(pollcb_contract_methods) / sizeof(pollcb_contract_methods[0]))
+
+/* A pollcb of the method data (with flags), or 0 if not available here */
+static int contract_pollcb_create(abts_case *tc, apr_pollcb_t **pcb,
+                                  apr_uint32_t size, apr_uint32_t flags,
+                                  void *data)
+{
+    apr_pollset_method_e m = *(const apr_pollset_method_e *)data;
+
+    if (apr_pollcb_create_ex(pcb, size, p, flags | APR_POLLSET_NODEFAULT,
+                             m) != APR_SUCCESS) {
+        ABTS_NOT_IMPL(tc, apr_psprintf(p, "%s pollcb not supported",
+                                       apr_poll_method_name(m)));
+        return 0;
+    }
+    return 1;
+}
+
+/* Wait for the n (at most 3) descriptors to be all readable (at most 5 s),
+ * so that the next poll reports them together.
+ */
+static void wait_all_readable(abts_case *tc, const apr_pollfd_t *pfds, int n)
+{
+    apr_time_t deadline = apr_time_now() + apr_time_from_sec(5);
+    apr_pollfd_t fds[3];
+    apr_int32_t nsds = 0;
+    int i;
+
+    do {
+        for (i = 0; i < n; i++) {
+            fds[i] = pfds[i];
+            fds[i].reqevents = APR_POLLIN;
+            fds[i].rtnevents = 0;
+        }
+        if (apr_poll(fds, n, &nsds, apr_time_from_msec(10)) != APR_SUCCESS) {
+            nsds = 0;
+        }
+    } while (nsds < n && apr_time_now() < deadline);
+    ABTS_INT_EQUAL(tc, n, nsds);
+}
+
+/* Removes the descriptor called back */
+static apr_status_t remove_self_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
+{
+    apr_pollcb_t *pcb = descriptor->client_data;
+
+    (*(int *)baton)++;
+    return apr_pollcb_remove(pcb, descriptor);
+}
+
+/* The callbacks remove their own descriptor, without waiting for
+ * themselves.  Both ready ones are called back once, then not polled.
+ */
+static void pollcb_remove_in_cb(abts_case *tc, void *data)
+{
+    apr_pollcb_t *pcb;
+    apr_pollfd_t pfds[2];
+    readable_t r[2];
+    apr_status_t rv;
+    int i, got = 0;
+
+    if (!contract_pollcb_create(tc, &pcb, 2, 0, data)) {
+        return;
+    }
+    for (i = 0; i < 2; i++) {
+        make_readable(tc, &r[i], &pfds[i], 0);
+        pfds[i].reqevents = APR_POLLIN;
+        pfds[i].client_data = pcb;
+        rv = apr_pollcb_add(pcb, &pfds[i]);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    }
+    wait_all_readable(tc, pfds, 2);
+
+    /* Both called back, by one call or two */
+    for (i = 0; i < 2 && got < 2; i++) {
+        rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), remove_self_pollcb_cb,
+                             &got);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    }
+    ABTS_INT_EQUAL(tc, 2, got);
+    rv = apr_pollcb_poll(pcb, apr_time_from_msec(10), remove_self_pollcb_cb,
+                         &got);
+    ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_TIMEUP(rv));
+    ABTS_INT_EQUAL(tc, 2, got);
+
+    for (i = 0; i < 2; i++) {
+        close_readable(&r[i]);
+    }
+}
+
+/* The callback removes the other ready descriptor and adds a third one.
+ * The removed one is not called back by the running call, and the added
+ * one is by the next.
+ */
+struct cb_add_remove {
+    apr_pollcb_t *pollcb;
+    apr_pollfd_t pfds[3];
+    int called[3];
+};
+
+static apr_status_t add_remove_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
+{
+    struct cb_add_remove *st = baton;
+    int i = (int)(descriptor - st->pfds);
+
+    st->called[i]++;
+    if (i < 2 && st->called[0] + st->called[1] == 1) {
+        apr_status_t rv;
+
+        rv = apr_pollcb_remove(st->pollcb, &st->pfds[1 - i]);
+        if (rv == APR_SUCCESS) {
+            rv = apr_pollcb_add(st->pollcb, &st->pfds[2]);
+        }
+        return rv;
+    }
+    return APR_SUCCESS;
+}
+
+static void pollcb_add_remove_in_cb(abts_case *tc, void *data)
+{
+    struct cb_add_remove st;
+    readable_t r[3];
+    apr_status_t rv;
+    int i;
+
+    memset(&st, 0, sizeof(st));
+    if (!contract_pollcb_create(tc, &st.pollcb, 3, 0, data)) {
+        return;
+    }
+    for (i = 0; i < 3; i++) {
+        make_readable(tc, &r[i], &st.pfds[i], 0);
+        st.pfds[i].reqevents = APR_POLLIN;
+        if (i < 2) {
+            rv = apr_pollcb_add(st.pollcb, &st.pfds[i]);
+            ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        }
+    }
+    wait_all_readable(tc, st.pfds, 2); /* reported by the same call */
+
+    rv = apr_pollcb_poll(st.pollcb, apr_time_from_sec(1),
+                         add_remove_pollcb_cb, &st);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, st.called[0] + st.called[1]);
+    ABTS_INT_EQUAL(tc, 0, st.called[2]);
+
+    rv = apr_pollcb_poll(st.pollcb, apr_time_from_sec(1),
+                         add_remove_pollcb_cb, &st);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 2, st.called[0] + st.called[1]);
+    ABTS_INT_EQUAL(tc, 1, st.called[2]);
+
+    for (i = 0; i < 3; i++) {
+        close_readable(&r[i]);
+    }
+}
+
+/* The callback for one of two ready descriptors removes the other one and
+ * reuses its apr_pollfd_t for an idle socket, which it adds.  The running
+ * call doesn't call that one back, its socket not ready.
+ */
+struct cb_slot_reuse {
+    apr_pollcb_t *pollcb;
+    apr_pollfd_t pfds[2];
+    apr_socket_t *idle;
+    int calls, reused_calls;
+};
+
+static apr_status_t slot_reuse_pollcb_cb(void *baton,
+                                         apr_pollfd_t *descriptor)
+{
+    struct cb_slot_reuse *st = baton;
+    apr_pollfd_t *other;
+    apr_status_t rv;
+
+    if (descriptor->client_data == st) {
+        st->reused_calls++;
+        return APR_SUCCESS;
+    }
+    if (st->calls++) {
+        return APR_SUCCESS;
+    }
+    other = &st->pfds[1 - (descriptor - st->pfds)];
+    rv = apr_pollcb_remove(st->pollcb, other);
+    if (rv == APR_SUCCESS) {
+        other->desc.s = st->idle;
+        other->rtnevents = 0;
+        other->client_data = st;
+        rv = apr_pollcb_add(st->pollcb, other);
+    }
+    return rv;
+}
+
+static void pollcb_slot_reuse_in_cb(abts_case *tc, void *data)
+{
+    struct cb_slot_reuse st;
+    apr_socket_t *idle_wr;
+    readable_t r[2];
+    apr_status_t rv;
+    int i;
+
+    memset(&st, 0, sizeof(st));
+    if (!contract_pollcb_create(tc, &st.pollcb, 2, 0, data)) {
+        return;
+    }
+    make_socket_pair(tc, &st.idle, &idle_wr);
+    for (i = 0; i < 2; i++) {
+        make_readable(tc, &r[i], &st.pfds[i], 0);
+        st.pfds[i].reqevents = APR_POLLIN;
+        rv = apr_pollcb_add(st.pollcb, &st.pfds[i]);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    }
+    wait_all_readable(tc, st.pfds, 2); /* reported by the same call */
+
+    rv = apr_pollcb_poll(st.pollcb, apr_time_from_sec(1),
+                         slot_reuse_pollcb_cb, &st);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, st.calls);
+    ABTS_INT_EQUAL(tc, 0, st.reused_calls);
+
+    for (i = 0; i < 2; i++) {
+        close_readable(&r[i]);
+    }
+    apr_socket_close(st.idle);
+    apr_socket_close(idle_wr);
+}
+
+/* The callback for one of two ready APR_POLLONESHOT descriptors re-arms the
+ * other one's socket with another apr_pollfd_t.  The old apr_pollfd_t is
+ * not called back by the running call, and the new one is by the next call.
+ */
+struct cb_rearm_other {
+    apr_pollcb_t *pollcb;
+    apr_pollfd_t pfds[2];
+    apr_pollfd_t rearmed;
+    int calls[2], rearmed_calls;
+};
+
+static apr_status_t rearm_other_pollcb_cb(void *baton,
+                                          apr_pollfd_t *descriptor)
+{
+    struct cb_rearm_other *st = baton;
+    int i;
+
+    if (descriptor == &st->rearmed) {
+        st->rearmed_calls++;
+        return APR_SUCCESS;
+    }
+    i = (int)(descriptor - st->pfds);
+    if (st->calls[i]++ || st->calls[1 - i]) {
+        return APR_SUCCESS;
+    }
+    st->rearmed = st->pfds[1 - i];
+    st->rearmed.rtnevents = 0;
+    return apr_pollcb_add(st->pollcb, &st->rearmed);
+}
+
+static void pollcb_rearm_other_in_cb(abts_case *tc, void *data)
+{
+    struct cb_rearm_other st;
+    readable_t r[2];
+    apr_status_t rv;
+    int i;
+
+    memset(&st, 0, sizeof(st));
+    if (!contract_pollcb_create(tc, &st.pollcb, 2, 0, data)) {
+        return;
+    }
+    for (i = 0; i < 2; i++) {
+        make_readable(tc, &r[i], &st.pfds[i], 0);
+        st.pfds[i].reqevents = APR_POLLIN | APR_POLLONESHOT;
+        rv = apr_pollcb_add(st.pollcb, &st.pfds[i]);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    }
+    wait_all_readable(tc, st.pfds, 2); /* reported by the same call */
+
+    rv = apr_pollcb_poll(st.pollcb, apr_time_from_sec(1),
+                         rearm_other_pollcb_cb, &st);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, st.calls[0] + st.calls[1]);
+    ABTS_INT_EQUAL(tc, 0, st.rearmed_calls);
+
+    rv = apr_pollcb_poll(st.pollcb, apr_time_from_sec(1),
+                         rearm_other_pollcb_cb, &st);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, st.calls[0] + st.calls[1]);
+    ABTS_INT_EQUAL(tc, 1, st.rearmed_calls);
+
+    for (i = 0; i < 2; i++) {
+        close_readable(&r[i]);
+    }
+}
+
+/* Two ready APR_POLLONESHOT descriptors, each in its own allocated
+ * apr_pollfd_t.  The callback for one removes the other, scrubs and frees
+ * its apr_pollfd_t, and adds its socket again with a new apr_pollfd_t.  The
+ * freed one is neither called back nor read, as a sanitizer would tell.  The
+ * new one is not called back with the old report by the running call, but
+ * by the next one.
+ */
+struct cb_free_other {
+    apr_pollcb_t *pollcb;
+    apr_pollfd_t *pfds[2];
+    apr_pollfd_t *readded;
+    int calls, readded_calls;
+};
+
+static apr_status_t free_other_pollcb_cb(void *baton,
+                                         apr_pollfd_t *descriptor)
+{
+    struct cb_free_other *st = baton;
+    apr_pollfd_t *other;
+    apr_status_t rv;
+    int i;
+
+    if (descriptor == st->readded) {
+        st->readded_calls++;
+        return APR_SUCCESS;
+    }
+    if (st->calls++) {
+        return APR_SUCCESS;
+    }
+    i = (descriptor == st->pfds[0]);
+    other = st->pfds[i];
+    rv = apr_pollcb_remove(st->pollcb, other);
+    if (rv == APR_SUCCESS) {
+        st->readded = malloc(sizeof(*other));
+        if (!st->readded) {
+            return APR_ENOMEM; /* failing the test's poll */
+        }
+        *st->readded = *other;
+        memset(other, 0xa5, sizeof(*other));
+        free(other);
+        st->pfds[i] = NULL;
+        rv = apr_pollcb_add(st->pollcb, st->readded);
+    }
+    return rv;
+}
+
+static void pollcb_free_other_in_cb(abts_case *tc, void *data)
+{
+    struct cb_free_other st;
+    apr_pollfd_t pfds[2];
+    readable_t r[2];
+    apr_status_t rv;
+    int i;
+
+    memset(&st, 0, sizeof(st));
+    if (!contract_pollcb_create(tc, &st.pollcb, 2, 0, data)) {
+        return;
+    }
+    for (i = 0; i < 2; i++) {
+        make_readable(tc, &r[i], &pfds[i], 0);
+        pfds[i].reqevents = APR_POLLIN | APR_POLLONESHOT;
+        /* malloc()ed, not from the pool: a read after free() shows in ASan */
+        st.pfds[i] = malloc(sizeof(apr_pollfd_t));
+        ABTS_PTR_NOTNULL(tc, st.pfds[i]);
+        *st.pfds[i] = pfds[i];
+        rv = apr_pollcb_add(st.pollcb, st.pfds[i]);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    }
+    wait_all_readable(tc, pfds, 2); /* reported by the same call */
+
+    rv = apr_pollcb_poll(st.pollcb, apr_time_from_sec(1),
+                         free_other_pollcb_cb, &st);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, st.calls);
+    ABTS_INT_EQUAL(tc, 0, st.readded_calls);
+
+    rv = apr_pollcb_poll(st.pollcb, apr_time_from_sec(1),
+                         free_other_pollcb_cb, &st);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, st.calls);
+    ABTS_INT_EQUAL(tc, 1, st.readded_calls);
+
+    for (i = 0; i < 2; i++) {
+        if (st.pfds[i]) {
+            apr_pollcb_remove(st.pollcb, st.pfds[i]);
+            free(st.pfds[i]);
+        }
+    }
+    if (st.readded) {
+        apr_pollcb_remove(st.pollcb, st.readded);
+        free(st.readded);
+    }
+    for (i = 0; i < 2; i++) {
+        close_readable(&r[i]);
+    }
+}
+
+/* The callback returns an error for both ready descriptors, APR_POLLONESHOT
+ * or APR_POLLET (reqevents).  Each call stops at the first callback, and the
+ * next call reports the other descriptor (re-armed).  Each is called back
+ * once in all.
+ */
+static apr_status_t error_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
+{
+    int *calls = baton;
+
+    calls[descriptor->client_data != NULL]++;
+    return APR_EGENERAL;
+}
+
+static void cb_error_method(abts_case *tc, apr_int16_t reqevents, void *data)
+{
+    apr_pollcb_t *pcb;
+    apr_pollfd_t pfds[2];
+    readable_t r[2];
+    apr_status_t rv;
+    int i, calls[2] = { 0, 0 };
+
+    if ((apr_poll_method_options(*(const apr_pollset_method_e *)data)
+         & reqevents) != reqevents) {
+        return;
+    }
+    if (!contract_pollcb_create(tc, &pcb, 2, 0, data)) {
+        return;
+    }
+    for (i = 0; i < 2; i++) {
+        make_readable(tc, &r[i], &pfds[i], 0);
+        pfds[i].reqevents = APR_POLLIN | reqevents;
+        pfds[i].client_data = i ? pcb : NULL;
+        rv = apr_pollcb_add(pcb, &pfds[i]);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    }
+    wait_all_readable(tc, pfds, 2); /* reported by the same call */
+
+    for (i = 0; i < 2; i++) {
+        rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), error_pollcb_cb,
+                             calls);
+        ABTS_INT_EQUAL(tc, APR_EGENERAL, rv);
+        ABTS_INT_EQUAL(tc, i + 1, calls[0] + calls[1]);
+    }
+    rv = apr_pollcb_poll(pcb, apr_time_from_msec(10), error_pollcb_cb, calls);
+    ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_TIMEUP(rv));
+    ABTS_INT_EQUAL(tc, 1, calls[0]);
+    ABTS_INT_EQUAL(tc, 1, calls[1]);
+
+    for (i = 0; i < 2; i++) {
+        apr_pollcb_remove(pcb, &pfds[i]);
+        close_readable(&r[i]);
+    }
+}
+
+static void pollcb_oneshot_cb_error(abts_case *tc, void *data)
+{
+    cb_error_method(tc, APR_POLLONESHOT, data);
+}
+
+static void pollcb_edge_cb_error(abts_case *tc, void *data)
+{
+    cb_error_method(tc, APR_POLLET, data);
+}
+
+/* A WAKEABLE pollcb is woken up before two APR_POLLONESHOT descriptors get
+ * ready, so they're reported after the wakeup.  Both are called back, then
+ * APR_EINTR is returned, with nothing left for the next call (none lost
+ * while disarmed).
+ */
+static apr_status_t wakeup_ready_pollcb_cb(void *baton,
+                                           apr_pollfd_t *descriptor)
+{
+    (*(int *)baton)++;
+    return APR_SUCCESS;
+}
+
+static void pollcb_wakeup_ready(abts_case *tc, void *data)
+{
+    apr_pollcb_t *pcb;
+    apr_pollfd_t pfds[2];
+    readable_t r[2];
+    apr_status_t rv;
+    int i, calls = 0;
+
+    if (!contract_pollcb_create(tc, &pcb, 2, APR_POLLSET_WAKEABLE, data)) {
+        return;
+    }
+    rv = apr_pollcb_wakeup(pcb);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    for (i = 0; i < 2; i++) {
+        make_readable(tc, &r[i], &pfds[i], 0);
+        pfds[i].reqevents = APR_POLLIN | APR_POLLONESHOT;
+        rv = apr_pollcb_add(pcb, &pfds[i]);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    }
+    wait_all_readable(tc, pfds, 2);
+
+    rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), wakeup_ready_pollcb_cb,
+                         &calls);
+    ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_EINTR(rv));
+    ABTS_INT_EQUAL(tc, 2, calls);
+    rv = apr_pollcb_poll(pcb, apr_time_from_msec(10), wakeup_ready_pollcb_cb,
+                         &calls);
+    ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_TIMEUP(rv));
+    ABTS_INT_EQUAL(tc, 2, calls);
+
+    for (i = 0; i < 2; i++) {
+        rv = apr_pollcb_remove(pcb, &pfds[i]);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        close_readable(&r[i]);
+    }
+}
+
+/* The callback calls apr_pollcb_poll() again, which fails with APR_EINVAL */
+struct cb_reentrant {
+    apr_pollcb_t *pollcb;
+    apr_status_t rv;
+    int calls;
+};
+
+static apr_status_t reentrant_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
+{
+    struct cb_reentrant *st = baton;
+
+    if (st->calls++ == 0) {
+        st->rv = apr_pollcb_poll(st->pollcb, 0, reentrant_pollcb_cb, st);
+    }
+    return APR_SUCCESS;
+}
+
+static void pollcb_poll_in_cb(abts_case *tc, void *data)
+{
+    struct cb_reentrant st;
+    apr_pollfd_t pfd;
+    readable_t r;
+    apr_status_t rv;
+
+    memset(&st, 0, sizeof(st));
+    if (!contract_pollcb_create(tc, &st.pollcb, 1, 0, data)) {
+        return;
+    }
+    make_readable(tc, &r, &pfd, 0);
+    pfd.reqevents = APR_POLLIN;
+    rv = apr_pollcb_add(st.pollcb, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    wait_all_readable(tc, &pfd, 1);
+
+    rv = apr_pollcb_poll(st.pollcb, apr_time_from_sec(1), reentrant_pollcb_cb,
+                         &st);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, st.calls);
+    ABTS_INT_EQUAL(tc, APR_EINVAL, st.rv);
+
+    rv = apr_pollcb_remove(st.pollcb, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    close_readable(&r);
+}
+
+/* A WAKEABLE pollcb is woken up, then a descriptor is reported after the
+ * wakeup and its callback returns an error.  The error is returned, and the
+ * next call reports the wakeup (APR_EINTR).
+ */
+static apr_status_t failing_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
+{
+    (*(int *)baton)++;
+    return APR_EGENERAL;
+}
+
+static void pollcb_wakeup_cb_error(abts_case *tc, void *data)
+{
+    apr_pollcb_t *pcb;
+    apr_pollfd_t pfd;
+    readable_t r;
+    apr_status_t rv;
+    int calls = 0;
+
+    if (!contract_pollcb_create(tc, &pcb, 2, APR_POLLSET_WAKEABLE, data)) {
+        return;
+    }
+    rv = apr_pollcb_wakeup(pcb);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    make_readable(tc, &r, &pfd, 0);
+    pfd.reqevents = APR_POLLIN | APR_POLLONESHOT;
+    rv = apr_pollcb_add(pcb, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    wait_all_readable(tc, &pfd, 1);
+
+    rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), failing_pollcb_cb, &calls);
+    ABTS_INT_EQUAL(tc, APR_EGENERAL, rv);
+    ABTS_INT_EQUAL(tc, 1, calls);
+    rv = apr_pollcb_poll(pcb, apr_time_from_msec(100), failing_pollcb_cb,
+                         &calls);
+    ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_EINTR(rv));
+    ABTS_INT_EQUAL(tc, 1, calls);
+
+    rv = apr_pollcb_remove(pcb, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    close_readable(&r);
+}
+
+/* APR_POLLEXCL descriptors, where the method honors it.  Level-triggered
+ * and edge-triggered ones are added, called back, removed and added again.
+ * An edge-triggered one not called back after a callback's error is
+ * reported by the next call.
+ */
+static apr_status_t count_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
+{
+    (*(int *)baton)++;
+    return APR_SUCCESS;
+}
+
+static void pollcb_exclusive(abts_case *tc, void *data)
+{
+    static const apr_int16_t reqevents[2] = {
+        APR_POLLIN | APR_POLLEXCL,
+        APR_POLLIN | APR_POLLET | APR_POLLEXCL
+    };
+    apr_pollset_method_e m = *(const apr_pollset_method_e *)data;
+    apr_pollcb_t *pcb;
+    apr_pollfd_t pfd;
+    readable_t r;
+    apr_status_t rv;
+    int i, calls;
+
+    if (!(apr_poll_method_options(m) & APR_POLLEXCL)) {
+        ABTS_NOT_IMPL(tc, apr_psprintf(p, "%s: no APR_POLLEXCL",
+                                       apr_poll_method_name(m)));
+        return;
+    }
+    if (!contract_pollcb_create(tc, &pcb, 2, 0, data)) {
+        return;
+    }
+    for (i = 0; i < 2; i++) {
+        make_readable(tc, &r, &pfd, 0);
+        pfd.reqevents = reqevents[i];
+        rv = apr_pollcb_add(pcb, &pfd);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        wait_all_readable(tc, &pfd, 1);
+
+        calls = 0;
+        rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), count_pollcb_cb,
+                             &calls);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        ABTS_INT_EQUAL(tc, 1, calls);
+        rv = apr_pollcb_remove(pcb, &pfd);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        rv = apr_pollcb_poll(pcb, apr_time_from_msec(10), count_pollcb_cb,
+                             &calls);
+        ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_TIMEUP(rv));
+        ABTS_INT_EQUAL(tc, 1, calls);
+
+        /* Added again, still readable */
+        rv = apr_pollcb_add(pcb, &pfd);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), count_pollcb_cb,
+                             &calls);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        ABTS_INT_EQUAL(tc, 2, calls);
+        rv = apr_pollcb_remove(pcb, &pfd);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        close_readable(&r);
+    }
+
+    cb_error_method(tc, APR_POLLET | APR_POLLEXCL, data);
+}
+
+#if APR_HAVE_UNISTD_H && !defined(WIN32)
+/* A socket at the free fd, a dup of s, or NULL */
+static apr_socket_t *dup_socket_at(apr_socket_t *s, int fd)
+{
+    apr_os_sock_t sd;
+    apr_socket_t *ds = NULL;
+
+    if (fcntl(fd, F_GETFD) != -1 || errno != EBADF) {
+        return NULL; /* not free */
+    }
+    if (apr_os_sock_get(&sd, s) != APR_SUCCESS || dup2(sd, fd) != fd) {
+        return NULL;
+    }
+    sd = fd;
+    if (apr_os_sock_put(&ds, &sd, p) != APR_SUCCESS) {
+        close(fd);
+        return NULL;
+    }
+    return ds;
+}
+
+/* Descriptors at high fds, in their own slots' pages (allocated by the
+ * first add of one of their fds, freed once none is in the pollcb), are
+ * called back, removed and added again.  Then a callback removes one whose
+ * report follows in the batch and adds it again, its page freed and
+ * allocated again.  That report is not called back, and the next call
+ * reports the descriptor added again.
+ */
+struct cb_high_fds {
+    apr_pollcb_t *pollcb;
+    apr_pollfd_t *low, *high, *readded;
+    int calls[2], readded_calls, high_first;
+};
+
+static apr_status_t high_fds_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
+{
+    struct cb_high_fds *st = baton;
+
+    if (descriptor == st->readded) {
+        st->readded_calls++;
+    }
+    else if (descriptor == st->high) {
+        st->high_first = 1;
+    }
+    else if (descriptor == st->low) {
+        apr_pollcb_remove(st->pollcb, st->high);
+        *st->readded = *st->high;
+        apr_pollcb_add(st->pollcb, st->readded);
+    }
+    else {
+        st->calls[descriptor->client_data != NULL]++;
+    }
+    return APR_SUCCESS;
+}
+
+static void pollcb_high_fds(abts_case *tc, void *data)
+{
+    struct cb_high_fds st;
+    apr_pollfd_t pfds[2], pfd_low, pfd_readded;
+    apr_socket_t *ds[2] = { NULL, NULL };
+    readable_t r[3];
+    struct rlimit rl;
+    apr_status_t rv;
+    int i, fds[2];
+
+    if (getrlimit(RLIMIT_NOFILE, &rl) != 0) {
+        ABTS_NOT_IMPL(tc, "getrlimit(RLIMIT_NOFILE) failed");
+        return;
+    }
+    fds[0] = (rl.rlim_cur == RLIM_INFINITY || rl.rlim_cur > 10000)
+             ? 10000 : (int)rl.rlim_cur - 1;
+    fds[1] = fds[0] - 300; /* another page */
+    if (fds[1] < 512) {
+        ABTS_NOT_IMPL(tc, "RLIMIT_NOFILE too low for high fds");
+        return;
+    }
+    memset(&st, 0, sizeof(st));
+    memset(pfds, 0, sizeof(pfds));
+    memset(&pfd_low, 0, sizeof(pfd_low));
+    memset(&pfd_readded, 0, sizeof(pfd_readded));
+    if (!contract_pollcb_create(tc, &st.pollcb, 4, 0, data)) {
+        return;
+    }
+    for (i = 0; i < 3; i++) {
+        make_readable(tc, &r[i], i ? &pfds[i - 1] : &pfd_low, 0);
+    }
+    for (i = 0; i < 2; i++) {
+        ds[i] = dup_socket_at(r[i + 1].srd, fds[i]);
+        if (!ds[i]) {
+            ABTS_NOT_IMPL(tc, apr_psprintf(p, "fd %d not available", fds[i]));
+            goto out;
+        }
+        pfds[i].desc.s = ds[i];
+        pfds[i].reqevents = APR_POLLIN;
+        pfds[i].client_data = i ? st.pollcb : NULL;
+    }
+
+    /* Both called back, removed, one added again */
+    for (i = 0; i < 2; i++) {
+        rv = apr_pollcb_add(st.pollcb, &pfds[i]);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    }
+    wait_all_readable(tc, pfds, 2);
+    rv = apr_pollcb_poll(st.pollcb, apr_time_from_sec(1), high_fds_pollcb_cb,
+                         &st);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, st.calls[0]);
+    ABTS_INT_EQUAL(tc, 1, st.calls[1]);
+    for (i = 0; i < 2; i++) {
+        rv = apr_pollcb_remove(st.pollcb, &pfds[i]);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    }
+    rv = apr_pollcb_remove(st.pollcb, &pfds[0]);
+    ABTS_INT_EQUAL(tc, APR_NOTFOUND, rv);
+    rv = apr_pollcb_poll(st.pollcb, apr_time_from_msec(10), high_fds_pollcb_cb,
+                         &st);
+    ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_TIMEUP(rv));
+    rv = apr_pollcb_add(st.pollcb, &pfds[0]);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollcb_poll(st.pollcb, apr_time_from_sec(1), high_fds_pollcb_cb,
+                         &st);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 2, st.calls[0]);
+    ABTS_INT_EQUAL(tc, 1, st.calls[1]);
+    rv = apr_pollcb_remove(st.pollcb, &pfds[0]);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    /* The low fd is reported first (added first).  Its callback removes
+     * the high one and adds it again.
+     */
+    st.low = &pfd_low;
+    st.high = &pfds[0];
+    st.readded = &pfd_readded;
+    pfd_low.reqevents = APR_POLLIN | APR_POLLONESHOT;
+    pfds[0].reqevents = APR_POLLIN | APR_POLLONESHOT;
+    rv = apr_pollcb_add(st.pollcb, &pfd_low);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollcb_add(st.pollcb, &pfds[0]);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollcb_poll(st.pollcb, apr_time_from_sec(1), high_fds_pollcb_cb,
+                         &st);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 0, st.high_first);
+    ABTS_INT_EQUAL(tc, 0, st.readded_calls);
+    rv = apr_pollcb_poll(st.pollcb, apr_time_from_sec(1), high_fds_pollcb_cb,
+                         &st);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, st.readded_calls);
+    rv = apr_pollcb_remove(st.pollcb, &pfd_readded);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollcb_remove(st.pollcb, &pfd_low);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+out:
+    for (i = 0; i < 2; i++) {
+        if (ds[i]) {
+            apr_socket_close(ds[i]);
+        }
+    }
+    for (i = 0; i < 3; i++) {
+        close_readable(&r[i]);
+    }
+}
+#endif /* APR_HAVE_UNISTD_H && !WIN32 */
+
+#if APR_HAS_THREADS
+struct pollcb_threadsafe_poller {
+    apr_pollcb_t *pollcb;
+    volatile int got;
+    volatile int stop;
+};
+
+static apr_status_t threadsafe_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
+{
+    struct pollcb_threadsafe_poller *poller = baton;
+
+    if (descriptor->client_data == poller) {
+        poller->got = 1;
+    }
+    return APR_SUCCESS;
+}
+
+static void * APR_THREAD_FUNC threadsafe_pollcb_poll(apr_thread_t *thd,
+                                                     void *data)
+{
+    struct pollcb_threadsafe_poller *poller = data;
+
+    /* Until the descriptor added meanwhile is called back, without a
+     * timeout.  Only the add ends the first poll, or else the watchdog's stop.
+     */
+    while (!poller->got && !poller->stop) {
+        apr_pollcb_poll(poller->pollcb, -1, threadsafe_pollcb_cb, poller);
+    }
+    apr_thread_exit(thd, APR_SUCCESS);
+    return NULL;
+}
+
+/* A readable descriptor added to a THREADSAFE and WAKEABLE pollcb while
+ * another thread polls it is called back in that thread.  A socket, or a
+ * pipe with use_pipe where files are pollable.
+ */
+static void threadsafe_add_method(abts_case *tc, int use_pipe, void *data)
+{
+    struct pollcb_threadsafe_poller poller;
+    apr_status_t rv, retval;
+    apr_thread_t *thd;
+    apr_pollfd_t pfd;
+    apr_time_t deadline;
+    readable_t r;
+
+    if (!contract_pollcb_create(tc, &poller.pollcb, 2,
+                                APR_POLLSET_THREADSAFE | APR_POLLSET_WAKEABLE,
+                                data)) {
+        return;
+    }
+    poller.got = 0;
+    poller.stop = 0;
+
+    make_readable(tc, &r, &pfd, use_pipe);
+    pfd.reqevents = APR_POLLIN;
+    pfd.client_data = &poller;
+
+    rv = apr_thread_create(&thd, NULL, threadsafe_pollcb_poll, &poller, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    apr_sleep(apr_time_from_msec(20)); /* let it poll */
+
+    /* Added while the other thread polls */
+    rv = apr_pollcb_add(poller.pollcb, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    /* The watchdog stops the poller if not called back within seconds */
+    deadline = apr_time_now() + apr_time_from_sec(5);
+    while (!poller.got && apr_time_now() < deadline) {
+        apr_sleep(apr_time_from_msec(1));
+    }
+    ABTS_INT_EQUAL(tc, 1, poller.got);
+    poller.stop = 1;
+    apr_pollcb_wakeup(poller.pollcb);
+    apr_thread_join(&retval, thd);
+
+    rv = apr_pollcb_remove(poller.pollcb, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    close_readable(&r);
+}
+
+static void pollcb_threadsafe(abts_case *tc, void *data)
+{
+    threadsafe_add_method(tc, 0, data);
+#if APR_FILES_AS_SOCKETS
+    threadsafe_add_method(tc, 1, data);
+#endif
+}
+
+#define PCB_REMOVE_CLOSE_NUM 200
+
+struct pollcb_remove_close_poller {
+    apr_pollcb_t *pollcb;
+    volatile int stop;
+    apr_status_t failed;
+    volatile int called;
+    volatile int removed_called; /* removed descriptors called back */
+};
+
+/* The descriptors in the pollcb have the poller as client_data, cleared
+ * once removed
+ */
+static apr_status_t remove_close_pollcb_cb(void *baton,
+                                           apr_pollfd_t *descriptor)
+{
+    struct pollcb_remove_close_poller *poller = baton;
+
+    if (descriptor->client_data != poller) {
+        poller->removed_called++;
+    }
+    poller->called++;
+    apr_sleep(100); /* the next ones called back later */
+    return APR_SUCCESS;
+}
+
+static void * APR_THREAD_FUNC remove_close_pollcb_poll(apr_thread_t *thd,
+                                                       void *data)
+{
+    struct pollcb_remove_close_poller *poller = data;
+    apr_status_t rv;
+
+    while (!poller->stop) {
+        rv = apr_pollcb_poll(poller->pollcb, apr_time_from_msec(10),
+                             remove_close_pollcb_cb, poller);
+        if (rv != APR_SUCCESS && rv != APR_EINTR && !APR_STATUS_IS_TIMEUP(rv)
+            && poller->failed == APR_SUCCESS) {
+            poller->failed = rv;
+        }
+    }
+    apr_thread_exit(thd, APR_SUCCESS);
+    return NULL;
+}
+
+/* Readable sockets are added to a pollcb (APR_POLLSET_THREADSAFE is implied,
+ * so not given), then removed and closed while another thread polls it,
+ * behind two other readable sockets.  The polls don't fail, and no callback
+ * of a removed descriptor starts once apr_pollcb_remove() has returned.
+ */
+static void pollcb_threadsafe_remove_close(abts_case *tc, void *data)
+{
+    struct pollcb_remove_close_poller poller;
+    apr_pollfd_t *pfds, bg_pfds[2];
+    readable_t bg[2];
+    apr_status_t rv, retval;
+    apr_thread_t *thd;
+    int i;
+
+    memset(&poller, 0, sizeof(poller));
+    if (!contract_pollcb_create(tc, &poller.pollcb, 4, 0, data)) {
+        return;
+    }
+
+    for (i = 0; i < 2; i++) {
+        make_readable(tc, &bg[i], &bg_pfds[i], 0);
+        bg_pfds[i].reqevents = APR_POLLIN;
+        bg_pfds[i].client_data = &poller;
+        rv = apr_pollcb_add(poller.pollcb, &bg_pfds[i]);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    }
+
+    rv = apr_thread_create(&thd, NULL, remove_close_pollcb_poll, &poller, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    /* Each its own (the pollcb keeps the caller's descriptor) */
+    pfds = apr_pcalloc(p, PCB_REMOVE_CLOSE_NUM * sizeof(apr_pollfd_t));
+    for (i = 0; i < PCB_REMOVE_CLOSE_NUM; i++) {
+        apr_pollfd_t *pfd = &pfds[i];
+        apr_socket_t *rd, *wr;
+        apr_size_t len = 1;
+
+        make_socket_pair(tc, &rd, &wr);
+        rv = apr_socket_send(wr, "x", &len);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        pfd->desc_type = APR_POLL_SOCKET;
+        pfd->desc.s = rd;
+        pfd->reqevents = APR_POLLIN;
+        pfd->client_data = &poller;
+        rv = apr_pollcb_add(poller.pollcb, pfd);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        apr_sleep(apr_time_from_msec(1)); /* let it poll it */
+        rv = apr_pollcb_remove(poller.pollcb, pfd);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        pfd->client_data = NULL;
+        apr_socket_close(rd);
+        apr_socket_close(wr);
+    }
+
+    poller.stop = 1;
+    apr_thread_join(&retval, thd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, poller.failed);
+    ABTS_ASSERT(tc, "descriptors called back", poller.called > 0);
+    ABTS_INT_EQUAL(tc, 0, poller.removed_called);
+    for (i = 0; i < 2; i++) {
+        rv = apr_pollcb_remove(poller.pollcb, &bg_pfds[i]);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        close_readable(&bg[i]);
+    }
+}
+
+/* A pollcb polled by another thread, whose callback for the readable
+ * descriptor pfds[0] blocks (until released, or for 100 ms once the main
+ * thread is about to remove the descriptor)
+ */
+struct pollcb_blocking_poller {
+    apr_pollcb_t *pollcb;
+    apr_pollfd_t pfds[2];
+    readable_t r[2];
+    apr_thread_t *thd;
+    int release_wait;           /* block until released, else until 100 ms
+                                 * after removing is set
+                                 */
+    volatile int stop;
+    volatile int entered;       /* pfds[0]'s callback started */
+    volatile int returned;      /* pfds[0]'s callback about to return */
+    volatile int release;
+    volatile int removing;      /* pfds[0] about to be removed */
+    volatile int calls;         /* pfds[0]'s callbacks */
+    volatile int other_calls;   /* pfds[1]'s callbacks */
+};
+
+static apr_status_t blocking_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
+{
+    struct pollcb_blocking_poller *poller = baton;
+    apr_time_t deadline = apr_time_now() + apr_time_from_sec(5);
+
+    if (descriptor != &poller->pfds[0]) {
+        poller->other_calls++;
+        return APR_SUCCESS;
+    }
+    poller->calls++;
+    poller->entered = 1;
+    while (!(poller->release_wait ? poller->release : poller->removing)
+           && apr_time_now() < deadline) {
+        apr_sleep(apr_time_from_msec(1));
+    }
+    if (!poller->release_wait) {
+        apr_sleep(apr_time_from_msec(100)); /* removing meanwhile */
+    }
+    poller->returned = 1;
+    return APR_SUCCESS;
+}
+
+static void * APR_THREAD_FUNC blocking_pollcb_poll(apr_thread_t *thd,
+                                                   void *data)
+{
+    struct pollcb_blocking_poller *poller = data;
+
+    while (!poller->stop) {
+        apr_pollcb_poll(poller->pollcb, apr_time_from_msec(10),
+                        blocking_pollcb_cb, poller);
+    }
+    apr_thread_exit(thd, APR_SUCCESS);
+    return NULL;
+}
+
+/* Start polling, pfds[0] readable (and pfds[1] too, if other), and wait for
+ * pfds[0]'s callback to start.  Returns 0 if the method data is unavailable.
+ */
+static int blocking_poller_start(abts_case *tc,
+                                 struct pollcb_blocking_poller *poller,
+                                 int release_wait, int other, void *data)
+{
+    apr_time_t deadline;
+    apr_status_t rv;
+    int i;
+
+    memset(poller, 0, sizeof(*poller));
+    if (!contract_pollcb_create(tc, &poller->pollcb, 2, 0, data)) {
+        return 0;
+    }
+    poller->release_wait = release_wait;
+    for (i = 0; i < 1 + !!other; i++) {
+        make_readable(tc, &poller->r[i], &poller->pfds[i], 0);
+        poller->pfds[i].reqevents = APR_POLLIN;
+        rv = apr_pollcb_add(poller->pollcb, &poller->pfds[i]);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    }
+
+    rv = apr_thread_create(&poller->thd, NULL, blocking_pollcb_poll, poller,
+                           p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    deadline = apr_time_now() + apr_time_from_sec(5);
+    while (!poller->entered && apr_time_now() < deadline) {
+        apr_sleep(apr_time_from_msec(1));
+    }
+    ABTS_INT_EQUAL(tc, 1, poller->entered);
+    return 1;
+}
+
+static void blocking_poller_stop(abts_case *tc,
+                                 struct pollcb_blocking_poller *poller,
+                                 int other)
+{
+    apr_status_t retval;
+    int i;
+
+    poller->release = 1;
+    poller->stop = 1;
+    apr_thread_join(&retval, poller->thd);
+    for (i = 0; i < 1 + !!other; i++) {
+        apr_pollcb_remove(poller->pollcb, &poller->pfds[i]);
+        close_readable(&poller->r[i]);
+    }
+}
+
+/* Removing the descriptor whose callback runs in the polling thread waits
+ * for the callback to return, and it's not called back afterwards (though
+ * still readable).
+ */
+static void pollcb_remove_waits_cb(abts_case *tc, void *data)
+{
+    struct pollcb_blocking_poller poller;
+    apr_status_t rv;
+    int calls;
+
+    if (!blocking_poller_start(tc, &poller, 0, 0, data)) {
+        return;
+    }
+
+    /* The callback runs until 100 ms after removing is set */
+    ABTS_INT_EQUAL(tc, 0, poller.returned);
+    poller.removing = 1;
+    rv = apr_pollcb_remove(poller.pollcb, &poller.pfds[0]);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, poller.returned);
+    calls = poller.calls;
+
+    apr_sleep(apr_time_from_msec(50)); /* polled again */
+    ABTS_INT_EQUAL(tc, calls, poller.calls);
+
+    blocking_poller_stop(tc, &poller, 0);
+    ABTS_INT_EQUAL(tc, calls, poller.calls);
+}
+
+/* Removing or adding another descriptor while a callback runs in the polling
+ * thread doesn't wait for it to return.
+ */
+static void pollcb_remove_other_no_wait(abts_case *tc, void *data)
+{
+    struct pollcb_blocking_poller poller;
+    apr_status_t rv;
+
+    if (!blocking_poller_start(tc, &poller, 1, 1, data)) {
+        return;
+    }
+
+    rv = apr_pollcb_remove(poller.pollcb, &poller.pfds[1]);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 0, poller.returned);
+    rv = apr_pollcb_add(poller.pollcb, &poller.pfds[1]);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 0, poller.returned);
+
+    /* Released, the next callbacks of pfds[0] return at once */
+    poller.release = 1;
+    rv = apr_pollcb_remove(poller.pollcb, &poller.pfds[0]);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, poller.returned);
+
+    blocking_poller_stop(tc, &poller, 1);
+}
+
+/* The APR_POLLONESHOT callback consumes what it reads, gets more to read
+ * (the descriptor stays ready) and re-arms its descriptor with
+ * apr_pollcb_add() before returning, while another thread removes it.
+ * apr_pollcb_remove() returns after that callback, and the descriptor is not
+ * called back afterwards (though readable).
+ */
+struct pollcb_rearm_poller {
+    apr_pollcb_t *pollcb;
+    apr_pollfd_t pfd;
+    readable_t r;
+    volatile int stop;
+    volatile int entered;
+    volatile int removed;
+    volatile int calls_after_remove;
+};
+
+static apr_status_t rearm_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
+{
+    struct pollcb_rearm_poller *poller = baton;
+    char buf[64];
+    apr_size_t len = sizeof(buf);
+
+    if (poller->removed) {
+        poller->calls_after_remove++;
+    }
+    poller->entered = 1;
+    apr_socket_recv(descriptor->desc.s, buf, &len);
+    len = 1;
+    apr_socket_send(poller->r.swr, "x", &len);
+    apr_sleep(apr_time_from_msec(10)); /* removed meanwhile */
+    return apr_pollcb_add(poller->pollcb, descriptor);
+}
+
+static void * APR_THREAD_FUNC rearm_pollcb_poll(apr_thread_t *thd, void *data)
+{
+    struct pollcb_rearm_poller *poller = data;
+
+    while (!poller->stop) {
+        apr_pollcb_poll(poller->pollcb, apr_time_from_msec(10),
+                        rearm_pollcb_cb, poller);
+    }
+    apr_thread_exit(thd, APR_SUCCESS);
+    return NULL;
+}
+
+static void pollcb_remove_rearmed_in_cb(abts_case *tc, void *data)
+{
+    struct pollcb_rearm_poller poller;
+    apr_status_t rv, retval;
+    apr_thread_t *thd;
+    apr_time_t deadline, start;
+
+    memset(&poller, 0, sizeof(poller));
+    if (!contract_pollcb_create(tc, &poller.pollcb, 1,
+                                APR_POLLSET_THREADSAFE, data)) {
+        return;
+    }
+    make_readable(tc, &poller.r, &poller.pfd, 0);
+    poller.pfd.reqevents = APR_POLLIN | APR_POLLONESHOT;
+    rv = apr_pollcb_add(poller.pollcb, &poller.pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    rv = apr_thread_create(&thd, NULL, rearm_pollcb_poll, &poller, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    deadline = apr_time_now() + apr_time_from_sec(5);
+    while (!poller.entered && apr_time_now() < deadline) {
+        apr_sleep(apr_time_from_msec(1));
+    }
+    ABTS_INT_EQUAL(tc, 1, poller.entered);
+
+    start = apr_time_now();
+    rv = apr_pollcb_remove(poller.pollcb, &poller.pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    poller.removed = 1;
+    ABTS_ASSERT(tc, "remove returned within 1 s",
+                apr_time_now() - start < apr_time_from_sec(1));
+    apr_sleep(apr_time_from_msec(100)); /* polled again */
+
+    poller.stop = 1;
+    apr_thread_join(&retval, thd);
+    ABTS_INT_EQUAL(tc, 0, poller.calls_after_remove);
+    close_readable(&poller.r);
+}
+
+/* Thread T removes descriptor D while D's callback runs.  The callback
+ * removes and closes D, and another thread adds a new socket U, trying to
+ * give it D's descriptor value: U stays in the pollcb once T's remove
+ * returned (only a re-add by D's callback itself is removed again).  The
+ * reuse of D's value matters for the methods keyed by fd (the slots of
+ * apr_arch_poll_slots.h), not for poll and select (keyed by the socket
+ * pointer).  It is tried, not guaranteed: Windows doesn't reuse SOCKET
+ * handles lowest first, so the collision may not be produced there, which
+ * is logged, U being checked anyway.
+ */
+struct pollcb_reused_fd {
+    apr_pollcb_t *pollcb;
+    apr_pool_t *upool;
+    apr_pollfd_t pfd_d, pfd_u;
+    apr_socket_t *d_rd, *d_wr, *sender, *u;
+    apr_sockaddr_t *u_sa;
+    apr_os_sock_t d_fd, u_fd;
+    int rearm;      /* the new socket one-shot, re-armed by its callback */
+    int cpu;        /* the CPU of the threads, -1 for any */
+    apr_status_t u_rv, remove_rv;
+    volatile int entered, removing, u_go, u_done, stop, u_calls, d_calls;
+};
+
+/* Run the calling thread on cpu (if not -1), and if idle only while the
+ * other threads of that CPU sleep (Linux only)
+ */
+static void reused_fd_sched(int cpu, int idle)
+{
+#if defined(__linux__) && defined(SCHED_IDLE)
+    if (cpu >= 0) {
+        cpu_set_t set;
+
+        CPU_ZERO(&set);
+        CPU_SET(cpu, &set);
+        sched_setaffinity(0, sizeof(set), &set);
+    }
+    if (idle) {
+        struct sched_param sp;
+
+        memset(&sp, 0, sizeof(sp));
+        sched_setscheduler(0, SCHED_IDLE, &sp);
+    }
+#endif
+}
+
+/* A CPU the calling thread may run on, -1 if unknown */
+static int reused_fd_cpu(void)
+{
+#if defined(__linux__) && defined(SCHED_IDLE)
+    cpu_set_t set;
+    int i;
+
+    if (sched_getaffinity(0, sizeof(set), &set) == 0) {
+        for (i = 0; i < CPU_SETSIZE; i++) {
+            if (CPU_ISSET(i, &set)) {
+                return i;
+            }
+        }
+    }
+#endif
+    return -1;
+}
+
+static apr_status_t reused_fd_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
+{
+    struct pollcb_reused_fd *st = baton;
+    apr_time_t deadline = apr_time_now() + apr_time_from_sec(5);
+
+    if (descriptor == &st->pfd_u) {
+        char buf[8];
+        apr_size_t len = sizeof(buf);
+
+        st->u_calls++;
+        apr_socket_recv(st->u, buf, &len);
+        if (st->rearm) {
+            apr_sleep(apr_time_from_msec(50)); /* T may run meanwhile */
+            apr_pollcb_add(st->pollcb, &st->pfd_u);
+        }
+        return APR_SUCCESS;
+    }
+    if (st->d_calls++) {
+        return APR_SUCCESS;
+    }
+    st->entered = 1;
+    while (!st->removing && apr_time_now() < deadline) {
+        apr_sleep(apr_time_from_msec(1));
+    }
+    apr_sleep(apr_time_from_msec(50)); /* T waits in the remove */
+    apr_pollcb_remove(st->pollcb, descriptor);
+    apr_socket_close(st->d_rd);
+    st->u_go = 1;
+    while (!st->u_done && apr_time_now() < deadline) {
+        apr_sleep(apr_time_from_msec(1));
+    }
+    return APR_SUCCESS;
+}
+
+static void * APR_THREAD_FUNC reused_fd_pollcb_poll(apr_thread_t *thd,
+                                                    void *data)
+{
+    struct pollcb_reused_fd *st = data;
+
+    reused_fd_sched(st->cpu, 0);
+    while (!st->stop) {
+        apr_pollcb_poll(st->pollcb, apr_time_from_msec(10),
+                        reused_fd_pollcb_cb, st);
+    }
+    apr_thread_exit(thd, APR_SUCCESS);
+    return NULL;
+}
+
+#define REUSED_FD_TRIES 256
+
+static void * APR_THREAD_FUNC reused_fd_pollcb_add(apr_thread_t *thd,
+                                                   void *data)
+{
+    struct pollcb_reused_fd *st = data;
+    apr_time_t deadline = apr_time_now() + apr_time_from_sec(5);
+    apr_socket_t *s;
+    apr_os_sock_t fd;
+    apr_size_t len = 1;
+    int k;
+
+    reused_fd_sched(st->cpu, 0);
+    while (!st->u_go && apr_time_now() < deadline) {
+        apr_sleep(apr_time_from_msec(1));
+    }
+    /* New sockets until one gets D's descriptor value, U being that one,
+     * else the last one.  On Unix the lowest free fd is used first, so the
+     * lower free ones are filled first.  The others stay open until the
+     * pool is destroyed.
+     */
+    for (k = 0; k < REUSED_FD_TRIES; k++) {
+        if (apr_socket_create(&s, APR_INET, SOCK_DGRAM, APR_PROTO_UDP,
+                              st->upool) != APR_SUCCESS
+            || apr_os_sock_get(&fd, s) != APR_SUCCESS) {
+            break;
+        }
+        st->u = s;
+        st->u_fd = fd;
+        if (fd == st->d_fd) {
+            break;
+        }
+    }
+    apr_sockaddr_info_get(&st->u_sa, "127.0.0.1", APR_INET, 0, 0, st->upool);
+    apr_socket_bind(st->u, st->u_sa);
+    apr_socket_addr_get(&st->u_sa, APR_LOCAL, st->u);
+    apr_socket_sendto(st->sender, st->u_sa, 0, "x", &len);
+    st->pfd_u.desc_type = APR_POLL_SOCKET;
+    st->pfd_u.desc.s = st->u;
+    st->pfd_u.reqevents = APR_POLLIN | (st->rearm ? APR_POLLONESHOT : 0);
+    st->u_rv = apr_pollcb_add(st->pollcb, &st->pfd_u);
+    st->u_done = 1;
+    apr_thread_exit(thd, APR_SUCCESS);
+    return NULL;
+}
+
+/* Log when U didn't get D's descriptor value (the collision not produced) */
+static void reused_fd_log(const struct pollcb_reused_fd *st)
+{
+    if (st->u_fd != st->d_fd) {
+        abts_log_message("the new socket didn't get the removed one's "
+                         "descriptor value, no collision produced");
+    }
+}
+
+static void pollcb_remove_reused_fd(abts_case *tc, void *data)
+{
+    struct pollcb_reused_fd st;
+    apr_thread_t *poller, *adder;
+    apr_status_t rv, retval;
+    apr_time_t deadline;
+    apr_size_t len = 1;
+
+    memset(&st, 0, sizeof(st));
+    st.cpu = -1;
+    if (!contract_pollcb_create(tc, &st.pollcb, 4, 0, data)) {
+        return;
+    }
+    rv = apr_pool_create(&st.upool, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_socket_create(&st.sender, APR_INET, SOCK_DGRAM, APR_PROTO_UDP,
+                           st.upool);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    make_socket_pair(tc, &st.d_rd, &st.d_wr);
+    rv = apr_socket_send(st.d_wr, "x", &len);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_os_sock_get(&st.d_fd, st.d_rd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    st.pfd_d.desc_type = APR_POLL_SOCKET;
+    st.pfd_d.desc.s = st.d_rd;
+    st.pfd_d.reqevents = APR_POLLIN;
+    rv = apr_pollcb_add(st.pollcb, &st.pfd_d);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    rv = apr_thread_create(&adder, NULL, reused_fd_pollcb_add, &st, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_thread_create(&poller, NULL, reused_fd_pollcb_poll, &st, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    deadline = apr_time_now() + apr_time_from_sec(5);
+    while (!st.entered && apr_time_now() < deadline) {
+        apr_sleep(apr_time_from_msec(1));
+    }
+    ABTS_INT_EQUAL(tc, 1, st.entered);
+    st.removing = 1;
+    rv = apr_pollcb_remove(st.pollcb, &st.pfd_d);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    st.stop = 1;
+    apr_thread_join(&retval, poller);
+    apr_thread_join(&retval, adder);
+
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, st.u_rv);
+    reused_fd_log(&st);
+    /* Called back by the poller already, or now */
+    apr_pollcb_poll(st.pollcb, apr_time_from_msec(200), reused_fd_pollcb_cb,
+                    &st);
+    ABTS_ASSERT(tc, "new descriptor still polled", st.u_calls > 0);
+
+    apr_pollcb_remove(st.pollcb, &st.pfd_u);
+    apr_socket_close(st.d_wr);
+    apr_pool_destroy(st.upool);
+}
+
+/* As above, with U one-shot, ready once added and re-armed by its callback
+ * after a pause.  All the threads run on one CPU, T at the lowest priority.
+ * Woken once D's callback returned, T runs only when U's callback pauses.
+ * T's remove returns without waiting for U's callback, and U stays in the
+ * pollcb.
+ */
+static void * APR_THREAD_FUNC reused_fd_pollcb_remove(apr_thread_t *thd,
+                                                      void *data)
+{
+    struct pollcb_reused_fd *st = data;
+    apr_time_t deadline = apr_time_now() + apr_time_from_sec(5);
+
+    reused_fd_sched(st->cpu, 1);
+    while (!st->entered && apr_time_now() < deadline) {
+        apr_sleep(apr_time_from_msec(1));
+    }
+    st->removing = 1;
+    st->remove_rv = apr_pollcb_remove(st->pollcb, &st->pfd_d);
+    apr_thread_exit(thd, APR_SUCCESS);
+    return NULL;
+}
+
+static void pollcb_remove_waits_once(abts_case *tc, void *data)
+{
+    struct pollcb_reused_fd st;
+    apr_thread_t *poller, *adder, *remover;
+    apr_status_t rv, retval;
+    apr_time_t deadline;
+    apr_size_t len = 1;
+    int calls;
+
+    memset(&st, 0, sizeof(st));
+    st.rearm = 1;
+    st.cpu = reused_fd_cpu();
+    if (!contract_pollcb_create(tc, &st.pollcb, 4, 0, data)) {
+        return;
+    }
+    rv = apr_pool_create(&st.upool, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_socket_create(&st.sender, APR_INET, SOCK_DGRAM, APR_PROTO_UDP,
+                           st.upool);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    make_socket_pair(tc, &st.d_rd, &st.d_wr);
+    rv = apr_socket_send(st.d_wr, "x", &len);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_os_sock_get(&st.d_fd, st.d_rd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    st.pfd_d.desc_type = APR_POLL_SOCKET;
+    st.pfd_d.desc.s = st.d_rd;
+    st.pfd_d.reqevents = APR_POLLIN;
+    rv = apr_pollcb_add(st.pollcb, &st.pfd_d);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    rv = apr_thread_create(&adder, NULL, reused_fd_pollcb_add, &st, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_thread_create(&remover, NULL, reused_fd_pollcb_remove, &st, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_thread_create(&poller, NULL, reused_fd_pollcb_poll, &st, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    apr_thread_join(&retval, remover);
+    apr_thread_join(&retval, adder);
+    st.stop = 1;
+    apr_thread_join(&retval, poller);
+
+    ABTS_INT_EQUAL(tc, 1, st.entered);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, st.remove_rv);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, st.u_rv);
+    reused_fd_log(&st);
+    /* Still armed (not called back yet, or re-armed by its callback) */
+    calls = st.u_calls;
+    rv = apr_socket_sendto(st.sender, st.u_sa, 0, "x", &len);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    deadline = apr_time_now() + apr_time_from_sec(1);
+    while (st.u_calls == calls && apr_time_now() < deadline) {
+        apr_pollcb_poll(st.pollcb, apr_time_from_msec(100),
+                        reused_fd_pollcb_cb, &st);
+    }
+    ABTS_ASSERT(tc, "new descriptor still polled", st.u_calls > calls);
+
+    apr_pollcb_remove(st.pollcb, &st.pfd_u);
+    apr_socket_close(st.d_wr);
+    apr_pool_destroy(st.upool);
+}
+
+/* A thread calling apr_pollcb_poll() for APR_POLLONESHOT UDP sockets, each
+ * datagram read then the socket re-armed and a datagram sent to another
+ * idle socket, while the main thread replaces idle sockets (a datagram sent
+ * to it, then remove, close, new socket, add): every callback is for a
+ * socket with a datagram pending, none for a socket idle or being re-armed
+ * (an event already consumed).  The new socket's apr_socket_t is allocated
+ * at the old one's address (and its fd likely the same), and a callback for
+ * the new socket with the old one's event is stale.  A callback for the old
+ * socket found before its remove (its generation, or while being replaced)
+ * is not.
+ */
+#define STRESS_SLOTS    64
+#define STRESS_INFLIGHT 8
+#define STRESS_MSECS    500
+
+enum { STRESS_IDLE, STRESS_PENDING, STRESS_BUSY, STRESS_REPLACING };
+
+struct stress_slot {
+    apr_pool_t *pool;
+    apr_socket_t *sock;
+    apr_sockaddr_t *sa;
+    apr_pollfd_t pfd;
+    volatile apr_uint32_t state;
+    volatile apr_uint32_t gen;      /* incremented by each replacement */
+};
+
+struct stress {
+    apr_pollcb_t *pollcb;
+    struct stress_slot slots[STRESS_SLOTS];
+    volatile apr_uint32_t stop;
+    /* The polling thread's */
+    apr_socket_t *sender;
+    apr_uint32_t seed;
+    int valid, stale, raced, errors;
+};
+
+static apr_uint32_t stress_rand(apr_uint32_t *seed)
+{
+    apr_uint32_t x = *seed;
+
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return *seed = x;
+}
+
+/* The slot's new socket, its client_data the slot's index and generation */
+static apr_status_t stress_socket(struct stress_slot *s, int k, apr_pool_t *p)
+{
+    apr_sockaddr_t *sa;
+    apr_status_t rv;
+
+    rv = apr_sockaddr_info_get(&sa, "127.0.0.1", APR_INET, 0, 0, p);
+    if (rv == APR_SUCCESS) {
+        rv = apr_socket_create(&s->sock, APR_INET, SOCK_DGRAM, APR_PROTO_UDP,
+                               p);
+    }
+    if (rv == APR_SUCCESS) {
+        rv = apr_socket_bind(s->sock, sa);
+    }
+    if (rv == APR_SUCCESS) {
+        rv = apr_socket_addr_get(&s->sa, APR_LOCAL, s->sock);
+    }
+    if (rv == APR_SUCCESS) {
+        rv = apr_socket_timeout_set(s->sock, 0);
+    }
+    if (rv == APR_SUCCESS) {
+        apr_uintptr_t gen = apr_atomic_read32(&s->gen);
+
+        memset(&s->pfd, 0, sizeof(s->pfd));
+        s->pfd.desc_type = APR_POLL_SOCKET;
+        s->pfd.desc.s = s->sock;
+        s->pfd.reqevents = APR_POLLIN | APR_POLLONESHOT;
+        s->pfd.client_data = (void *)(k | (gen << 8));
+    }
+    return rv;
+}
+
+/* Send a datagram to an idle socket (pending then) */
+static void stress_send(struct stress *st, apr_socket_t *sender,
+                        apr_uint32_t *seed)
+{
+    while (!st->stop) {
+        struct stress_slot *s = &st->slots[stress_rand(seed) % STRESS_SLOTS];
+
+        if (apr_atomic_cas32(&s->state, STRESS_PENDING,
+                             STRESS_IDLE) == STRESS_IDLE) {
+            apr_size_t len = 1;
+
+            apr_socket_sendto(sender, s->sa, 0, "x", &len);
+            return;
+        }
+    }
+}
+
+/* A descriptor called back: read its datagram if pending, re-arm it, send
+ * a datagram to another idle socket.
+ */
+static apr_status_t stress_pollcb_cb(void *baton, apr_pollfd_t *d)
+{
+    struct stress *st = baton;
+    apr_uintptr_t v = (apr_uintptr_t)d->client_data;
+    struct stress_slot *s = &st->slots[v & 0xFF];
+    apr_uint32_t gen = apr_atomic_read32(&s->gen) & 0xFFFFFFu;
+    apr_uint32_t state = STRESS_IDLE;
+    apr_size_t len;
+    char buf[8];
+
+    if (!(d->rtnevents & APR_POLLIN) || (v >> 8) != gen
+        || (state = apr_atomic_cas32(&s->state, STRESS_BUSY,
+                                     STRESS_PENDING)) != STRESS_PENDING) {
+        if ((d->rtnevents & APR_POLLIN)
+            && ((v >> 8) != gen || state == STRESS_REPLACING)) {
+            st->raced++; /* the old socket, before its remove */
+            return APR_SUCCESS;
+        }
+        /* Not pending: re-arm it if idle (disarmed by this callback) */
+        st->stale++;
+        if (apr_atomic_cas32(&s->state, STRESS_BUSY,
+                             STRESS_IDLE) == STRESS_IDLE) {
+            if (apr_pollcb_add(st->pollcb, &s->pfd)) {
+                st->errors++;
+            }
+            apr_atomic_set32(&s->state, STRESS_IDLE);
+        }
+        return APR_SUCCESS;
+    }
+    len = sizeof(buf);
+    if (apr_socket_recv(s->sock, buf, &len) || len != 1) {
+        st->stale++; /* nothing to read */
+    }
+    else {
+        st->valid++;
+    }
+    if (apr_pollcb_add(st->pollcb, &s->pfd)) {
+        st->errors++;
+    }
+    apr_atomic_set32(&s->state, STRESS_IDLE);
+    stress_send(st, st->sender, &st->seed);
+    return APR_SUCCESS;
+}
+
+static void * APR_THREAD_FUNC stress_poll(apr_thread_t *thd, void *data)
+{
+    struct stress *st = data;
+    apr_status_t rv;
+
+    while (!st->stop) {
+        rv = apr_pollcb_poll(st->pollcb, apr_time_from_msec(10),
+                             stress_pollcb_cb, st);
+        if (rv != APR_SUCCESS && rv != APR_EINTR
+            && !APR_STATUS_IS_TIMEUP(rv)) {
+            st->errors++;
+        }
+    }
+    apr_thread_exit(thd, APR_SUCCESS);
+    return NULL;
+}
+
+static void pollcb_threadsafe_stress(abts_case *tc, void *data)
+{
+    apr_pollset_method_e m = *(const apr_pollset_method_e *)data;
+    struct stress st;
+    apr_thread_t *thd;
+    apr_socket_t *sender;
+    apr_status_t rv, retval;
+    apr_uint32_t seed = 88172645u;
+    apr_time_t end;
+    int i, replaced = 0;
+
+    if (!oneshot_supported(m)) {
+        ABTS_NOT_IMPL(tc, apr_psprintf(p, "%s: no APR_POLLONESHOT",
+                                       apr_poll_method_name(m)));
+        return;
+    }
+    memset(&st, 0, sizeof(st));
+    if (!contract_pollcb_create(tc, &st.pollcb, STRESS_SLOTS,
+                                APR_POLLSET_THREADSAFE, data)) {
+        return;
+    }
+
+    for (i = 0; i < STRESS_SLOTS; i++) {
+        struct stress_slot *s = &st.slots[i];
+
+        apr_pool_create(&s->pool, p);
+        rv = stress_socket(s, i, s->pool);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        rv = apr_pollcb_add(st.pollcb, &s->pfd);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    }
+    rv = apr_socket_create(&sender, APR_INET, SOCK_DGRAM, APR_PROTO_UDP, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    st.seed = 0x9E3779B9u;
+    rv = apr_socket_create(&st.sender, APR_INET, SOCK_DGRAM, APR_PROTO_UDP,
+                           p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    for (i = 0; i < STRESS_INFLIGHT; i++) {
+        stress_send(&st, sender, &seed);
+    }
+    rv = apr_thread_create(&thd, NULL, stress_poll, &st, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    end = apr_time_now() + apr_time_from_msec(STRESS_MSECS);
+    while (apr_time_now() < end) {
+        struct stress_slot *s = &st.slots[stress_rand(&seed) % STRESS_SLOTS];
+        apr_size_t len = 1;
+
+        if (apr_atomic_cas32(&s->state, STRESS_REPLACING,
+                             STRESS_IDLE) != STRESS_IDLE) {
+            continue;
+        }
+        apr_socket_sendto(sender, s->sa, 0, "x", &len);
+        rv = apr_pollcb_remove(st.pollcb, &s->pfd);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        apr_pool_clear(s->pool); /* closes the socket */
+        apr_atomic_inc32(&s->gen);
+        rv = stress_socket(s, (int)(s - st.slots), s->pool);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        rv = apr_pollcb_add(st.pollcb, &s->pfd);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        apr_atomic_set32(&s->state, STRESS_IDLE);
+        replaced++;
+    }
+    st.stop = 1;
+
+    apr_thread_join(&retval, thd);
+    apr_socket_close(st.sender);
+    apr_socket_close(sender);
+    for (i = 0; i < STRESS_SLOTS; i++) {
+        apr_pool_destroy(st.slots[i].pool);
+    }
+    ABTS_ASSERT(tc, apr_psprintf(p, "%s pollcb: %d stale callbacks (%d "
+                                 "valid, %d raced, %d replaced)",
+                                 apr_poll_method_name(m), st.stale, st.valid,
+                                 st.raced, replaced),
+                st.stale == 0);
+    ABTS_INT_EQUAL(tc, 0, st.errors);
+    ABTS_TRUE(tc, st.valid > 0);
+}
+#endif /* APR_HAS_THREADS */
+
 static void poller_method(abts_case *tc, apr_pollset_method_e m,
                           int use_pipe, int *n)
 {
@@ -2180,6 +4042,8 @@ static void justsleep(abts_case *tc, void *data)
 
 abts_suite *testpoll(abts_suite *suite)
 {
+    apr_size_t i;
+
     suite = ADD_SUITE(suite)
 
     abts_run_test(suite, create_all_sockets, NULL);
@@ -2214,6 +4078,7 @@ abts_suite *testpoll(abts_suite *suite)
     abts_run_test(suite, trigger_pollcb, NULL);
     abts_run_test(suite, timeout_pollcb, NULL);
     abts_run_test(suite, timeout_pollin_pollcb, NULL);
+    abts_run_test(suite, pollcb_methods, NULL);
     abts_run_test(suite, pollset_wakeup, NULL);
     abts_run_test(suite, pollcb_wakeup, NULL);
     abts_run_test(suite, pollcb_oneshot, NULL);
@@ -2226,6 +4091,34 @@ abts_suite *testpoll(abts_suite *suite)
     abts_run_test(suite, pollset_threadsafe, NULL);
     abts_run_test(suite, pollset_threadsafe_remove_close, NULL);
 #endif
+    for (i = 0; i < NUM_POLLCB_CONTRACT_METHODS; i++) {
+        void *m = (void *)&pollcb_contract_methods[i];
+
+        abts_run_test(suite, pollcb_remove_in_cb, m);
+        abts_run_test(suite, pollcb_add_remove_in_cb, m);
+        abts_run_test(suite, pollcb_slot_reuse_in_cb, m);
+        abts_run_test(suite, pollcb_rearm_other_in_cb, m);
+        abts_run_test(suite, pollcb_free_other_in_cb, m);
+        abts_run_test(suite, pollcb_oneshot_cb_error, m);
+        abts_run_test(suite, pollcb_edge_cb_error, m);
+        abts_run_test(suite, pollcb_wakeup_ready, m);
+        abts_run_test(suite, pollcb_poll_in_cb, m);
+        abts_run_test(suite, pollcb_wakeup_cb_error, m);
+        abts_run_test(suite, pollcb_exclusive, m);
+#if APR_HAVE_UNISTD_H && !defined(WIN32)
+        abts_run_test(suite, pollcb_high_fds, m);
+#endif
+#if APR_HAS_THREADS
+        abts_run_test(suite, pollcb_threadsafe, m);
+        abts_run_test(suite, pollcb_threadsafe_remove_close, m);
+        abts_run_test(suite, pollcb_remove_waits_cb, m);
+        abts_run_test(suite, pollcb_remove_other_no_wait, m);
+        abts_run_test(suite, pollcb_remove_rearmed_in_cb, m);
+        abts_run_test(suite, pollcb_remove_reused_fd, m);
+        abts_run_test(suite, pollcb_remove_waits_once, m);
+        abts_run_test(suite, pollcb_threadsafe_stress, m);
+#endif
+    }
     abts_run_test(suite, pollset_poller, NULL);
     abts_run_test(suite, pollset_poller_disarmed, NULL);
     abts_run_test(suite, methods_options, NULL);

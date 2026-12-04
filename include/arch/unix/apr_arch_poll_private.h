@@ -177,13 +177,16 @@ struct apr_pollset_t
 };
 
 #if defined(HAVE_EPOLL)
-/* What the epoll method's pollset and pollcb share (poll/unix/epoll.c) */
+/* What the epoll method's pollset and pollcb share, and its pollcb
+ * (poll/unix/epoll.c)
+ */
 typedef struct epoll_set_t epoll_set_t;
+typedef struct epoll_cb_t epoll_cb_t;
 #endif
 
 typedef union {
 #if defined(HAVE_EPOLL)
-    epoll_set_t *epoll;
+    epoll_cb_t *epoll;
 #endif
 #if defined(HAVE_PORT_CREATE)
     port_event_t *port;
