@@ -3216,6 +3216,7 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_poll(apr_pool_t *pool,
 {
     apr_ldap_connection_t conn;
     apr_ldap_opt_t opt;
+    apr_pollfd_t *pending = NULL;
 
     apr_status_t status;
 
@@ -3247,28 +3248,37 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_poll(apr_pool_t *pool,
         if (APR_WANT_READ == status) {
 
             /* wait for socket to be readable, then process another result */
-            status = apr_pollcb_add(conn.poll, &conn.socket_read);
-            if (APR_SUCCESS != status) {
-                break;
-            }
+            pending = &conn.socket_read;
 
         }
         else if (APR_WANT_WRITE == status) {
 
             /* wait for socket to be writeable, then process result */
-            status = apr_pollcb_add(conn.poll, &conn.socket_write);
-            if (APR_SUCCESS != status) {
-                break;
-            }
+            pending = &conn.socket_write;
 
         }
         else {
             break;
         }
 
+        status = apr_pollcb_add(conn.poll, pending);
+        if (APR_SUCCESS != status) {
+            pending = NULL;
+            break;
+        }
+
         status = apr_pollcb_poll(conn.poll, timeout, apr_ldap_connection_cb, &conn);
 
     } while (1);
+
+    /* The callback removes the descriptor it is called for, but the poll
+     * may return without calling it, on a timeout, APR_EINTR or an error.
+     * Remove the descriptor then, since it lives on this stack.
+     * APR_NOTFOUND, when the callback removed it already, is ignored.
+     */
+    if (pending) {
+        apr_pollcb_remove(conn.poll, pending);
+    }
 
     return status;
 }
