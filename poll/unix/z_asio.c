@@ -680,15 +680,19 @@ static apr_status_t asio_pollset_poll(apr_pollset_t *pollset,
     return rv;
 }  /* end of asio_pollset_poll */
 
-/* With the ring lock held: re-issue the async poll of elem (completed) */
-static void asio_reissue(asio_elem_t *elem)
+/* Re-issue the async poll of the completed elem, with the ring lock held.
+ * On failure elem is disarmed until removed, or added again if it's an
+ * APR_POLLONESHOT descriptor.
+ */
+static apr_status_t asio_reissue(asio_elem_t *elem)
 {
     elem->state = ASIO_INIT;
     elem->a.aio_cflags &= ~AIO_OK2COMPIMD; /* not OK to complete inline */
     if (0 != asyncio(&elem->a)) {
-        /* not polled anymore, the next add re-issues it */
         elem->state = ASIO_DISARMED;
+        return errno;
     }
+    return APR_SUCCESS;
 }
 
 /* apr_pollset_poller_poll(): msgrcv() delivers each completion to a single
@@ -724,7 +728,7 @@ static apr_status_t asio_pollset_poller_poll(apr_pollset_poller_t *poller,
     }
 
     ret = __msgrcv_timed(priv->msg_q, &msg_buff, sizeof(asio_elem_t *), 0,
-                         NULL, &tv);
+                         0, &tv);
     if (ret <= 0) {
         rv = (errno == EAGAIN) ? APR_TIMEUP : errno;
     }
@@ -742,18 +746,21 @@ static apr_status_t asio_pollset_poller_poll(apr_pollset_poller_t *poller,
             if (pollset_is_wakeup(pollset, &elem->pfd)) {
                 pollset_drain_wakeup(pollset);
                 woken = 1;
-                asio_reissue(elem);
+                (void)asio_reissue(elem);
             }
             else {
                 results[j] = elem->pfd;
                 results[j].rtnevents = get_revent(elem->os_pfd.revents);
-                j++;
                 if (elem->pfd.reqevents & APR_POLLONESHOT) {
                     elem->state = ASIO_DISARMED;
                 }
-                else {
-                    asio_reissue(elem);
+                else if (asio_reissue(elem) != APR_SUCCESS) {
+                    /* Not polled anymore.  Reported in error for the caller
+                     * to remove it, since only a one-shot add re-issues it.
+                     */
+                    results[j].rtnevents |= APR_POLLERR;
                 }
+                j++;
             }
         }
         if (j >= max) {
