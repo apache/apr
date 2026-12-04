@@ -26,9 +26,12 @@
 #include "apr_arch_inherit.h"
 #if APR_HAS_THREADS
 #include "apr_thread_mutex.h"
+#include "apr_thread_cond.h"
 #endif
 
 #if defined(HAVE_PORT_CREATE)
+
+#include "apr_arch_poll_slots.h"
 
 static apr_int16_t get_event(apr_int16_t event)
 {
@@ -68,8 +71,8 @@ static apr_int16_t get_revent(apr_int16_t event)
 
 /* What a pollset and a pollcb share.  It holds the event port, the rules to
  * associate and dissociate its descriptors, the wait and the wakeup.  Each
- * keeps its own descriptors beside it, a pollset's elements or the caller's
- * apr_pollfd_t in the user value.
+ * keeps its own descriptors beside it, the pollset in elements and the
+ * pollcb in slots (apr_arch_poll_slots.h).
  *
  * A descriptor (PORT_SOURCE_FD) is dissociated from the port once
  * port_getn() returns its event, so its owner associates it again to have it
@@ -197,9 +200,11 @@ static apr_status_t port_set_wait(port_set_t *set, port_event_t list[],
     tvptr = poll_timespec(timeout, &tv);
 
     *nget = 1; /* wait for one event at least */
-    list[0].portev_user = (void *)-1; /* so we can double check that an
-                                       * event was returned
-                                       */
+    /* So we can double check that an event was returned.  The object of a
+     * PORT_SOURCE_FD event is its fd, never this value, while the user value
+     * may be anything, like a pollcb's stamp.
+     */
+    list[0].portev_object = (uintptr_t)-1;
 
     ret = port_getn(set->port_fd, list, max, nget, tvptr);
     /* Note: 32-bit port_getn() on Solaris 10 x86 returns large negative
@@ -212,11 +217,11 @@ static apr_status_t port_set_wait(port_set_t *set, port_event_t list[],
         switch(rv) {
         case EINTR:
         case ETIME:
-            if (*nget > 0 && list[0].portev_user != (void *)-1) {
+            if (*nget > 0 && list[0].portev_object != (uintptr_t)-1) {
                 /* This confusing API can return an event at the same time
                  * that it reports EINTR or ETIME.  If that occurs, just
                  * report the event.  With EINTR, nget can be > 0 without
-                 * any event, so check that portev_user was filled in.
+                 * any event, so check that portev_object was filled in.
                  *
                  * (Maybe it will be simplified; see thread
                  *   http://mail.opensolaris.org
@@ -757,9 +762,155 @@ static const apr_pollset_provider_t impl = {
 
 const apr_pollset_provider_t *apr_pollset_provider_port = &impl;
 
+/* The pollcb's descriptors are kept in the slots of apr_arch_poll_slots.h,
+ * found by their fd, so that an add, a remove and the check of a reported
+ * event each find theirs at once.  The port reports the fd of an event
+ * (portev_object), and its user value carries the stamp of the descriptor's
+ * add.  A callback runs only if the slot still holds that stamp.  So a
+ * descriptor removed or added again since it was reported is not called
+ * back with that report, and the caller's apr_pollfd_t is never read once
+ * removed.  The stamp has 32 bits, so it fits in the pointer-sized user
+ * value of every platform.
+ *
+ * The port dissociates a descriptor once its event is returned, so the
+ * poller associates it again after its callback.  It doesn't for a one-shot
+ * descriptor, which the next add re-arms.  Nor does it when the slot doesn't
+ * hold the stamp anymore, the descriptor being removed, or added again and
+ * so associated by that add.  A callback can then remove its own
+ * descriptor, which isn't associated again.
+ */
+typedef pollcb_slot_t port_cb_slot_t;
+
+struct port_cb_t {
+    port_set_t *set;            /* its lock for the slots too */
+    pollcb_slots_t slots;
+    /* apr_pollcb_poll() is calling back.  It needs no lock since only the
+     * polling thread, where the callbacks run, sets, clears and reads it.
+     * It doesn't detect concurrent polls, which the contract forbids.
+     */
+    int in_callbacks;
+#if APR_HAS_THREADS
+    apr_thread_cond_t *called;  /* the callback of calling returned */
+    apr_os_thread_t poller;     /* the thread calling back */
+    int calling;                /* the fd called back, -1 if none */
+    int drop;                   /* a remover waits for calling's callback */
+    int readded;                /* calling's callback added it back */
+    apr_uint32_t ncalled;       /* callbacks returned (wraps) */
+#endif
+};
+
+/* The user value of an add with stamp, and the stamp and fd of an event ev */
+#define PORT_CB_USER(stamp) ((void *)(apr_uintptr_t)(apr_uint32_t)(stamp))
+#define PORT_CB_STAMP(ev) ((apr_uint32_t)(apr_uintptr_t)(ev)->portev_user)
+#define PORT_CB_FD(ev) ((int)(ev)->portev_object)
+
+/* The slot of the event ev if still the add reported, else NULL */
+static APR_INLINE port_cb_slot_t *port_cb_slot(port_cb_t *cb,
+                                               const port_event_t *ev)
+{
+    port_cb_slot_t *slot = pollcb_slot_find(&cb->slots, PORT_CB_FD(ev));
+
+    if (slot && slot->stamp == PORT_CB_STAMP(ev)) {
+        return slot;
+    }
+    return NULL;
+}
+
+/* Dissociate the descriptor of the slot of fd and free the slot, which can't
+ * be used after this.  The slot tells that the descriptor was in the pollcb,
+ * so port_set_dissociate()'s ENOENT is ignored.  The descriptor may be
+ * dissociated already, its event returned.
+ */
+static void port_cb_unregister(port_cb_t *cb, int fd)
+{
+    (void)port_set_dissociate(cb->set, fd);
+    pollcb_slot_put(&cb->slots, fd);
+}
+
+#if APR_HAS_THREADS
+/* Under the lock, mark fd as being called back by this thread */
+static void port_cb_calling(port_cb_t *cb, int fd)
+{
+    cb->calling = fd;
+    cb->poller = apr_os_thread_current();
+}
+
+/* Under the lock, after the callback of cb->calling.  If a remover waits for
+ * it, remove the descriptor again if the callback itself added it back, then
+ * wake up the remover.  Another descriptor of that fd, added by another
+ * thread once the callback closed the first, stays.
+ */
+static void port_cb_called(port_cb_t *cb)
+{
+    if (cb->drop) {
+        if (cb->readded && pollcb_slot_find(&cb->slots, cb->calling)) {
+            port_cb_unregister(cb, cb->calling);
+        }
+        cb->drop = 0;
+        apr_thread_cond_broadcast(cb->called);
+    }
+    cb->readded = 0;
+    cb->calling = -1;
+    cb->ncalled++;
+}
+
+/* Under the lock, an add of fd.  Note whether the callback of fd adds it
+ * back, for port_cb_called().
+ */
+static void port_cb_adding(port_cb_t *cb, int fd)
+{
+    if (fd == cb->calling) {
+        cb->readded = apr_os_thread_equal(cb->poller,
+                                          apr_os_thread_current());
+    }
+}
+
+/* Under the lock, wait for the callback of fd running in another thread,
+ * which removes the descriptor again (port_cb_called()).  A callback
+ * doesn't wait for itself.  Only the callback running now is waited for,
+ * since a later callback of fd is for a descriptor added since.
+ */
+static void port_cb_wait_called(port_cb_t *cb, int fd)
+{
+    apr_uint32_t ncalled = cb->ncalled;
+
+    while (cb->calling == fd && cb->ncalled == ncalled
+           && !apr_os_thread_equal(cb->poller, apr_os_thread_current())) {
+        cb->drop = 1;
+        apr_thread_cond_wait(cb->called, cb->set->lock);
+    }
+}
+#else
+#define port_cb_calling(cb, fd)     do { } while (0)
+#define port_cb_called(cb)          do { } while (0)
+#define port_cb_adding(cb, fd)      do { } while (0)
+#define port_cb_wait_called(cb, fd) do { } while (0)
+#endif
+
+/* Under the lock, associate the descriptor of the event ev again if it is
+ * still the add reported, since the port dissociated it once returned.  It
+ * is then reported again.  After its callback, a one-shot descriptor is not
+ * associated again, the next add re-arming it.  With oneshot set, for an
+ * event not called back, it is associated again too, for the next call.  A
+ * descriptor whose association fails is reported again only once it's added
+ * again.  That only happens with an fd closed without a remove, or when the
+ * kernel runs out of resources.
+ */
+static apr_status_t port_cb_reassociate(port_cb_t *cb, const port_event_t *ev,
+                                        int oneshot)
+{
+    port_cb_slot_t *slot = port_cb_slot(cb, ev);
+
+    if (!slot || (!oneshot && (slot->reqevents & APR_POLLONESHOT))) {
+        return APR_SUCCESS;
+    }
+    return port_set_associate(cb->set, PORT_CB_FD(ev), slot->reqevents,
+                              PORT_CB_USER(slot->stamp));
+}
+
 static apr_status_t impl_pollcb_cleanup(apr_pollcb_t *pollcb)
 {
-    port_set_cleanup(pollcb->pollset.port);
+    port_set_cleanup(pollcb->pollset.port->set);
     return APR_SUCCESS;
 }
 
@@ -768,25 +919,94 @@ static apr_status_t impl_pollcb_create(apr_pollcb_t *pollcb,
                                        apr_pool_t *p,
                                        apr_uint32_t flags)
 {
-    return port_set_create(&pollcb->pollset.port, size, p,
-                           (flags & APR_POLLSET_WAKEABLE) ? pollcb->wakeup_pipe : NULL,
-                           &pollcb->wakeup_set, 0);
+    port_cb_t *cb;
+    apr_status_t rv;
+
+    cb = apr_pcalloc(p, sizeof(*cb));
+    /* Always locked: adds and removes may come from any thread */
+    rv = port_set_create(&cb->set, size, p,
+                         (flags & APR_POLLSET_WAKEABLE) ? pollcb->wakeup_pipe : NULL,
+                         &pollcb->wakeup_set, 1);
+    if (rv != APR_SUCCESS) {
+        return rv;
+    }
+#if APR_HAS_THREADS
+    rv = apr_thread_cond_create(&cb->called, p);
+    if (rv != APR_SUCCESS) {
+        port_set_cleanup(cb->set);
+        return rv;
+    }
+    cb->calling = -1;
+#endif
+    apr_pool_cleanup_register(p, &cb->slots, pollcb_slots_cleanup,
+                              apr_pool_cleanup_null);
+
+    pollcb->pollset.port = cb;
+
+    return APR_SUCCESS;
 }
 
 static apr_status_t impl_pollcb_add(apr_pollcb_t *pollcb,
                                     apr_pollfd_t *descriptor)
 {
-    return port_set_associate(pollcb->pollset.port, poll_desc_fd(descriptor),
-                              descriptor->reqevents, descriptor);
+    port_cb_t *cb = pollcb->pollset.port;
+    apr_int16_t reqevents = descriptor->reqevents;
+    int fd = poll_desc_fd(descriptor);
+    port_cb_slot_t *slot;
+    apr_status_t rv;
+
+    if (fd < 0) {
+        return APR_EBADF;
+    }
+
+    port_set_lock(cb->set);
+
+    if ((rv = pollcb_slot_get(&cb->slots, fd, &slot)) != APR_SUCCESS) {
+        port_set_unlock(cb->set);
+        return rv;
+    }
+
+    /* Associates it, or updates its association (re-arms a one-shot one) */
+    rv = port_set_associate(cb->set, fd, reqevents,
+                            PORT_CB_USER(slot->stamp + 1));
+    if (rv != APR_SUCCESS) {
+        if (!slot->pfd) {
+            pollcb_slot_put(&cb->slots, fd); /* frees an unused page */
+        }
+    }
+    else {
+        port_cb_adding(cb, fd);
+        pollcb_slot_set(&cb->slots, fd, descriptor, reqevents);
+    }
+
+    port_set_unlock(cb->set);
+
+    return rv;
 }
 
 static apr_status_t impl_pollcb_remove(apr_pollcb_t *pollcb,
                                        apr_pollfd_t *descriptor)
 {
-    if (port_set_dissociate(pollcb->pollset.port, poll_desc_fd(descriptor))) {
+    port_cb_t *cb = pollcb->pollset.port;
+    apr_status_t rv = APR_NOTFOUND;
+    /* Read once: the descriptor may change once its callback returns */
+    int fd = poll_desc_fd(descriptor);
+
+    if (fd < 0) {
         return APR_NOTFOUND;
     }
-    return APR_SUCCESS;
+
+    port_set_lock(cb->set);
+
+    if (pollcb_slot_find(&cb->slots, fd)) {
+        port_cb_unregister(cb, fd);
+        rv = APR_SUCCESS;
+    }
+    port_cb_wait_called(cb, fd);
+
+    port_set_unlock(cb->set);
+
+    return rv;
 }
 
 static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
@@ -794,34 +1014,80 @@ static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
                                      apr_pollcb_cb_t func,
                                      void *baton)
 {
-    port_set_t *set = pollcb->pollset.port;
-    apr_status_t rv;
+    port_cb_t *cb = pollcb->pollset.port;
+    port_event_t *events = cb->set->events;
+    const port_event_t *wakeup = NULL;
+    apr_status_t rv, rv2;
     unsigned int nget, i;
 
-    rv = port_set_wait(set, set->events, set->nevents, &nget, timeout);
+    /* Not from a callback: the batch being called back would be
+     * overwritten
+     */
+    if (cb->in_callbacks) {
+        return APR_EINVAL;
+    }
+
+    rv = port_set_wait(cb->set, events, cb->set->nevents, &nget, timeout);
+    if (rv != APR_SUCCESS) {
+        return rv;
+    }
+
+    cb->in_callbacks = 1;
+    port_set_lock(cb->set);
 
     for (i = 0; i < nget; i++) {
-        apr_pollfd_t *pollfd = (apr_pollfd_t *)(set->events[i].portev_user);
+        port_cb_slot_t *slot = port_cb_slot(cb, &events[i]);
+        apr_pollfd_t *pollfd;
 
-        if (port_set_is_wakeup(set, pollfd)) {
-            port_set_drain_wakeup(set);
-            return APR_EINTR;
+        if (!slot) {
+            continue; /* removed or added again since */
         }
+        pollfd = slot->pfd;
+        if (port_set_is_wakeup(cb->set, pollfd)) {
+            /* Drained once the batch is called back.  After a callback's
+             * error, the wakeup stays for the next call.
+             */
+            wakeup = &events[i];
+            continue;
+        }
+        pollfd->rtnevents = get_revent(events[i].portev_events);
+        port_cb_calling(cb, PORT_CB_FD(&events[i]));
 
-        pollfd->rtnevents = get_revent(set->events[i].portev_events);
-
+        port_set_unlock(cb->set);
         rv = func(baton, pollfd);
-        if (rv) {
-            return rv;
+        port_set_lock(cb->set);
+
+        port_cb_called(cb);
+        /* An association's error ends the call as a callback's error */
+        rv2 = port_cb_reassociate(cb, &events[i], 0);
+        if (rv == APR_SUCCESS) {
+            rv = rv2;
         }
-        /* Re-associate it (fired ones are dissociated by the port),
-         * unless one-shot: then it's the next apr_pollcb_add()'s.
-         */
-        if (!(pollfd->reqevents & APR_POLLONESHOT)) {
-            rv = apr_pollcb_add(pollcb, pollfd);
+        if (rv != APR_SUCCESS) {
+            /* The rest of the batch is for the next call */
+            while (++i < nget) {
+                (void)port_cb_reassociate(cb, &events[i], 1);
+            }
+            break;
         }
     }
 
+    if (wakeup) {
+        if (rv == APR_SUCCESS) {
+            port_set_drain_wakeup(cb->set);
+        }
+        /* An error is ignored.  The call returns APR_EINTR or the callback's
+         * error already.
+         */
+        (void)port_cb_reassociate(cb, wakeup, 0);
+    }
+
+    port_set_unlock(cb->set);
+    cb->in_callbacks = 0;
+
+    if (wakeup && rv == APR_SUCCESS) {
+        rv = APR_EINTR;
+    }
     return rv;
 }
 

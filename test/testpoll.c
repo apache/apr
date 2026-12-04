@@ -1773,7 +1773,7 @@ static void pollset_threadsafe_remove_close(abts_case *tc, void *data)
  * each one available
  */
 static const apr_pollset_method_e pollcb_contract_methods[] = {
-    APR_POLLSET_EPOLL, APR_POLLSET_KQUEUE
+    APR_POLLSET_EPOLL, APR_POLLSET_KQUEUE, APR_POLLSET_PORT
 };
 #define NUM_POLLCB_CONTRACT_METHODS \
     (sizeof(pollcb_contract_methods) / sizeof(pollcb_contract_methods[0]))
