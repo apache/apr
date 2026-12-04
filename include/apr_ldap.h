@@ -1369,8 +1369,12 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_result(apr_pool_t *pool,
  * call apr_ldap_process() and apr_ldap_result() directly, passing a timeout
  * to apr_ldap_result(), which then blocks inside the LDAP SDK.
  *
+ * The pollcb must be used only for this LDAP connection while this function
+ * runs, since every descriptor it calls back is handled as the LDAP socket.
+ *
  * @param pool The pool to use
  * @param ldap The LDAP handle
+ * @param poll The pollcb to wait on, used only for this LDAP connection
  * @param timeout The timeout to use for reads and writes.
  * @param err Error structure for reporting detailed results.
  *
