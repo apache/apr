@@ -1,6 +1,30 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 2.0.0
 
+  *) apr_pollcb: apr_pollcb_add() and apr_pollcb_remove() may be called
+     from any thread, also during apr_pollcb_poll() (except on OS/2).  A
+     descriptor is called back only while still added, and a remove from
+     another thread waits for the descriptor's running callback, which must
+     not wait for that thread.  The select method has a pollcb now.
+     [Yann Ylavic]
+
+  *) apr_pollset: Add the APR_POLLSET_AFD method on Windows, opt-in and for
+     sockets only.  [Yann Ylavic]
+
+  *) apr_pollset: Fall back to the poll method when the default one is not
+     implemented at run time.  An explicit method asked with
+     APR_POLLSET_NODEFAULT doesn't fall back anymore.  With the poll and
+     select methods, an APR_POLLSET_THREADSAFE pollset takes one more
+     descriptor, so a select one holds at most FD_SETSIZE - 1.
+     [Yann Ylavic]
+
+  *) apr_pollset, apr_pollcb: Fix a one-shot descriptor added again
+     without APR_POLLONESHOT never being returned again with kqueue, and
+     an APR_POLLEXCL descriptor failing to be added again without
+     APR_POLLEXCL with epoll.  A kqueue add failing for one of two filters
+     no longer leaves the other registered, and a creation failing after
+     the kernel set was created no longer leaks it.  [Jim Jagielski]
+
   *) apr_allocator, apr_pools: Fix allocations of 4 GiB or more always
      failing on 64-bit platforms when APR is configured with
      --enable-allocator-uses-mmap.  [Ben Laurie]

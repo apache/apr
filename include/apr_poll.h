@@ -155,6 +155,12 @@ typedef struct apr_pollset_t apr_pollset_t;
  *         in that case @a size + 1. This feature is only supported on some
  *         platforms; the apr_pollset_create() call will fail with
  *         APR_ENOTIMPL on platforms where it is not supported.
+ * @remark With the poll and select methods, an APR_POLLSET_THREADSAFE
+ *         pollset has that pipe too, for an add from another thread to
+ *         interrupt a running poll, so its actual size is also @a size + 1.
+ *         With select, that size must not exceed FD_SETSIZE (APR_EINVAL),
+ *         and on Unix the pipe must get a descriptor below FD_SETSIZE
+ *         (APR_EBADF).
  * @remark If flags contains APR_POLLSET_NOCOPY, then the apr_pollfd_t
  *         structures passed to apr_pollset_add() are not copied and
  *         must have a lifetime at least as long as the pollset.
@@ -195,6 +201,12 @@ APR_DECLARE(apr_status_t) apr_pollset_create(apr_pollset_t **pollset,
  *         in that case size + 1. This feature is only supported on some
  *         platforms; the apr_pollset_create_ex() call will fail with
  *         APR_ENOTIMPL on platforms where it is not supported.
+ * @remark With the poll and select methods, an APR_POLLSET_THREADSAFE
+ *         pollset has that pipe too, for an add from another thread to
+ *         interrupt a running poll, so its actual size is also @a size + 1.
+ *         With select, that size must not exceed FD_SETSIZE (APR_EINVAL),
+ *         and on Unix the pipe must get a descriptor below FD_SETSIZE
+ *         (APR_EBADF).
  * @remark If flags contains APR_POLLSET_NOCOPY, then the apr_pollfd_t
  *         structures passed to apr_pollset_add() are not copied and
  *         must have a lifetime at least as long as the pollset.
@@ -475,6 +487,12 @@ typedef struct apr_pollcb_t apr_pollcb_t;
  *         created with an additional internal pipe object used for the
  *         apr_pollcb_wakeup() call. The actual size of pollcb is
  *         in that case @a size + 1.
+ * @remark With the poll and select methods and threads, a pollcb has that
+ *         pipe even without APR_POLLSET_WAKEABLE, for an add from another
+ *         thread to interrupt a running poll, so its actual size is
+ *         @a size + 1.  With select, that size must not exceed FD_SETSIZE
+ *         (APR_EINVAL), and on Unix the pipe must get a descriptor below
+ *         FD_SETSIZE (APR_EBADF).
  * @remark Pollcb is only supported on some platforms; the apr_pollcb_create()
  *         call will fail with APR_ENOTIMPL on platforms where it is not supported.
  * @remark apr_pollcb_add() and apr_pollcb_remove() may be called from any
@@ -501,6 +519,12 @@ APR_DECLARE(apr_status_t) apr_pollcb_create(apr_pollcb_t **pollcb,
  *         created with an additional internal pipe object used for the
  *         apr_pollcb_wakeup() call. The actual size of pollcb is
  *         in that case @a size + 1.
+ * @remark With the poll and select methods and threads, a pollcb has that
+ *         pipe even without APR_POLLSET_WAKEABLE, for an add from another
+ *         thread to interrupt a running poll, so its actual size is
+ *         @a size + 1.  With select, that size must not exceed FD_SETSIZE
+ *         (APR_EINVAL), and on Unix the pipe must get a descriptor below
+ *         FD_SETSIZE (APR_EBADF).
  * @remark Pollcb is only supported on some platforms; the apr_pollcb_create_ex()
  *         call will fail with APR_ENOTIMPL on platforms where it is not supported.
  * @remark See apr_pollcb_create() for the threads.
