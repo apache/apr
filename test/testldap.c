@@ -1033,7 +1033,7 @@ static void test_ldap_connection(abts_case *tc, apr_pool_t *pool, apr_ldap_t *ld
     ABTS_TRUE(tc, status == APR_SUCCESS);
     ABTS_ASSERT(tc, "failed to get descriptor", opt.socket != NULL);
 
-    status = apr_pollcb_create(&test.poll, 1, pool, APR_POLLSET_DEFAULT);
+    status = apr_pollcb_create(&test.poll, 1, pool, 0);
     if (APR_ENOTIMPL == status) {
         abts_log_message("apr_pollcb_create() not implemented on this platform, skipping test\n");
         return;
@@ -1309,7 +1309,7 @@ static void test_ldap_abandon(abts_case *tc, apr_pool_t *pool, apr_ldap_t *ldap)
     ABTS_TRUE(tc, status == APR_SUCCESS);
     ABTS_ASSERT(tc, "failed to get descriptor", opt.socket != NULL);
 
-    status = apr_pollcb_create(&test.poll, 1, pool, APR_POLLSET_DEFAULT);
+    status = apr_pollcb_create(&test.poll, 1, pool, 0);
     if (APR_ENOTIMPL == status) {
         abts_log_message("apr_pollcb_create() not implemented on this platform, skipping test\n");
         return;
