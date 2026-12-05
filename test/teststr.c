@@ -364,6 +364,35 @@ static void string_cpystrn(abts_case *tc, void *data)
     ABTS_TRUE(tc, ret[1] == 'Z');
 }
 
+static void string_cpystrn_overlap(abts_case *tc, void *data)
+{
+    char buf[16], *ret;
+
+    /* dst within the bytes of src that are read */
+    strcpy(buf, "abcdef");
+    ret = apr_cpystrn(buf + 2, buf, 10);
+    ABTS_STR_EQUAL(tc, "ababcdef", buf);
+    ABTS_PTR_EQUAL(tc, buf + 8, ret);
+
+    /* and truncated */
+    strcpy(buf, "abcdef");
+    ret = apr_cpystrn(buf + 1, buf, 4);
+    ABTS_STR_EQUAL(tc, "aabc", buf);
+    ABTS_PTR_EQUAL(tc, buf + 4, ret);
+
+    /* dst before src */
+    strcpy(buf, "abcdef");
+    ret = apr_cpystrn(buf, buf + 2, sizeof(buf));
+    ABTS_STR_EQUAL(tc, "cdef", buf);
+    ABTS_PTR_EQUAL(tc, buf + 4, ret);
+
+    /* dst is src */
+    strcpy(buf, "abcdef");
+    ret = apr_cpystrn(buf, buf, sizeof(buf));
+    ABTS_STR_EQUAL(tc, "abcdef", buf);
+    ABTS_PTR_EQUAL(tc, buf + 6, ret);
+}
+
 static void snprintf_overflow(abts_case *tc, void *data)
 {
     char buf[4];
@@ -424,6 +453,7 @@ abts_suite *teststr(abts_suite *suite)
     abts_run_test(suite, overflow_strfsize, NULL);
     abts_run_test(suite, string_strfsize, NULL);
     abts_run_test(suite, string_cpystrn, NULL);
+    abts_run_test(suite, string_cpystrn_overlap, NULL);
     abts_run_test(suite, snprintf_overflow, NULL);
     abts_run_test(suite, skip_prefix, NULL);
     abts_run_test(suite, pstrcat, NULL);
