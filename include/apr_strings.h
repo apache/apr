@@ -251,18 +251,14 @@ APR_DECLARE(int) apr_strneq_timingsafe(const char *sec1, const char *str2,
  * @pre dst has dst_size writable bytes.
  * @pre src is NULL, or NUL-terminated, or has at least dst_size - 1 readable
  *      bytes.
- * @pre dst does not point to a byte of src that is read, other than the
- *      first. Any other overlap is allowed.
  * @post If dst_size is not 0, dst holds the bytes of src that precede its
  *       first NUL, or the first dst_size - 1 of them if there are more,
  *       followed by a NUL.
  * @post At most dst_size - 1 bytes of src are read, and none after its first
  *       NUL.
  * @post Nothing else is changed: in particular, dst is not padded.
- * @remark If src has at least dst_size - 1 readable bytes, dst may overlap it
- *         in any way. If that breaks the last precondition, the string left
- *         in dst is unspecified, but it is still terminated, the result
- *         still points to its NUL, and nothing outside dst is changed.
+ * @remark dst and src may overlap in any way: src means what it held before
+ *         the call.
  * @remark Unlike strncpy(), this always terminates the string, does not pad,
  *         and returns the end of the string rather than its start.
  * @remark If src is a NUL-terminated string that dst does not overlap, src

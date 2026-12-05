@@ -47,18 +47,36 @@ APR_DECLARE(char *) apr_cpystrn(char *dst, const char *src, apr_size_t dst_size)
 {
 
     char *d = dst, *end;
+    apr_size_t len;
 
     if (dst_size == 0) {
         return (dst);
     }
 
     if (src) {
-        end = dst + dst_size - 1;
+        /* Copying forward would overwrite a byte of src before reading it
+         * if dst were one of the bytes of src that are read, other than
+         * the first.  dst - src, as unsigned addresses, is below
+         * dst_size - 1 exactly when dst is one of the first dst_size - 1
+         * bytes of src (the first included, which is harmless); then the
+         * string is measured and moved instead.  When dst is before src,
+         * the difference wraps to a large value, and copying forward is
+         * safe.
+         */
+        if ((apr_uintptr_t)dst - (apr_uintptr_t)src >= dst_size - 1) {
+            end = dst + dst_size - 1;
 
-        for (; d < end; ++d, ++src) {
-            if (!(*d = *src)) {
-                return (d);
+            for (; d < end; ++d, ++src) {
+                if (!(*d = *src)) {
+                    return (d);
+                }
             }
+        }
+        else {
+            for (len = 0; len < dst_size - 1 && src[len]; ++len)
+                ;
+            memmove(dst, src, len);
+            d = dst + len;
         }
     }
 
