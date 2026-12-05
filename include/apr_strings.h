@@ -231,26 +231,28 @@ APR_DECLARE(int) apr_strneq_timingsafe(const char *sec1, const char *str2,
                                        apr_size_t n);
 
 /**
- * Copy up to dst_size characters from src to dst; does not copy
- * past a NUL terminator in src, but always terminates dst with a NUL
- * regardless.
- * @param dst The destination string
- * @param src The source string
- * @param dst_size The space available in dst; dst always receives
- *                 NUL termination, so if src is longer than
- *                 dst_size, the actual number of characters copied is
- *                 dst_size - 1.
- * @return Pointer to the NUL terminator of the destination string, dst
- * @remark
- * <PRE>
- * Note the differences between this function and strncpy():
- *  1) strncpy() doesn't always NUL terminate; apr_cpystrn() does.
- *  2) strncpy() pads the destination string with NULs, which is often 
- *     unnecessary; apr_cpystrn() does not.
- *  3) strncpy() returns a pointer to the beginning of the dst string;
- *     apr_cpystrn() returns a pointer to the NUL terminator of dst, 
- *     to allow a check for truncation.
- * </PRE>
+ * Copy a string into a buffer, truncating it if it does not fit. The result
+ * is always NUL-terminated, unless dst_size is 0.
+ * @param dst The destination buffer
+ * @param src The source string; NULL is treated as ""
+ * @param dst_size The size of dst
+ * @return Pointer to the NUL that terminates the string in dst; dst if
+ *         dst_size is 0
+ * @pre dst has dst_size writable bytes.
+ * @pre src is NULL, or NUL-terminated, or has at least dst_size - 1 readable
+ *      bytes.
+ * @post If dst_size is not 0, dst holds the bytes of src that precede its
+ *       first NUL, or the first dst_size - 1 of them if there are more,
+ *       followed by a NUL.
+ * @post At most dst_size - 1 bytes of src are read, and none after its first
+ *       NUL.
+ * @post Nothing else is changed: in particular, dst is not padded.
+ * @remark dst and src may overlap in any way: src means what it held before
+ *         the call.
+ * @remark Unlike strncpy(), this always terminates the string, does not pad,
+ *         and returns the end of the string rather than its start.
+ * @remark If src is a NUL-terminated string that dst does not overlap, src
+ *         was truncated exactly when src[result - dst] is not NUL.
  */
 APR_DECLARE(char *) apr_cpystrn(char *dst, const char *src,
                                 apr_size_t dst_size);
