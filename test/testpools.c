@@ -176,6 +176,40 @@ static void test_tags(abts_case *tc, void *data)
     ABTS_STR_EQUAL(tc, "main pool", apr_pool_get_tag(pmain));
 }
 
+static void test_min_order_zero(abts_case *tc, void *data)
+{
+    apr_allocator_t *a;
+    apr_memnode_t *n, *big, *big2;
+    apr_size_t page = apr_allocator_page_size();
+
+    APR_ASSERT_SUCCESS(tc, "Couldn't set the minimum order to 0",
+                       apr_allocator_min_order_set(0));
+    APR_ASSERT_SUCCESS(tc, "Couldn't create an allocator",
+                       apr_allocator_create(&a));
+
+    /* With order 0, a node of one page has index 0.  Taking the only free
+     * one again must leave max_index 0, not step below free[0].
+     */
+    n = apr_allocator_alloc(a, 100);
+    ABTS_PTR_NOTNULL(tc, n);
+    ABTS_INT_EQUAL(tc, 0, n->index);
+    apr_allocator_free(a, n);
+    n = apr_allocator_alloc(a, 100);
+    ABTS_PTR_NOTNULL(tc, n);
+
+    /* Then a node too large for the size lists is found again in the sink. */
+    big = apr_allocator_alloc(a, 100 * page);
+    ABTS_PTR_NOTNULL(tc, big);
+    apr_allocator_free(a, big);
+    big2 = apr_allocator_alloc(a, 100 * page);
+    ABTS_PTR_EQUAL(tc, big, big2);
+
+    apr_allocator_free(a, n);
+    apr_allocator_free(a, big2);
+    apr_allocator_destroy(a);
+    apr_allocator_min_order_set(1);
+}
+
 abts_suite *testpool(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -188,6 +222,7 @@ abts_suite *testpool(abts_suite *suite)
     abts_run_test(suite, calloc_bytes, NULL);
     abts_run_test(suite, test_cleanups, NULL);
     abts_run_test(suite, test_tags, NULL);
+    abts_run_test(suite, test_min_order_zero, NULL);
 
     return suite;
 }

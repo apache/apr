@@ -337,11 +337,9 @@ apr_memnode_t *allocator_alloc(apr_allocator_t *allocator, apr_size_t in_size)
              * available index
              */
             if ((*ref = node->next) == NULL && i >= max_index) {
-                do {
-                    ref--;
+                while (max_index && allocator->free[max_index] == NULL) {
                     max_index--;
                 }
-                while (*ref == NULL && max_index);
 
                 allocator->max_index = max_index;
             }
