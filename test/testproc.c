@@ -241,7 +241,7 @@ static void test_proc_create_pipe_leak_on_failure(abts_case *tc, void *data)
 {
     apr_procattr_t *attr;
     apr_status_t rv;
-    const char *args[] = { NULL };
+    const char *args[] = { NULL, NULL };
     const char *bad_path =
         "C:\\this\\path\\does\\not\\exist\\apr_test_missing_binary.exe";
     DWORD before, after;
