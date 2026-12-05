@@ -2367,7 +2367,8 @@ static int contract_pollcb_create(abts_case *tc, apr_pollcb_t **pcb,
 }
 
 /* Wait for the n (at most 3) descriptors to be all readable (at most 5 s),
- * so that the next poll reports them together.
+ * so that the next poll reports them together.  For sure with kqueue only
+ * if added after, the add of a ready descriptor queueing its event.
  */
 static void wait_all_readable(abts_case *tc, const apr_pollfd_t *pfds, int n)
 {
@@ -2482,15 +2483,15 @@ static void pollcb_add_remove_in_cb(abts_case *tc, void *data)
     for (i = 0; i < 3; i++) {
         make_readable(tc, &r[i], &st.pfds[i], 0);
         st.pfds[i].reqevents = APR_POLLIN;
-        if (i < 2) {
-            rv = apr_pollcb_add(st.pollcb, &st.pfds[i]);
-            ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-        }
     }
     /* The first two reported by the same call, the third one ready when
      * added by the callback
      */
     wait_all_readable(tc, st.pfds, 3);
+    for (i = 0; i < 2; i++) {
+        rv = apr_pollcb_add(st.pollcb, &st.pfds[i]);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    }
 
     rv = apr_pollcb_poll(st.pollcb, apr_time_from_sec(1),
                          add_remove_pollcb_cb, &st);
@@ -2561,10 +2562,12 @@ static void pollcb_slot_reuse_in_cb(abts_case *tc, void *data)
     for (i = 0; i < 2; i++) {
         make_readable(tc, &r[i], &st.pfds[i], 0);
         st.pfds[i].reqevents = APR_POLLIN;
+    }
+    wait_all_readable(tc, st.pfds, 2); /* reported by the same call */
+    for (i = 0; i < 2; i++) {
         rv = apr_pollcb_add(st.pollcb, &st.pfds[i]);
         ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
     }
-    wait_all_readable(tc, st.pfds, 2); /* reported by the same call */
 
     rv = apr_pollcb_poll(st.pollcb, apr_time_from_sec(1),
                          slot_reuse_pollcb_cb, &st);
@@ -2623,10 +2626,12 @@ static void pollcb_rearm_other_in_cb(abts_case *tc, void *data)
     for (i = 0; i < 2; i++) {
         make_readable(tc, &r[i], &st.pfds[i], 0);
         st.pfds[i].reqevents = APR_POLLIN | APR_POLLONESHOT;
+    }
+    wait_all_readable(tc, st.pfds, 2); /* reported by the same call */
+    for (i = 0; i < 2; i++) {
         rv = apr_pollcb_add(st.pollcb, &st.pfds[i]);
         ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
     }
-    wait_all_readable(tc, st.pfds, 2); /* reported by the same call */
 
     rv = apr_pollcb_poll(st.pollcb, apr_time_from_sec(1),
                          rearm_other_pollcb_cb, &st);
@@ -2710,10 +2715,12 @@ static void pollcb_free_other_in_cb(abts_case *tc, void *data)
         st.pfds[i] = malloc(sizeof(apr_pollfd_t));
         ABTS_PTR_NOTNULL(tc, st.pfds[i]);
         *st.pfds[i] = pfds[i];
+    }
+    wait_all_readable(tc, pfds, 2); /* reported by the same call */
+    for (i = 0; i < 2; i++) {
         rv = apr_pollcb_add(st.pollcb, st.pfds[i]);
         ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
     }
-    wait_all_readable(tc, pfds, 2); /* reported by the same call */
 
     rv = apr_pollcb_poll(st.pollcb, apr_time_from_sec(1),
                          free_other_pollcb_cb, &st);
@@ -2800,9 +2807,9 @@ static void pollcb_in_out_readd_in_cb(abts_case *tc, void *data)
     st.pfd = malloc(sizeof(apr_pollfd_t));
     ABTS_PTR_NOTNULL(tc, st.pfd);
     *st.pfd = pfd;
+    wait_all_readable(tc, &pfd, 1); /* both filters reported by one call */
     rv = apr_pollcb_add(st.pollcb, st.pfd);
     ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-    wait_all_readable(tc, &pfd, 1);
 
     rv = apr_pollcb_poll(st.pollcb, apr_time_from_sec(1),
                          in_out_readd_pollcb_cb, &st);
@@ -2859,10 +2866,12 @@ static void cb_error_method(abts_case *tc, apr_int16_t reqevents, void *data)
         make_readable(tc, &r[i], &pfds[i], 0);
         pfds[i].reqevents = APR_POLLIN | reqevents;
         pfds[i].client_data = i ? pcb : NULL;
+    }
+    wait_all_readable(tc, pfds, 2); /* reported by the same call */
+    for (i = 0; i < 2; i++) {
         rv = apr_pollcb_add(pcb, &pfds[i]);
         ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
     }
-    wait_all_readable(tc, pfds, 2); /* reported by the same call */
 
     for (i = 0; i < 2; i++) {
         rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), error_pollcb_cb,
@@ -3306,11 +3315,11 @@ static void pollcb_high_fds(abts_case *tc, void *data)
     }
 
     /* Both called back, removed, one added again */
+    wait_all_readable(tc, pfds, 2);
     for (i = 0; i < 2; i++) {
         rv = apr_pollcb_add(st.pollcb, &pfds[i]);
         ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
     }
-    wait_all_readable(tc, pfds, 2);
     rv = apr_pollcb_poll(st.pollcb, apr_time_from_sec(1), high_fds_pollcb_cb,
                          &st);
     ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
