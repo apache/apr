@@ -1,6 +1,13 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 2.0.0
 
+  *) apr_pools: Fix a data race: an allocator with a mutex, shared between
+     threads, was read without the mutex (whether its free lists might
+     hold a node that fits) while another thread could be writing it.
+     Those reads and the writes they race with are now relaxed atomic
+     where the compiler has lock-free atomics; elsewhere the mutex is
+     taken first.  [Ben Laurie]
+
   *) apr_cpystrn: Copy the string correctly when dst starts inside the part
      of src that is copied.  Before, the copy overwrote src before reading
      it, repeating the start of src through dst.  [Ben Laurie]
