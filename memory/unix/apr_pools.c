@@ -123,7 +123,9 @@ static apr_size_t boundary_size;
  */
 
 struct apr_allocator_t {
-    /** largest used index into free[], always < MAX_INDEX */
+    /** largest used index into free[], always < MAX_INDEX
+     * @note Read without the lock: see allocator_hint_get()
+     */
     apr_size_t        max_index;
     /** Total size (in BOUNDARY_SIZE multiples) of unused memory before
      * blocks are given back. @see apr_allocator_max_free_set().
@@ -149,6 +151,7 @@ struct apr_allocator_t {
      * slot  2: size 12288
      * ...
      * slot 19: size 81920
+     * @note free[0] is read without the lock: see allocator_hint_get()
      */
     apr_memnode_t      *free[MAX_INDEX];
 };
@@ -177,6 +180,40 @@ void allocator_unlock(apr_allocator_t *allocator)
         apr_thread_mutex_unlock(allocator->mutex);
 #endif /* APR_HAS_THREADS */
 }
+
+/*
+ * allocator_alloc() reads max_index and free[0] before it takes the lock,
+ * as a hint of whether the free lists may hold a node that fits, and reads
+ * them again under the lock before using them.  They are written only
+ * under the lock, but another thread's write can still happen at the same
+ * time as the unlocked read: a data race, which C11 leaves undefined.  So
+ * the unlocked reads, and every write, are atomic.  Relaxed ordering is
+ * enough, since the lock orders everything the hint is used for.
+ *
+ * Where the compiler has no lock-free pointer-sized atomics, the lock is
+ * taken before the hint is read instead (ALLOCATOR_HINT_ATOMIC is 0).
+ *
+ * XXX: relaxed loads and stores of pointers and apr_size_t belong in
+ * apr_atomic, which would cover the other compilers too.
+ */
+#ifndef ALLOCATOR_HINT_ATOMIC
+#if defined(__GCC_ATOMIC_POINTER_LOCK_FREE) \
+    && __GCC_ATOMIC_POINTER_LOCK_FREE == 2 \
+    && defined(__SIZEOF_SIZE_T__) && defined(__SIZEOF_POINTER__) \
+    && __SIZEOF_SIZE_T__ == __SIZEOF_POINTER__
+#define ALLOCATOR_HINT_ATOMIC 1
+#else
+#define ALLOCATOR_HINT_ATOMIC 0
+#endif
+#endif
+
+#if ALLOCATOR_HINT_ATOMIC
+#define allocator_hint_get(p)    __atomic_load_n((p), __ATOMIC_RELAXED)
+#define allocator_hint_set(p, v) __atomic_store_n((p), (v), __ATOMIC_RELAXED)
+#else
+#define allocator_hint_get(p)    (*(p))
+#define allocator_hint_set(p, v) ((void)(*(p) = (v)))
+#endif
 
 APR_DECLARE(apr_status_t) apr_allocator_create(apr_allocator_t **allocator)
 {
@@ -309,11 +346,17 @@ apr_memnode_t *allocator_alloc(apr_allocator_t *allocator, apr_size_t in_size)
         return NULL;
     }
 
+#if !ALLOCATOR_HINT_ATOMIC
+    allocator_lock(allocator);
+#endif
+
     /* First see if there are any nodes in the area we know
      * our node will fit into.
      */
-    if (index <= allocator->max_index) {
+    if (index <= allocator_hint_get(&allocator->max_index)) {
+#if ALLOCATOR_HINT_ATOMIC
         allocator_lock(allocator);
+#endif
 
         /* Walk the free list to see if there are
          * any nodes on it of the requested size
@@ -346,7 +389,7 @@ apr_memnode_t *allocator_alloc(apr_allocator_t *allocator, apr_size_t in_size)
                 }
                 while (*ref == NULL && max_index);
 
-                allocator->max_index = max_index;
+                allocator_hint_set(&allocator->max_index, max_index);
             }
 
             allocator->current_free_index += node->index + 1;
@@ -358,14 +401,18 @@ apr_memnode_t *allocator_alloc(apr_allocator_t *allocator, apr_size_t in_size)
             goto have_node;
         }
 
+#if ALLOCATOR_HINT_ATOMIC
         allocator_unlock(allocator);
+#endif
     }
 
     /* If we found nothing, seek the sink (at index 0), if
      * it is not empty.
      */
-    else if (allocator->free[0]) {
+    else if (allocator_hint_get(&allocator->free[0])) {
+#if ALLOCATOR_HINT_ATOMIC
         allocator_lock(allocator);
+#endif
 
         /* Walk the free list to see if there are
          * any nodes on it of the requested size
@@ -375,7 +422,8 @@ apr_memnode_t *allocator_alloc(apr_allocator_t *allocator, apr_size_t in_size)
             ref = &node->next;
 
         if (node) {
-            *ref = node->next;
+            /* ref may be &allocator->free[0] */
+            allocator_hint_set(ref, node->next);
 
             allocator->current_free_index += node->index + 1;
             if (allocator->current_free_index > allocator->max_free_index)
@@ -386,8 +434,14 @@ apr_memnode_t *allocator_alloc(apr_allocator_t *allocator, apr_size_t in_size)
             goto have_node;
         }
 
+#if ALLOCATOR_HINT_ATOMIC
         allocator_unlock(allocator);
+#endif
     }
+
+#if !ALLOCATOR_HINT_ATOMIC
+    allocator_unlock(allocator);
+#endif
 
     /* If we haven't got a suitable node, malloc a new one
      * and initialize it.
@@ -469,7 +523,7 @@ void allocator_free(apr_allocator_t *allocator, apr_memnode_t *node)
              * just add it to the sink (at index 0).
              */
             node->next = allocator->free[0];
-            allocator->free[0] = node;
+            allocator_hint_set(&allocator->free[0], node);
             if (current_free_index >= index + 1)
                 current_free_index -= index + 1;
             else
@@ -477,7 +531,7 @@ void allocator_free(apr_allocator_t *allocator, apr_memnode_t *node)
         }
     } while ((node = next) != NULL);
 
-    allocator->max_index = max_index;
+    allocator_hint_set(&allocator->max_index, max_index);
     allocator->current_free_index = current_free_index;
 
     allocator_unlock(allocator);
