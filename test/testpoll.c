@@ -2372,7 +2372,7 @@ static int contract_pollcb_create(abts_case *tc, apr_pollcb_t **pcb,
  */
 static void wait_all_readable(abts_case *tc, const apr_pollfd_t *pfds, int n)
 {
-    apr_time_t deadline = apr_time_now() + apr_time_from_sec(5);
+    apr_interval_time_t deadline = apr_time_monotonic() + apr_time_from_sec(5);
     apr_pollfd_t fds[3];
     apr_int32_t nsds = 0;
     int i;
@@ -2386,7 +2386,7 @@ static void wait_all_readable(abts_case *tc, const apr_pollfd_t *pfds, int n)
         if (apr_poll(fds, n, &nsds, apr_time_from_msec(10)) != APR_SUCCESS) {
             nsds = 0;
         }
-    } while (nsds < n && apr_time_now() < deadline);
+    } while (nsds < n && apr_time_monotonic() < deadline);
     ABTS_INT_EQUAL(tc, n, nsds);
     /* kqueue may queue an event a moment after poll() saw it ready */
     apr_sleep(apr_time_from_msec(10));
@@ -3604,7 +3604,7 @@ static void threadsafe_add_method(abts_case *tc, int use_pipe, void *data)
     apr_status_t rv, retval;
     apr_thread_t *thd;
     apr_pollfd_t pfd;
-    apr_time_t deadline;
+    apr_interval_time_t deadline;
     readable_t r;
 
     if (!contract_pollcb_create(tc, &poller.pollcb, 2,
@@ -3628,8 +3628,8 @@ static void threadsafe_add_method(abts_case *tc, int use_pipe, void *data)
     ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
 
     /* The watchdog stops the poller if not called back within seconds */
-    deadline = apr_time_now() + apr_time_from_sec(5);
-    while (!poller.got && apr_time_now() < deadline) {
+    deadline = apr_time_monotonic() + apr_time_from_sec(5);
+    while (!poller.got && apr_time_monotonic() < deadline) {
         apr_sleep(apr_time_from_msec(1));
     }
     ABTS_INT_EQUAL(tc, 1, poller.got);
@@ -3784,7 +3784,7 @@ struct pollcb_blocking_poller {
 static apr_status_t blocking_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
 {
     struct pollcb_blocking_poller *poller = baton;
-    apr_time_t deadline = apr_time_now() + apr_time_from_sec(5);
+    apr_interval_time_t deadline = apr_time_monotonic() + apr_time_from_sec(5);
 
     if (descriptor != &poller->pfds[0]) {
         poller->other_calls++;
@@ -3793,7 +3793,7 @@ static apr_status_t blocking_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
     poller->calls++;
     poller->entered = 1;
     while (!(poller->release_wait ? poller->release : poller->removing)
-           && apr_time_now() < deadline) {
+           && apr_time_monotonic() < deadline) {
         apr_sleep(apr_time_from_msec(1));
     }
     if (!poller->release_wait) {
@@ -3823,7 +3823,7 @@ static int blocking_poller_start(abts_case *tc,
                                  struct pollcb_blocking_poller *poller,
                                  int release_wait, int other, void *data)
 {
-    apr_time_t deadline;
+    apr_interval_time_t deadline;
     apr_status_t rv;
     int i;
 
@@ -3842,8 +3842,8 @@ static int blocking_poller_start(abts_case *tc,
     rv = apr_thread_create(&poller->thd, NULL, blocking_pollcb_poll, poller,
                            p);
     ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-    deadline = apr_time_now() + apr_time_from_sec(5);
-    while (!poller->entered && apr_time_now() < deadline) {
+    deadline = apr_time_monotonic() + apr_time_from_sec(5);
+    while (!poller->entered && apr_time_monotonic() < deadline) {
         apr_sleep(apr_time_from_msec(1));
     }
     ABTS_INT_EQUAL(tc, 1, poller->entered);
@@ -3973,7 +3973,7 @@ static void pollcb_remove_rearmed_in_cb(abts_case *tc, void *data)
     struct pollcb_rearm_poller poller;
     apr_status_t rv, retval;
     apr_thread_t *thd;
-    apr_time_t deadline, start;
+    apr_interval_time_t deadline, start;
 
     memset(&poller, 0, sizeof(poller));
     if (!contract_pollcb_create(tc, &poller.pollcb, 1,
@@ -3987,18 +3987,18 @@ static void pollcb_remove_rearmed_in_cb(abts_case *tc, void *data)
 
     rv = apr_thread_create(&thd, NULL, rearm_pollcb_poll, &poller, p);
     ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-    deadline = apr_time_now() + apr_time_from_sec(5);
-    while (!poller.entered && apr_time_now() < deadline) {
+    deadline = apr_time_monotonic() + apr_time_from_sec(5);
+    while (!poller.entered && apr_time_monotonic() < deadline) {
         apr_sleep(apr_time_from_msec(1));
     }
     ABTS_INT_EQUAL(tc, 1, poller.entered);
 
-    start = apr_time_now();
+    start = apr_time_monotonic();
     rv = apr_pollcb_remove(poller.pollcb, &poller.pfd);
     ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
     poller.removed = 1;
     ABTS_ASSERT(tc, "remove returned within 1 s",
-                apr_time_now() - start < apr_time_from_sec(1));
+                apr_time_monotonic() - start < apr_time_from_sec(1));
     apr_sleep(apr_time_from_msec(100)); /* polled again */
 
     poller.stop = 1;
@@ -4074,7 +4074,7 @@ static int reused_fd_cpu(void)
 static apr_status_t reused_fd_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
 {
     struct pollcb_reused_fd *st = baton;
-    apr_time_t deadline = apr_time_now() + apr_time_from_sec(5);
+    apr_interval_time_t deadline = apr_time_monotonic() + apr_time_from_sec(5);
 
     if (descriptor == &st->pfd_u) {
         char buf[8];
@@ -4092,14 +4092,14 @@ static apr_status_t reused_fd_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
         return APR_SUCCESS;
     }
     st->entered = 1;
-    while (!st->removing && apr_time_now() < deadline) {
+    while (!st->removing && apr_time_monotonic() < deadline) {
         apr_sleep(apr_time_from_msec(1));
     }
     apr_sleep(apr_time_from_msec(50)); /* T waits in the remove */
     st->cb_remove_rv = apr_pollcb_remove(st->pollcb, descriptor);
     apr_socket_close(st->d_rd);
     st->u_go = 1;
-    while (!st->u_done && apr_time_now() < deadline) {
+    while (!st->u_done && apr_time_monotonic() < deadline) {
         apr_sleep(apr_time_from_msec(1));
     }
     return APR_SUCCESS;
@@ -4159,10 +4159,10 @@ static void * APR_THREAD_FUNC reused_fd_pollcb_add(apr_thread_t *thd,
                                                    void *data)
 {
     struct pollcb_reused_fd *st = data;
-    apr_time_t deadline = apr_time_now() + apr_time_from_sec(5);
+    apr_interval_time_t deadline = apr_time_monotonic() + apr_time_from_sec(5);
 
     reused_fd_sched(st->cpu, 0);
-    while (!st->u_go && apr_time_now() < deadline) {
+    while (!st->u_go && apr_time_monotonic() < deadline) {
         apr_sleep(apr_time_from_msec(1));
     }
     reused_fd_open_u(st);
@@ -4201,7 +4201,7 @@ static void pollcb_remove_reused_fd(abts_case *tc, void *data)
     struct pollcb_reused_fd st;
     apr_thread_t *poller, *adder;
     apr_status_t rv, retval;
-    apr_time_t deadline;
+    apr_interval_time_t deadline;
     apr_size_t len = 1;
 
     memset(&st, 0, sizeof(st));
@@ -4229,8 +4229,8 @@ static void pollcb_remove_reused_fd(abts_case *tc, void *data)
     ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
     rv = apr_thread_create(&poller, NULL, reused_fd_pollcb_poll, &st, p);
     ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-    deadline = apr_time_now() + apr_time_from_sec(5);
-    while (!st.entered && apr_time_now() < deadline) {
+    deadline = apr_time_monotonic() + apr_time_from_sec(5);
+    while (!st.entered && apr_time_monotonic() < deadline) {
         apr_sleep(apr_time_from_msec(1));
     }
     ABTS_INT_EQUAL(tc, 1, st.entered);
@@ -4260,7 +4260,7 @@ static void pollcb_remove_reused_fd(abts_case *tc, void *data)
 static apr_status_t reopen_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
 {
     struct pollcb_reused_fd *st = baton;
-    apr_time_t deadline = apr_time_now() + apr_time_from_sec(5);
+    apr_interval_time_t deadline = apr_time_monotonic() + apr_time_from_sec(5);
 
     if (descriptor == &st->pfd_u) {
         char buf[8];
@@ -4274,7 +4274,7 @@ static apr_status_t reopen_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
         return APR_SUCCESS;
     }
     st->entered = 1;
-    while (!st->removing && apr_time_now() < deadline) {
+    while (!st->removing && apr_time_monotonic() < deadline) {
         apr_sleep(apr_time_from_msec(1));
     }
     apr_sleep(apr_time_from_msec(50)); /* T waits in the remove */
@@ -4302,7 +4302,7 @@ static void pollcb_remove_reopened_in_cb(abts_case *tc, void *data)
     struct pollcb_reused_fd st;
     apr_thread_t *poller;
     apr_status_t rv, retval;
-    apr_time_t deadline;
+    apr_interval_time_t deadline;
     apr_size_t len = 1;
 
     memset(&st, 0, sizeof(st));
@@ -4328,8 +4328,8 @@ static void pollcb_remove_reopened_in_cb(abts_case *tc, void *data)
 
     rv = apr_thread_create(&poller, NULL, reopen_pollcb_poll, &st, p);
     ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-    deadline = apr_time_now() + apr_time_from_sec(5);
-    while (!st.entered && apr_time_now() < deadline) {
+    deadline = apr_time_monotonic() + apr_time_from_sec(5);
+    while (!st.entered && apr_time_monotonic() < deadline) {
         apr_sleep(apr_time_from_msec(1));
     }
     ABTS_INT_EQUAL(tc, 1, st.entered);
@@ -4362,10 +4362,10 @@ static void * APR_THREAD_FUNC reused_fd_pollcb_remove(apr_thread_t *thd,
                                                       void *data)
 {
     struct pollcb_reused_fd *st = data;
-    apr_time_t deadline = apr_time_now() + apr_time_from_sec(5);
+    apr_interval_time_t deadline = apr_time_monotonic() + apr_time_from_sec(5);
 
     reused_fd_sched(st->cpu, 1);
-    while (!st->entered && apr_time_now() < deadline) {
+    while (!st->entered && apr_time_monotonic() < deadline) {
         apr_sleep(apr_time_from_msec(1));
     }
     st->removing = 1;
@@ -4379,7 +4379,7 @@ static void pollcb_remove_waits_once(abts_case *tc, void *data)
     struct pollcb_reused_fd st;
     apr_thread_t *poller, *adder, *remover;
     apr_status_t rv, retval;
-    apr_time_t deadline;
+    apr_interval_time_t deadline;
     apr_size_t len = 1;
     int calls;
 
@@ -4424,8 +4424,8 @@ static void pollcb_remove_waits_once(abts_case *tc, void *data)
     calls = st.u_calls;
     rv = apr_socket_sendto(st.sender, st.u_sa, 0, "x", &len);
     ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-    deadline = apr_time_now() + apr_time_from_sec(1);
-    while (st.u_calls == calls && apr_time_now() < deadline) {
+    deadline = apr_time_monotonic() + apr_time_from_sec(1);
+    while (st.u_calls == calls && apr_time_monotonic() < deadline) {
         apr_pollcb_poll(st.pollcb, apr_time_from_msec(100),
                         reused_fd_pollcb_cb, &st);
     }
@@ -4685,7 +4685,7 @@ static void stress_run(abts_case *tc, struct stress *st,
     apr_socket_t *sender;
     apr_status_t rv, retval;
     apr_uint32_t seed = 88172645u;
-    apr_time_t end;
+    apr_interval_time_t end;
     int i, npollers, valid = 0, stale = 0, raced = 0, stray = 0, errors = 0;
     int replaced = 0;
 
@@ -4728,8 +4728,8 @@ static void stress_run(abts_case *tc, struct stress *st,
         ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
     }
 
-    end = apr_time_now() + apr_time_from_msec(STRESS_MSECS);
-    while (apr_time_now() < end) {
+    end = apr_time_monotonic() + apr_time_from_msec(STRESS_MSECS);
+    while (apr_time_monotonic() < end) {
         struct stress_slot *s = &st->slots[stress_rand(&seed) % STRESS_SLOTS];
 
         if (apr_atomic_cas32(&s->state, STRESS_REPLACING,
@@ -5324,14 +5324,14 @@ struct implicit_wakeup_poller {
     apr_int32_t num;
     const apr_pollfd_t *descriptors;
     int calls;
-    apr_time_t elapsed;
+    apr_interval_time_t elapsed;
 };
 
 static void * APR_THREAD_FUNC implicit_wakeup_poll(apr_thread_t *thd,
                                                    void *data)
 {
     struct implicit_wakeup_poller *poller = data;
-    apr_time_t start = apr_time_now();
+    apr_interval_time_t start = apr_time_monotonic();
 
     if (poller->pollset) {
         poller->rv = apr_pollset_poll(poller->pollset, apr_time_from_sec(5),
@@ -5341,7 +5341,7 @@ static void * APR_THREAD_FUNC implicit_wakeup_poll(apr_thread_t *thd,
         poller->rv = apr_pollcb_poll(poller->pollcb, apr_time_from_sec(5),
                                      count_pollcb_cb, &poller->calls);
     }
-    poller->elapsed = apr_time_now() - start;
+    poller->elapsed = apr_time_monotonic() - start;
     apr_thread_exit(thd, APR_SUCCESS);
     return NULL;
 }
@@ -5653,9 +5653,10 @@ static void stop_pollers(abts_case *tc, counting_poller_t *cps,
 }
 
 /* Until *count is not zero or the deadline */
-static void wait_counted(volatile apr_uint32_t *count, apr_time_t deadline)
+static void wait_counted(volatile apr_uint32_t *count,
+                         apr_interval_time_t deadline)
 {
-    while (!apr_atomic_read32(count) && apr_time_now() < deadline) {
+    while (!apr_atomic_read32(count) && apr_time_monotonic() < deadline) {
         apr_sleep(apr_time_from_msec(1));
     }
 }
@@ -5722,7 +5723,7 @@ static void poller_readd_method(abts_case *tc, apr_pollset_method_e m,
         }
     }
     wait_counted(&counts[NUM_REARMS - 1],
-                 apr_time_now() + apr_time_from_sec(2));
+                 apr_time_monotonic() + apr_time_from_sec(2));
     apr_sleep(apr_time_from_msec(100));
     stop_pollers(tc, cps, &done);
 
