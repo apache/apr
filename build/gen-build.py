@@ -65,6 +65,15 @@ def main():
   objects, dirs = write_objects(f, legal_deps, h_deps, files)
   f.write('\nOBJECTS_all = %s\n\n' % " ".join(objects))
 
+  # the <subdir>/<platform> directories whose files add to the parent
+  # platform's ones (those not overridden) rather than replace them
+  inherit_dirs = [ ]
+  if parser.has_option('options', 'inherit_dirs'):
+    inherit_dirs = parser.get('options', 'inherit_dirs').split()
+
+  # the objects of each subdirectory and platform, for inherit_dirs
+  platform_objects = { }
+
   # for each platform and each subdirectory holding platform-specific files,
   # write out their compilation rules, and an OBJECT_<subdir>_<plat> symbol.
   for platform, parent in MAKE_PLATFORMS:
@@ -89,6 +98,13 @@ def main():
       # write out the compilation lines for this subdir
       files = get_files(path + '/*.c')
       objects, _unused = write_objects(f, legal_deps, h_deps, files)
+      platform_objects[(subdir, platform)] = objects
+
+      if parent and path in inherit_dirs:
+        own = [ os.path.basename(obj) for obj in objects ]
+        inherit_parent[subdir] = [
+          obj for obj in platform_objects.get((subdir, parent), [ ])
+          if os.path.basename(obj) not in own ]
 
       if subdir in inherit_parent:
         objects = objects + inherit_parent[subdir]

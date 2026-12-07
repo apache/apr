@@ -211,7 +211,7 @@ typedef struct select_set_t select_set_t;
 typedef struct select_cb_t select_cb_t;
 #ifdef WIN32
 /* What the AFD method's pollset and pollcb share, and its pollcb
- * (poll/unix/afd.c)
+ * (poll/win32/afd.c)
  */
 typedef struct afd_set_t afd_set_t;
 typedef struct afd_cb_t afd_cb_t;

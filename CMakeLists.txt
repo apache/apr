@@ -367,12 +367,12 @@ set(APR_SOURCES
   network_io/win32/sockets.c
   network_io/win32/sockopt.c
   passwd/apr_getpass.c
-  poll/unix/afd.c
   poll/unix/poll.c
   poll/unix/pollcb.c
   poll/unix/pollset.c
   poll/unix/select.c
   poll/unix/wakeup.c
+  poll/win32/afd.c
   random/unix/apr_random.c
   random/unix/sha2.c
   random/unix/sha2_glue.c
