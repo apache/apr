@@ -40,13 +40,20 @@ static int libxml2_parse(apr_xml_parser* parser, const char* data,
                          apr_size_t sz, int final)
 {
     parser->xp_err = xmlParseChunk(parser->xp, data, sz, final);
-    if (parser->xp_err != 0) {
+    if (parser->xp_err != 0 && !parser->error) {
         xmlErrorPtr errptr = xmlCtxtGetLastError(parser->xp);
-        parser->xp_msg = errptr->message;
+        parser->xp_msg = errptr ? errptr->message : "";
         /* this misnomer is used as a test for (any) parser error. */
         parser->error = APR_XML_ERROR_EXPAT;
     }
-    return parser->xp_err;
+    if (parser->error) {
+        /* Stop on any error, the handlers' own ones included (e.g. the
+         * depth limit), as the other parsers do
+         */
+        xmlStopParser(parser->xp);
+        return APR_EGENERAL;
+    }
+    return APR_SUCCESS;
 }
 static XMLParserImpl xml_parser_libxml2 = {
     libxml2_parse,
