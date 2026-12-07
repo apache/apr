@@ -422,10 +422,38 @@ APR_DECLARE(void) apr_pool_destroy_debug(apr_pool_t *p,
  */
 
 /**
- * Allocate a block of memory from a pool
+ * Allocate a block of memory from a pool. The block cannot be freed on its
+ * own: it lasts until the pool is cleared or destroyed.
  * @param p The pool to allocate from
- * @param size The amount of memory to allocate
- * @return The allocated memory
+ * @param size The number of bytes to allocate
+ * @return The block: size bytes, aligned to at least 8 bytes. NULL only if
+ *         the memory cannot be allocated
+ * @pre p has been created and not destroyed.
+ * @pre During the call no other thread uses p, except to create a subpool of
+ *      it. A thread uses a pool during a call that is passed the pool,
+ *      allocates from it, clears or destroys it or an ancestor of it, or
+ *      destroys a subpool of it. Reading or writing blocks already allocated
+ *      is not using the pool.
+ * @pre If p's allocator has no mutex, then during the call no other thread
+ *      uses that allocator, or a pool that has it, or creates a pool with it.
+ * @pre p's allocator has not been destroyed, and is not destroyed during the
+ *      call. (If the allocator has an owner, destroying that pool destroys it.)
+ * @pre If p's allocator has a mutex, the calling thread does not hold it.
+ * @post If the result is not NULL, the caller may read and write the block
+ *       until p is cleared or destroyed, which clearing or destroying an
+ *       ancestor of p also does. What it holds at first is unspecified.
+ * @post No byte of the block is in any other block, from any pool, that has
+ *       been allocated and whose pool has not since been cleared or destroyed.
+ * @post Blocks allocated earlier are unchanged. Nothing else the caller may
+ *       use is changed, other than errno and by the abort function.
+ * @post If the memory cannot be allocated and p has an abort function, it is
+ *       called with APR_ENOMEM. If it returns, the result is NULL.
+ * @post If the memory cannot be allocated and p has no abort function, the
+ *       result is NULL.
+ * @remark If size is 0 the block has no bytes. Its address may be that of
+ *         another block.
+ * @remark A size of 2^43 bytes or more may be refused, as if the memory
+ *         could not be allocated. (The exact limit depends on the build.)
  */
 APR_DECLARE(void *) apr_palloc(apr_pool_t *p, apr_size_t size)
 #if defined(__GNUC__) && (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 4))
