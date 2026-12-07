@@ -27,7 +27,10 @@
  * Since z/OS does not support async i/o for pipes or files at present, this
  * implementation is used only with APR_POLLSET_THREADSAFE, for sockets.  Its
  * create fails with APR_ENOTIMPL otherwise, and apr_pollset_create_ex() then
- * uses the poll method.
+ * uses the poll method.  An APR_POLLSET_WAKEABLE pollset's wakeup pipe is
+ * added as any descriptor though, so its async poll is issued on a pipe:
+ * whether z/OS accepts that (asyncio() is documented for AF_INET and
+ * AF_INET6 sockets) is untested.
  *
  * Greg Ames
  * April 2012
@@ -348,7 +351,7 @@ static apr_status_t asio_pollset_add(apr_pollset_t *pollset,
     pollset_lock_rings();
     DBG(2, "entered\n");
 
-    fd = descriptor->desc.s->socketdes;
+    fd = poll_desc_fd(descriptor);
 
     /* An APR_POLLONESHOT descriptor stays in the pollset once returned,
      * disarmed.  The next add re-issues it, at once if disarmed already,
@@ -402,8 +405,7 @@ static apr_status_t asio_pollset_add(apr_pollset_t *pollset,
         elem->msg.msg_elem     = elem;
     }
 
-    /* z/OS only supports async I/O for sockets for now */
-    elem->os_pfd.fd = descriptor->desc.s->socketdes;
+    elem->os_pfd.fd = fd;
 
     APR_RING_ELEM_INIT(elem, link);
     elem->a.aio_cmd       = AIO_SELPOLL;
@@ -449,11 +451,7 @@ static apr_status_t asio_pollset_remove(apr_pollset_t *pollset,
 
     pollset_lock_rings();
 
-#if DEBUG
-    assert(descriptor->desc_type == APR_POLL_SOCKET);
-#endif
-    /* zOS 1.12 doesn't support files for async i/o */
-    fd = descriptor->desc.s->socketdes;
+    fd = poll_desc_fd(descriptor);
 
     elem = apr_hash_get(priv->elems, &(fd), sizeof(int));
     if (elem == NULL) {
