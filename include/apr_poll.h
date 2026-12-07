@@ -249,17 +249,19 @@ APR_DECLARE(apr_status_t) apr_pollset_destroy(apr_pollset_t *pollset);
  *         apr_pollfd_t structure referenced by descriptor will not be copied
  *         and must have a lifetime at least as long as the pollset.
  * @remark Do not add the same socket or file descriptor to the same pollset
- *         multiple times, even if the requested events differ for the
- *         different calls to apr_pollset_add(), unless it was added with
- *         APR_POLLONESHOT or APR_POLLET (see below).  If the events of
- *         interest for a descriptor change, you must first remove the
- *         descriptor from the pollset with apr_pollset_remove(), then add
- *         it again specifying all requested events.
+ *         multiple times, even if the requested events differ, unless it
+ *         was added with APR_POLLONESHOT or APR_POLLET and is added again in
+ *         the same mode, which re-arms it or changes its events, or a
+ *         one-shot one is made edge-triggered (see below).  To change the
+ *         events of any other descriptor, or the mode of any other
+ *         descriptor (level-triggered, one-shot, edge-triggered or
+ *         exclusive), first remove it with apr_pollset_remove(), then add it
+ *         again specifying all requested events.
  * @remark A descriptor added with APR_POLLONESHOT is disarmed once returned
  *         by a poll but stays in the pollset until removed; adding it again
- *         re-arms it, with the events then requested (possibly APR_POLLET,
- *         see below).  APR_ENOTIMPL is returned where the pollset's method
- *         doesn't honor APR_POLLONESHOT (see apr_poll_method_options()).
+ *         one-shot re-arms it, with the events then requested.  APR_ENOTIMPL
+ *         is returned where the pollset's method doesn't honor
+ *         APR_POLLONESHOT (see apr_poll_method_options()).
  *         With kqueue, APR_POLLIN and APR_POLLOUT are disarmed separately,
  *         so a descriptor polled for both may be returned once per
  *         condition.
@@ -270,8 +272,7 @@ APR_DECLARE(apr_status_t) apr_pollset_destroy(apr_pollset_t *pollset);
  *         is returned where the pollset's method doesn't honor APR_POLLET
  *         (see apr_poll_method_options()), and APR_EINVAL if APR_POLLET and
  *         APR_POLLONESHOT are both requested.  A one-shot descriptor can be
- *         made edge-triggered by adding it again, but an edge-triggered one
- *         must be removed before being added one-shot.
+ *         made edge-triggered by adding it again.
  * @remark APR_POLLRDHUP, requested with APR_POLLIN, is returned with it
  *         once the peer has shut down its writing side, the data sent
  *         before possibly still to be read (a read then returns the end of
@@ -546,19 +547,20 @@ APR_DECLARE(apr_status_t) apr_pollcb_create_ex(apr_pollcb_t **pollcb,
  *         must retain the memory used by descriptor, as the same pointer will
  *         be returned to them from apr_pollcb_poll.
  * @remark Do not add the same socket or file descriptor to the same pollcb
- *         multiple times, even if the requested events differ for the
- *         different calls to apr_pollcb_add().  If the events of interest
- *         for a descriptor change, you must first remove the descriptor
- *         from the pollcb with apr_pollcb_remove(), then add it again
- *         specifying all requested events.
+ *         multiple times, even if the requested events differ, unless it
+ *         was added with APR_POLLONESHOT or APR_POLLET and is added again in
+ *         the same mode, which re-arms it or changes its events, or a
+ *         one-shot one is made edge-triggered (see below).  To change the
+ *         events of any other descriptor, or the mode of any other
+ *         descriptor, first remove it with apr_pollcb_remove(), then add it
+ *         again specifying all requested events.
  * @remark An APR_POLLONESHOT descriptor is disarmed once returned by
- *         apr_pollcb_poll() but stays in the pollcb: adding it again re-arms
- *         it (the "multiple times" restriction above doesn't apply then), and
+ *         apr_pollcb_poll() but stays in the pollcb: adding it again
+ *         one-shot re-arms it, and
  *         apr_pollcb_remove() removes it whether armed or not (APR_NOTFOUND
  *         may be returned for a disarmed one, depending on the method).
  * @remark APR_POLLET applies as for apr_pollset_add(): adding an
- *         edge-triggered descriptor again changes its events (the "multiple
- *         times" restriction doesn't apply either).
+ *         edge-triggered descriptor again changes its events.
  */
 APR_DECLARE(apr_status_t) apr_pollcb_add(apr_pollcb_t *pollcb,
                                          apr_pollfd_t *descriptor);
