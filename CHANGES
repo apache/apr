@@ -12,29 +12,71 @@ Changes for APR 2.0.0
      of src that is copied.  Before, the copy overwrote src before reading
      it, repeating the start of src through dst.  [Ben Laurie]
 
+  *) apr_pollset, apr_pollcb: A kqueue add failing for one of two filters
+     no longer leaves the other registered, and a creation failing after
+     the kernel set was created no longer leaks it.  [Jim Jagielski]
+
+  *) apr_pollset: On z/OS, a pollset without APR_POLLSET_THREADSAFE uses
+     the poll method rather than the asio method's own copy of it, and the
+     asio method no longer loses the descriptors found ready when
+     re-issuing a poll fails.  [Yann Ylavic]
+
+  *) apr_pollset: Fall back to the poll method when the default one is not
+     implemented at run time.  An explicit method asked with
+     APR_POLLSET_NODEFAULT doesn't fall back anymore.  [Yann Ylavic]
+
+  *) apr_pollset, apr_pollcb: Add the APR_POLLSET_AFD method on Windows,
+     opt-in and for sockets only.  [Yann Ylavic]
+
+  *) apr_poll: On Windows, with no descriptors, sleep forever for a
+     negative timeout and return APR_TIMEUP after any other one, as on
+     Unix, rather than return APR_SUCCESS at once.  [Yann Ylavic]
+
+  *) apr_pollset, apr_pollcb: With the poll and select methods, a poll in
+     progress is woken up when another thread adds a descriptor, so that it
+     polls it at once.  For this, an APR_POLLSET_THREADSAFE pollset takes
+     one more descriptor, so a select one holds at most FD_SETSIZE - 1.
+     [Yann Ylavic]
+
   *) apr_pollcb: apr_pollcb_add() and apr_pollcb_remove() may be called
      from any thread, also during apr_pollcb_poll() (except on OS/2).  A
      descriptor is called back only while still added, and a remove from
      another thread waits for the descriptor's running callback, which must
-     not wait for that thread.  The select method has a pollcb now.
-     [Yann Ylavic]
+     not wait for that thread.  The poll method's pollcb no longer fails
+     when APR has threads, so the default pollcb works on Windows, and the
+     select method has a pollcb now.  [Yann Ylavic]
 
-  *) apr_pollset: Add the APR_POLLSET_AFD method on Windows, opt-in and for
-     sockets only.  [Yann Ylavic]
+  *) apr_pollset, apr_pollcb: Fix the wakeup socket left undrained on
+     Windows (an uninitialized length).  [Yann Ylavic]
 
-  *) apr_pollset: Fall back to the poll method when the default one is not
-     implemented at run time.  An explicit method asked with
-     APR_POLLSET_NODEFAULT doesn't fall back anymore.  With the poll and
-     select methods, an APR_POLLSET_THREADSAFE pollset takes one more
-     descriptor, so a select one holds at most FD_SETSIZE - 1.
-     [Yann Ylavic]
+  *) apr_pollset: Add apr_pollset_poller_create() and
+     apr_pollset_poller_poll(), so that several threads can poll the same
+     APR_POLLSET_THREADSAFE and APR_POLLSET_NOCOPY pollset.  [Yann Ylavic]
 
-  *) apr_pollset, apr_pollcb: Fix a one-shot descriptor added again
-     without APR_POLLONESHOT never being returned again with kqueue, and
-     an APR_POLLEXCL descriptor failing to be added again without
-     APR_POLLEXCL with epoll.  A kqueue add failing for one of two filters
-     no longer leaves the other registered, and a creation failing after
-     the kernel set was created no longer leaks it.  [Jim Jagielski]
+  *) apr_pollset, apr_pollcb: Add APR_POLLRDHUP for a peer's half-close,
+     honored by epoll, kqueue, and the poll and z/OS asio methods where
+     POLLRDHUP is defined.  [Yann Ylavic]
+
+  *) apr_pollset, apr_pollcb: Add APR_POLLET for edge-triggered
+     descriptors, honored by epoll and kqueue.  [Yann Ylavic]
+
+  *) apr_pollset, apr_pollcb: Add APR_POLLONESHOT for one-shot
+     descriptors: a returned descriptor is disarmed, re-armed by adding it
+     again, and returned to one polling thread only.  Honored by all the
+     methods but OS/2's.  [Yann Ylavic]
+
+  *) apr_poll, apr_pollset, apr_pollcb: Add apr_poll_method_get(),
+     apr_poll_method_default(), apr_pollset_method_get(),
+     apr_pollcb_method_get(), apr_poll_method_name() and
+     apr_poll_method_options(), which tell the method used and the
+     requested events it honors.  [Yann Ylavic]
+
+  *) apr_pollset: Support APR_POLLSET_THREADSAFE with the poll and select
+     methods.  [Yann Ylavic]
+
+  *) apr_poll, apr_pollset, apr_pollcb: Honor microsecond timeouts with
+     ppoll() and epoll_pwait2() (Linux 5.11+) where available, rather than
+     rounding them up to the millisecond.  [Yann Ylavic]
 
   *) apr_allocator, apr_pools: Fix allocations of 4 GiB or more always
      failing on 64-bit platforms when APR is configured with
