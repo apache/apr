@@ -105,11 +105,27 @@ static apr_size_t boundary_size;
 #define TIMEOUT_USECS    3000000
 #define TIMEOUT_INTERVAL   46875
 
-/*
+/**
  * Allocator
  *
  * @note The max_free_index and current_free_index fields are not really
  * indices, but quantities of BOUNDARY_SIZE big memory blocks.
+ * @invariant free[i] lists free nodes of (i + 1) * BOUNDARY_SIZE bytes, for i
+ *            from 0 to MAX_INDEX - 1, and free[MAX_INDEX] larger ones. Each
+ *            list is linked by next, and ends with NULL.
+ * @invariant max_index is the largest i less than MAX_INDEX for which free[i]
+ *            is not empty, or 0 if there is none. It is always less than
+ *            MAX_INDEX, even while the lists are being changed.
+ * @invariant current_free_index is at most max_free_index.
+ * @invariant If there is a mutex, the lists, max_index, max_free_index and
+ *            current_free_index are changed only while it is locked, until
+ *            the allocator is destroyed. max_index and free[MAX_INDEX] are
+ *            written only with allocator_hint_set(). They may be read while
+ *            the mutex is not locked, but only with allocator_hint_get(),
+ *            and only if ALLOCATOR_HINT_ATOMIC is 1.
+ * @invariant If there is an owner, the allocator is destroyed when that pool
+ *            is.
+ * @invariant max_free_index is changed only by apr_allocator_max_free_set().
  */
 
 struct apr_allocator_t {
@@ -616,11 +632,30 @@ struct debug_node_t {
 
 #endif /* APR_POOL_DEBUG */
 
-/* The ref field in the apr_pool_t struct holds a
+/**
+ * The ref field in the apr_pool_t struct holds a
  * pointer to the pointer referencing this pool.
  * It is used for parent, child, sibling management.
  * Look at apr_pool_create_ex() and apr_pool_destroy()
  * to see how it is used.
+ * @invariant A pool has a ring of nodes. next links each to the one after it,
+ *            and ref points to the next that points to it.
+ * @invariant active is the node tried first. The others, from active->next,
+ *            are in order of free_index, largest first.
+ * @invariant In a node that is not active, free_index is the number of free
+ *            bytes divided by BOUNDARY_SIZE, rounded down.
+ * @invariant self is in the ring, and the pool is at the start of its space.
+ *            It is the one node that a cleared pool keeps.
+ * @invariant A pool's bytes are its apr_pool_t, the headers of its nodes, and
+ *            their free bytes. Blocks that have been allocated are not.
+ * @invariant parent, child, sibling and ref make a tree of pools, changed
+ *            only while the mutex of the parent's allocator, if there is
+ *            one, is locked.
+ * @invariant The allocator is the parent's, unless one was given when the
+ *            pool was created.
+ * @note What is said of nodes is not so when APR_POOL_DEBUG is defined, when
+ *       each block is allocated with malloc. Under Valgrind there is a redzone
+ *       before the pool, and one before and after each block.
  */
 struct apr_pool_t {
     apr_pool_t           *parent;
