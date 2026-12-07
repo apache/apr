@@ -41,7 +41,7 @@ static int libxml2_parse(apr_xml_parser* parser, const char* data,
 {
     parser->xp_err = xmlParseChunk(parser->xp, data, sz, final);
     if (parser->xp_err != 0 && !parser->error) {
-        xmlErrorPtr errptr = xmlCtxtGetLastError(parser->xp);
+        const xmlError *errptr = xmlCtxtGetLastError(parser->xp);
         parser->xp_msg = errptr ? errptr->message : "";
         /* this misnomer is used as a test for (any) parser error. */
         parser->error = APR_XML_ERROR_EXPAT;
