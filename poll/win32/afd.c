@@ -121,8 +121,10 @@ APR_DECLARE_LATE_DLL_FUNC(DLL_NTDLL, ULONG, WINAPI, RtlNtStatusToDosError, 0, (
     NTSTATUS Status),
     (Status));
 
-/* Each AFD handle is shared by AFD_GROUP_SIZE elements at most, as in
- * wepoll and mio, since the driver keeps the polls of a handle in lists.
+/* Each AFD handle is shared by AFD_GROUP_SIZE elements at most, since
+ * cancelling or submitting a poll costs time proportional to the polls
+ * outstanding on its handle (a remove takes ~10ms with 50k sockets on one
+ * handle, ~20us with groups of 32, Windows 11).
  */
 #define AFD_GROUP_SIZE 32
 
