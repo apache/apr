@@ -2191,7 +2191,10 @@ static void test_datasync_on_stream(abts_case *tc, void *data)
     rv = apr_file_datasync(f);
     if (rv != APR_SUCCESS) {
 #if defined(__APPLE__)
-        ABTS_INT_EQUAL(tc, ENOTSUP, rv);
+        /* ENOTSUP before macOS 26, EINVAL since */
+        ABTS_ASSERT(tc, "datasync of a stream fails with ENOTSUP or EINVAL",
+                    rv == APR_FROM_OS_ERROR(ENOTSUP)
+                    || APR_STATUS_IS_EINVAL(rv));
 #else
         ABTS_INT_EQUAL(tc, APR_EINVAL, rv);
 #endif
