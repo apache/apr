@@ -862,7 +862,7 @@ static apr_status_t afd_poll(afd_set_t *set, apr_interval_time_t timeout,
                 woken = 1;
                 continue;
             }
-            elem = (afd_elem_t *)entries[i].lpOverlapped;
+            elem = CONTAINING_RECORD(entries[i].lpOverlapped, afd_elem_t, ov);
             rtnevents = afd_completed(set, elem, &resubmitted);
             if (!rtnevents) {
                 continue;
