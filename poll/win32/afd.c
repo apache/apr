@@ -295,19 +295,15 @@ static apr_int16_t get_revents(ULONG events, apr_int16_t reqevents)
 
 /* The socket of the base provider, the one AFD polls.  SIO_BASE_HANDLE
  * returns it, unless a layered provider answers that ioctl in place of the
- * base.  The SIO_BSP_HANDLE* ioctls then return the socket of the provider
- * just below, and SIO_BASE_HANDLE is tried again from there, down to
- * AFD_MAX_LAYERS layers.  When no provider below answers, the lowest
- * socket reached is the base.
+ * base.  SIO_BSP_HANDLE_POLL, the socket WSAPoll() would poll, then gives
+ * the socket of the provider just below, and SIO_BASE_HANDLE is tried
+ * again from there, down to AFD_MAX_LAYERS layers.  When no provider below
+ * answers, the lowest socket reached is the base.
  */
 static apr_status_t get_base_socket(SOCKET s, SOCKET *base)
 {
-    static const DWORD below[] = {
-        SIO_BSP_HANDLE_POLL, SIO_BSP_HANDLE_SELECT, SIO_BSP_HANDLE
-    };
     SOCKET next;
     DWORD bytes;
-    apr_size_t i;
     int err, layer;
 
     for (layer = 0; layer < AFD_MAX_LAYERS; layer++) {
@@ -319,14 +315,9 @@ static apr_status_t get_base_socket(SOCKET s, SOCKET *base)
         if (err == WSAENOTSOCK) {
             return APR_FROM_OS_ERROR(err);
         }
-        for (i = 0; i < sizeof(below) / sizeof(below[0]); i++) {
-            if (WSAIoctl(s, below[i], NULL, 0, &next, sizeof(next), &bytes,
-                         NULL, NULL) != SOCKET_ERROR
-                && next != s && next != INVALID_SOCKET) {
-                break;
-            }
-        }
-        if (i == sizeof(below) / sizeof(below[0])) {
+        if (WSAIoctl(s, SIO_BSP_HANDLE_POLL, NULL, 0, &next, sizeof(next),
+                     &bytes, NULL, NULL) == SOCKET_ERROR
+            || next == s || next == INVALID_SOCKET) {
             if (!layer) {
                 return APR_FROM_OS_ERROR(err);
             }
