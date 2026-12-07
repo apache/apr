@@ -835,7 +835,7 @@ static apr_status_t afd_poll(afd_set_t *set, apr_interval_time_t timeout,
                              apr_pollfd_t *results, afd_cb_t *cb,
                              apr_int32_t *num, int *woken_out)
 {
-    apr_time_t deadline = poll_deadline(timeout);
+    apr_interval_time_t deadline = poll_deadline(timeout);
     apr_status_t rv;
     apr_int32_t j = 0;
     int woken = 0, update, resubmitted, last = 0;

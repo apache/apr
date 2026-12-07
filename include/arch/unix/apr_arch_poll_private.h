@@ -353,22 +353,24 @@ static APR_INLINE int poll_has_wakeup(apr_poll_method_e method,
     return 0;
 }
 
-/* The deadline of a poll with this timeout, taken at its start, for
- * poll_timeout_left().  0 if the timeout isn't positive.
+/* The deadline of a poll with this timeout, taken at its start on the
+ * monotonic clock, for poll_timeout_left().  0 if the timeout isn't
+ * positive.
  */
-static APR_INLINE apr_time_t poll_deadline(apr_interval_time_t timeout)
+static APR_INLINE apr_interval_time_t
+poll_deadline(apr_interval_time_t timeout)
 {
-    return (timeout > 0) ? apr_time_now() + timeout : 0;
+    return (timeout > 0) ? apr_time_monotonic() + timeout : 0;
 }
 
 /* The timeout left until the deadline of a poll with this timeout, to poll
  * again.  0 once passed, still negative for no timeout.
  */
-static APR_INLINE apr_interval_time_t poll_timeout_left(apr_interval_time_t timeout,
-                                                        apr_time_t deadline)
+static APR_INLINE apr_interval_time_t
+poll_timeout_left(apr_interval_time_t timeout, apr_interval_time_t deadline)
 {
     if (timeout > 0) {
-        timeout = deadline - apr_time_now();
+        timeout = deadline - apr_time_monotonic();
         if (timeout < 0) {
             timeout = 0;
         }
