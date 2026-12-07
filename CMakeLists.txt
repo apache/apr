@@ -319,6 +319,7 @@ set(APR_SOURCES
   file_io/unix/filepath_util.c
   file_io/unix/fullrw.c
   file_io/unix/mktemp.c
+  file_io/unix/printf.c
   file_io/unix/tempdir.c
   file_io/win32/buffer.c
   file_io/win32/dir.c
