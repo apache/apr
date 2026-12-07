@@ -30,12 +30,14 @@
 #define IPV4_SOCKET_NAME    "127.0.0.1"
 static char *socket_name = NULL;
 static int   socket_type = APR_INET;
+/* The port setup_socket() got (0 for an AF_UNIX socket) */
+static apr_port_t socket_port = 0;
 
 static apr_status_t launch_child(abts_case *tc, apr_proc_t *proc,
                                  const char *arg1, apr_pool_t *p)
 {
     apr_procattr_t *procattr;
-    const char *args[4];
+    const char *args[5];
     apr_status_t rv;
 
     rv = apr_procattr_create(&procattr, p);
@@ -54,7 +56,8 @@ static apr_status_t launch_child(abts_case *tc, apr_proc_t *proc,
     args[0] = "sockchild" EXTENSION;
     args[1] = arg1;
     args[2] = socket_name;
-    args[3] = NULL;
+    args[3] = apr_itoa(p, socket_port);
+    args[4] = NULL;
     rv = apr_proc_create(proc, TESTBINPATH "sockchild" EXTENSION, args, NULL,
                          procattr, p);
     APR_ASSERT_SUCCESS(tc, "Couldn't launch program", rv);
@@ -175,7 +178,10 @@ static apr_socket_t *setup_socket(abts_case *tc)
     apr_sockaddr_t *sa;
     apr_socket_t *sock;
 
-    rv = apr_sockaddr_info_get(&sa, socket_name, socket_type, 38021, 0, p);
+    /* Port 0: a fixed one could be taken by another socket's ephemeral
+     * port, which REUSEADDR doesn't get around
+     */
+    rv = apr_sockaddr_info_get(&sa, socket_name, socket_type, 0, 0, p);
     APR_ASSERT_SUCCESS(tc, "Problem generating sockaddr", rv);
 
     rv = apr_socket_create(&sock, sa->family, SOCK_STREAM, APR_PROTO_TCP, p);
@@ -190,6 +196,10 @@ static apr_socket_t *setup_socket(abts_case *tc)
 
     rv = apr_socket_listen(sock, 5);
     APR_ASSERT_SUCCESS(tc, "Problem listening on socket", rv);
+
+    rv = apr_socket_addr_get(&sa, APR_LOCAL, sock);
+    APR_ASSERT_SUCCESS(tc, "Problem getting the socket's address", rv);
+    socket_port = sa->port;
 
     return sock;
 }
@@ -529,7 +539,8 @@ static void test_wait(abts_case *tc, void *data)
     server = setup_socket(tc);
     if (!server) return;
 
-    rv = apr_sockaddr_info_get(&server_addr, socket_name, socket_type, 38021, 0, p);
+    rv = apr_sockaddr_info_get(&server_addr, socket_name, socket_type,
+                               socket_port, 0, p);
     APR_ASSERT_SUCCESS(tc, "setting up sockaddr", rv);
 
     rv = apr_socket_create(&client, server_addr->family, SOCK_STREAM, 0, p);
