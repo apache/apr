@@ -132,22 +132,6 @@ APR_DECLARE_LATE_DLL_FUNC(DLL_NTDLL, NTSTATUS, NTAPI, NtCreateFile, 0, (
      AllocationSize, FileAttributes, ShareAccess, CreateDisposition,
      CreateOptions, EaBuffer, EaLength));
 
-APR_DECLARE_LATE_DLL_FUNC(DLL_NTDLL, NTSTATUS, NTAPI,
-                          NtDeviceIoControlFile, 0, (
-    HANDLE FileHandle,
-    HANDLE Event,
-    PIO_APC_ROUTINE ApcRoutine,
-    PVOID ApcContext,
-    PIO_STATUS_BLOCK IoStatusBlock,
-    ULONG IoControlCode,
-    PVOID InputBuffer,
-    ULONG InputBufferLength,
-    PVOID OutputBuffer,
-    ULONG OutputBufferLength),
-    (FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock,
-     IoControlCode, InputBuffer, InputBufferLength, OutputBuffer,
-     OutputBufferLength));
-
 APR_DECLARE_LATE_DLL_FUNC(DLL_NTDLL, ULONG, WINAPI, RtlNtStatusToDosError, 0, (
     NTSTATUS Status),
     (Status));
@@ -178,8 +162,8 @@ typedef enum {
 } afd_state_e;
 
 struct afd_elem_t {
-    /* The AFD poll's OVERLAPPED, first so that a completion's lpOverlapped
-     * is the element, and its in/out info.  The driver writes them while
+    /* The AFD poll's OVERLAPPED, a completion's element found from its
+     * lpOverlapped, and its in/out info.  The driver writes them while
      * the poll is outstanding.
      */
     OVERLAPPED ov;
@@ -463,7 +447,6 @@ static void afd_elem_recycle(afd_set_t *set, afd_elem_t *elem)
 static apr_status_t afd_submit(afd_set_t *set, afd_elem_t *elem)
 {
     ULONG events = get_afd_events(elem->pfd.reqevents);
-    NTSTATUS status;
 
     elem->updated = 0;
     elem->info.timeout.QuadPart = APR_INT64_MAX;
@@ -475,14 +458,12 @@ static apr_status_t afd_submit(afd_set_t *set, afd_elem_t *elem)
     memset(&elem->ov, 0, sizeof(elem->ov));
     elem->ov.Internal = (ULONG_PTR)STATUS_PENDING;
 
-    status = apr_winapi_NtDeviceIoControlFile(elem->group->afd, NULL, NULL,
-                                              &elem->ov,
-                                              (PIO_STATUS_BLOCK)&elem->ov,
-                                              IOCTL_AFD_POLL,
-                                              &elem->info, sizeof(elem->info),
-                                              &elem->info, sizeof(elem->info));
-    if (!NT_SUCCESS(status)) {
-        return afd_status_error(status);
+    /* The poll completes on the port, also when done at once */
+    if (!DeviceIoControl(elem->group->afd, IOCTL_AFD_POLL,
+                         &elem->info, sizeof(elem->info),
+                         &elem->info, sizeof(elem->info), NULL, &elem->ov)
+        && GetLastError() != ERROR_IO_PENDING) {
+        return apr_get_os_error();
     }
     elem->state = AFD_REQ_SUBMITTED;
     elem->submitted = events;
@@ -983,7 +964,6 @@ static apr_status_t afd_create(afd_set_t **ret_set, apr_uint32_t size,
     apr_status_t rv;
 
     if (!APR_HAVE_LATE_DLL_FUNC(NtCreateFile)
-        || !APR_HAVE_LATE_DLL_FUNC(NtDeviceIoControlFile)
         || !APR_HAVE_LATE_DLL_FUNC(RtlNtStatusToDosError)) {
         return APR_ENOTIMPL;
     }
