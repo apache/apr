@@ -1827,10 +1827,10 @@ void cprng_stream_setkey(cprng_stream_ctx_t *sctx,
     switch(EVP_CIPHER_CTX_nid(sctx->ctx)) {
 #if defined(NID_chacha20)
     case NID_chacha20:
-        /* With CHACHA20, iv=NULL is the same as zeros but it's faster
-         * to (re-)init; use that for efficiency.
+        /* Not iv=NULL, which keeps the previous key's counter (advanced
+         * by a partial block since OpenSSL 3.6)
          */
-        EVP_EncryptInit_ex(sctx->ctx, NULL, NULL, key, NULL);
+        EVP_EncryptInit_ex(sctx->ctx, NULL, NULL, key, iv);
         break;
 #endif
 #if defined(NID_aes_256_ctr)
