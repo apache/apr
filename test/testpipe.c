@@ -215,7 +215,12 @@ static void wait_pipe(abts_case *tc, void *data)
     ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_TIMEUP(rv));
 
     end_time = apr_time_monotonic();
-    ABTS_ASSERT(tc, "apr_file_pipe_wait() waited for the time out", end_time - start_time >= delay);
+    /* The wait is timed on another clock than apr_time_monotonic()'s on
+     * some platforms (Windows: interrupt time against QPC), so it may end
+     * a bit before delay by this clock.
+     */
+    ABTS_ASSERT(tc, "apr_file_pipe_wait() waited for the time out",
+                end_time - start_time >= delay - apr_time_from_msec(20));
 
     nbytes = 4;
     rv = apr_file_write(writep, "data", &nbytes);
