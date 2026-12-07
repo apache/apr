@@ -35,6 +35,7 @@
 #include "apr_arch_poll_copy.h"
 
 #include <winternl.h>
+#include <MSWSock.h>
 
 /* The AFD method asks AFD, the Ancillary Function Driver for WinSock
  * (afd.sys, the kernel side of Winsock), for the readiness of each socket.
@@ -97,22 +98,6 @@ typedef struct afd_poll_info_t {
 #endif
 #ifndef FILE_OPEN
 #define FILE_OPEN 0x00000001
-#endif
-
-/* Winsock ioctls for the base provider socket (what AFD knows) under the
- * layered service providers (LSPs)
- */
-#ifndef SIO_BSP_HANDLE
-#define SIO_BSP_HANDLE 0x4800001B
-#endif
-#ifndef SIO_BSP_HANDLE_SELECT
-#define SIO_BSP_HANDLE_SELECT 0x4800001C
-#endif
-#ifndef SIO_BSP_HANDLE_POLL
-#define SIO_BSP_HANDLE_POLL 0x4800001D
-#endif
-#ifndef SIO_BASE_HANDLE
-#define SIO_BASE_HANDLE 0x48000022
 #endif
 
 /* The ntdll functions, loaded at run time */
