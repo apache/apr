@@ -746,6 +746,7 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
     for (;;) {
         j = 0;
         woken = 0;
+        /* Locked on return, whatever the result (see select_set_poll()) */
         rv = select_set_poll(set, timeout, deadline, 1, &r);
         if (rv == APR_SUCCESS) {
             while ((k = select_set_next(set, &r)) != SELECT_SET_DONE) {
@@ -799,6 +800,7 @@ static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
     for (;;) {
         j = 0;
         woken = 0;
+        /* Locked on return, whatever the result (see select_set_poll()) */
         rv = select_set_poll(set, timeout, deadline, 0, &r);
         if (rv == APR_SUCCESS) {
             /* Only the descriptors still in the set and not added since.  One
@@ -971,6 +973,7 @@ static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
     }
 
     for (;;) {
+        /* Locked on return, whatever the result (see select_set_poll()) */
         rv = select_set_poll(set, timeout, deadline, 1, &r);
         if (rv != APR_SUCCESS) {
             select_set_unlock(set);

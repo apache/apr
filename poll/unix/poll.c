@@ -680,6 +680,7 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
     for (;;) {
         j = 0;
         woken = 0;
+        /* Locked on return, whatever the result (see poll_set_poll()) */
         rv = poll_set_poll(set, timeout, deadline, &r);
         if (rv == APR_SUCCESS) {
             while ((k = poll_set_next(set, &r)) != POLL_SET_DONE) {
@@ -994,6 +995,7 @@ static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
     }
 
     for (;;) {
+        /* Locked on return, whatever the result (see poll_set_poll()) */
         rv = poll_set_poll(set, timeout, deadline, &r);
         if (rv != APR_SUCCESS) {
             poll_set_unlock(set);
