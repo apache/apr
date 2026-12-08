@@ -35,7 +35,7 @@
 #include "apr_arch_poll_copy.h"
 
 #include <winternl.h>
-#include <MSWSock.h>
+#include <mswsock.h>
 
 /* The AFD method asks AFD, the Ancillary Function Driver for WinSock
  * (afd.sys, the kernel side of Winsock), for the readiness of each socket.
