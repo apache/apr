@@ -72,7 +72,8 @@ extern "C" {
                                       * thread-safe
                                       */
 #define APR_POLLSET_NOCOPY     0x002 /**< Descriptors passed to apr_pollset_add()
-                                      * are not copied
+                                      * need not be copied (see
+                                      * apr_pollset_add())
                                       */
 #define APR_POLLSET_WAKEABLE   0x004 /**< Poll operations are interruptable by
                                       * apr_pollset_wakeup() or apr_pollcb_wakeup()
@@ -246,7 +247,7 @@ APR_DECLARE(apr_status_t) apr_pollset_destroy(apr_pollset_t *pollset);
  *         allowed for implementations where option (1) is impossible
  *         or impractical.
  * @remark If the pollset has been created with APR_POLLSET_NOCOPY, the
- *         apr_pollfd_t structure referenced by descriptor will not be copied
+ *         apr_pollfd_t structure referenced by descriptor may not be copied
  *         and must have a lifetime at least as long as the pollset.
  * @remark Do not add the same socket or file descriptor to the same pollset
  *         multiple times, even if the requested events differ, unless it
