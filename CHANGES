@@ -1,6 +1,9 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) Windows: Require Windows Vista or later (WSAPoll() is used
+     directly).  [Ivan Zhakov]
+
   *) Remove support for NetWare.  [Ivan Zhakov]
 
   *) apr_pools: Fix a data race: an allocator with a mutex, shared between

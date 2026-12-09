@@ -78,6 +78,11 @@ ELSE()
   SET(win32_winnt_str ${MIN_WINDOWS_VER})
 ENDIF()
 
+# WSAPoll() and GetTickCount64() need Windows Vista (0x0600) or later
+IF(win32_winnt_str MATCHES "^0[xX]0?[0-5][0-9a-fA-F][0-9a-fA-F]$")
+  MESSAGE(FATAL_ERROR "MIN_WINDOWS_VER ${MIN_WINDOWS_VER} is below Windows Vista (0x0600), which APR requires")
+ENDIF()
+
 # Read current version.
 FILE(STRINGS include/apr_version.h VERSION_STRINGS REGEX "#define (APR_MAJOR_VERSION|APR_MINOR_VERSION|APR_PATCH_VERSION)")
 

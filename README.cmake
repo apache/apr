@@ -72,7 +72,7 @@ How to build
        MIN_WINDOWS_VER        Minimum Windows version supported by this build
                               (This controls the setting of _WIN32_WINNT.)
                               "Vista" or "Windows7" or a numeric value like
-                              "0x0601"
+                              "0x0601", Vista (0x0600) or later
                               Default: "Vista"
                               For desktop/server equivalence or other values,
                               refer to
