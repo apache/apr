@@ -1,6 +1,12 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_allocator: Keep no more free memory than apr_allocator_max_free_set()
+     allows.  Lowering the limit, or setting one on an allocator already
+     holding free memory, let it keep up to what it held plus the whole new
+     limit, and changing the limit repeatedly let what is kept grow without
+     bound.  [Ben Laurie]
+
   *) apr_poll, apr_pollset, apr_pollcb: On Windows, the select method
      reports a failed non-blocking connect() polled for APR_POLLOUT, as
      APR_POLLOUT | APR_POLLERR, and apr_poll() fails with APR_EINVAL when
