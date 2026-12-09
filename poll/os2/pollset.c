@@ -51,16 +51,13 @@ APR_DECLARE(apr_status_t) apr_pollset_create(apr_pollset_t **pollset,
         size++;
     }
 
-    *pollset = apr_palloc(p, sizeof(**pollset));
+    *pollset = apr_pcalloc(p, sizeof(**pollset));
     (*pollset)->pool = p;
-    (*pollset)->nelts = 0;
     (*pollset)->nalloc = size;
     (*pollset)->pollset = apr_palloc(p, size * sizeof(int) * 3);
     (*pollset)->query_set = apr_palloc(p, size * sizeof(apr_pollfd_t));
     (*pollset)->result_set = apr_palloc(p, size * sizeof(apr_pollfd_t));
     (*pollset)->num_read = -1;
-    (*pollset)->wake_listen = NULL;
-    (*pollset)->wake_sender = NULL;
 
     if (flags & APR_POLLSET_WAKEABLE) {
         rc = apr_socket_create(&(*pollset)->wake_listen, APR_UNIX, SOCK_DGRAM, 0, p);

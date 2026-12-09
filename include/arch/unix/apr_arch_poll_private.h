@@ -176,19 +176,54 @@ struct apr_pollset_t
     const apr_pollset_provider_t *provider;
 };
 
-typedef union {
 #if defined(HAVE_EPOLL)
-    struct epoll_event *epoll;
-#endif
-#if defined(HAVE_PORT_CREATE)
-    port_event_t *port;
+/* What the epoll method's pollset and pollcb share, and its pollcb
+ * (poll/unix/epoll.c)
+ */
+typedef struct epoll_set_t epoll_set_t;
+typedef struct epoll_cb_t epoll_cb_t;
 #endif
 #if defined(HAVE_KQUEUE)
-    struct kevent *ke;
+/* What the kqueue method's pollset and pollcb share, and its pollcb
+ * (poll/unix/kqueue.c)
+ */
+typedef struct kqueue_set_t kqueue_set_t;
+typedef struct kqueue_cb_t kqueue_cb_t;
+#endif
+#if defined(HAVE_PORT_CREATE)
+/* What the port method's pollset and pollcb share, and its pollcb
+ * (poll/unix/port.c)
+ */
+typedef struct port_set_t port_set_t;
+typedef struct port_cb_t port_cb_t;
 #endif
 #if defined(HAVE_POLL)
-    struct pollfd *ps;
+/* What the poll method's pollset and pollcb share, and its pollcb
+ * (poll/unix/poll.c)
+ */
+typedef struct poll_set_t poll_set_t;
+typedef struct poll_cb_t poll_cb_t;
 #endif
+/* What the select method's pollset and pollcb share, and its pollcb
+ * (poll/unix/select.c)
+ */
+typedef struct select_set_t select_set_t;
+typedef struct select_cb_t select_cb_t;
+
+typedef union {
+#if defined(HAVE_EPOLL)
+    epoll_cb_t *epoll;
+#endif
+#if defined(HAVE_PORT_CREATE)
+    port_cb_t *port;
+#endif
+#if defined(HAVE_KQUEUE)
+    kqueue_cb_t *kqueue;
+#endif
+#if defined(HAVE_POLL)
+    poll_cb_t *poll;
+#endif
+    select_cb_t *select;
     void *undef;
 } apr_pollcb_pset;
 
@@ -265,13 +300,65 @@ const apr_pollset_provider_t *apr_pollset_provider(apr_pollset_method_e method);
 apr_status_t apr_poll_create_wakeup_pipe(apr_pool_t *pool, apr_pollfd_t *pfd,
                                          apr_file_t **wakeup_pipe);
 apr_status_t apr_poll_close_wakeup_pipe(apr_file_t **wakeup_pipe);
+apr_status_t apr_poll_send_wakeup_pipe(volatile apr_uint32_t *wakeup_set, apr_file_t **wakeup_pipe);
 void apr_poll_drain_wakeup_pipe(volatile apr_uint32_t *wakeup_set, apr_file_t **wakeup_pipe);
 #else
 apr_status_t apr_poll_create_wakeup_socket(apr_pool_t *pool, apr_pollfd_t *pfd,
                                          apr_socket_t **wakeup_socket);
 apr_status_t apr_poll_close_wakeup_socket(apr_socket_t **wakeup_socket);
+apr_status_t apr_poll_send_wakeup_socket(volatile apr_uint32_t *wakeup_set, apr_socket_t **wakeup_socket);
 void apr_poll_drain_wakeup_socket(volatile apr_uint32_t *wakeup_set, apr_socket_t **wakeup_socket);
 #endif
+
+/* Whether a pollset (pollcb 0) or a pollcb (pollcb 1) of the method has the
+ * wakeup pipe or socket with these flags.  It has one with
+ * APR_POLLSET_WAKEABLE, and with the poll and select methods when another
+ * thread may add descriptors while one polls (APR_POLLSET_THREADSAFE
+ * pollsets, every pollcb).  These methods poll a copy of the set, so the
+ * add wakes the poll up, and on Windows the polled set is never empty.
+ * Without APR_POLLSET_WAKEABLE the pipe is internal.  The poll drains it
+ * and polls again if nothing else is ready, never returning APR_EINTR.
+ */
+static APR_INLINE int poll_has_wakeup(apr_poll_method_e method,
+                                      apr_uint32_t flags, int pollcb)
+{
+    if (flags & APR_POLLSET_WAKEABLE) {
+        return 1;
+    }
+#if APR_HAS_THREADS
+    if ((method == APR_POLLSET_POLL || method == APR_POLLSET_SELECT)
+        && (pollcb || (flags & APR_POLLSET_THREADSAFE))) {
+        return 1;
+    }
+#else
+    (void)method;
+    (void)pollcb;
+#endif
+    return 0;
+}
+
+/* The deadline of a poll with this timeout, taken at its start, for
+ * poll_timeout_left().  0 if the timeout isn't positive.
+ */
+static APR_INLINE apr_time_t poll_deadline(apr_interval_time_t timeout)
+{
+    return (timeout > 0) ? apr_time_now() + timeout : 0;
+}
+
+/* The timeout left until the deadline of a poll with this timeout, to poll
+ * again.  0 once passed, still negative for no timeout.
+ */
+static APR_INLINE apr_interval_time_t poll_timeout_left(apr_interval_time_t timeout,
+                                                        apr_time_t deadline)
+{
+    if (timeout > 0) {
+        timeout = deadline - apr_time_now();
+        if (timeout < 0) {
+            timeout = 0;
+        }
+    }
+    return timeout;
+}
 
 /* Whether the descriptor d is the wakeup pipe (or socket) of a WAKEABLE
  * pollset or pollcb, and drain it
@@ -287,6 +374,20 @@ static APR_INLINE int pollset_is_wakeup(apr_pollset_t *pollset,
     return ((pollset->flags & APR_POLLSET_WAKEABLE)
             && d->desc_type == APR_POLL_SOCKET
             && d->desc.s == pollset->wakeup_socket[0]);
+#endif
+}
+
+/* Wake up the threads polling a pollset or pollcb that has the wakeup pipe
+ * or socket (see poll_has_wakeup()), written once until drained.  The next
+ * function drains it.
+ */
+static APR_INLINE apr_status_t pollset_send_wakeup(apr_pollset_t *pollset)
+{
+#if WAKEUP_USES_PIPE
+    return apr_poll_send_wakeup_pipe(&pollset->wakeup_set, pollset->wakeup_pipe);
+#else
+    return apr_poll_send_wakeup_socket(&pollset->wakeup_set,
+                                       pollset->wakeup_socket);
 #endif
 }
 
@@ -313,6 +414,16 @@ static APR_INLINE int pollcb_is_wakeup(apr_pollcb_t *pollcb,
 #endif
 }
 
+static APR_INLINE apr_status_t pollcb_send_wakeup(apr_pollcb_t *pollcb)
+{
+#if WAKEUP_USES_PIPE
+    return apr_poll_send_wakeup_pipe(&pollcb->wakeup_set, pollcb->wakeup_pipe);
+#else
+    return apr_poll_send_wakeup_socket(&pollcb->wakeup_set,
+                                       pollcb->wakeup_socket);
+#endif
+}
+
 static APR_INLINE void pollcb_drain_wakeup(apr_pollcb_t *pollcb)
 {
 #if WAKEUP_USES_PIPE
@@ -328,6 +439,15 @@ static APR_INLINE apr_os_sock_t poll_desc_fd(const apr_pollfd_t *d)
 {
     return (d->desc_type == APR_POLL_SOCKET) ? d->desc.s->socketdes
                                              : d->desc.f->filedes;
+}
+
+/* The socket or file of the descriptor d, to tell descriptors of a same fd
+ * apart
+ */
+static APR_INLINE const void *poll_desc_obj(const apr_pollfd_t *d)
+{
+    return (d->desc_type == APR_POLL_SOCKET) ? (const void *)d->desc.s
+                                             : (const void *)d->desc.f;
 }
 
 /* The struct timespec *ts of a timeout in microseconds, or NULL if negative

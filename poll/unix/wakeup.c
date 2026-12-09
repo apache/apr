@@ -135,6 +135,16 @@ apr_status_t apr_poll_close_wakeup_pipe(apr_file_t **wakeup_pipe)
 #endif /* APR_FILES_AS_SOCKETS */
 
 #if WAKEUP_USES_PIPE
+/* Write to the wakeup pipe, unless written already and not drained since.
+ */
+apr_status_t apr_poll_send_wakeup_pipe(volatile apr_uint32_t *wakeup_set, apr_file_t **wakeup_pipe)
+{
+    if (apr_atomic_cas32(wakeup_set, 1, 0) == 0) {
+        return apr_file_putc(1, wakeup_pipe[1]);
+    }
+    return APR_SUCCESS;
+}
+
 /* Read and discard whatever is in the wakeup pipe.
  */
 void apr_poll_drain_wakeup_pipe(volatile apr_uint32_t *wakeup_set, apr_file_t **wakeup_pipe)
@@ -145,6 +155,17 @@ void apr_poll_drain_wakeup_pipe(volatile apr_uint32_t *wakeup_set, apr_file_t **
     apr_atomic_set32(wakeup_set, 0);
 }
 #else
+/* Write to the wakeup socket, unless written already and not drained since.
+ */
+apr_status_t apr_poll_send_wakeup_socket(volatile apr_uint32_t *wakeup_set, apr_socket_t **wakeup_socket)
+{
+    if (apr_atomic_cas32(wakeup_set, 1, 0) == 0) {
+        apr_size_t len = 1;
+        return apr_socket_send(wakeup_socket[1], "\1", &len);
+    }
+    return APR_SUCCESS;
+}
+
 /* Read and discard whatever is in the wakeup socket.
  */
 void apr_poll_drain_wakeup_socket(volatile apr_uint32_t *wakeup_set, apr_socket_t **wakeup_socket)
