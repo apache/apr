@@ -1,6 +1,12 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.7.7
 
+  *) apr_allocator: Keep no more free memory than apr_allocator_max_free_set()
+     allows.  Lowering the limit, or setting one on an allocator already
+     holding free memory, let it keep up to what it held plus the whole new
+     limit, and changing the limit repeatedly let what is kept grow without
+     bound.  [Ben Laurie]
+
   *) apr_pools: Fix a data race: an allocator with a mutex, shared between
      threads, was read without the mutex (whether its free lists might
      hold a node that fits) while another thread could be writing it.
