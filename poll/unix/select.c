@@ -159,7 +159,6 @@ struct apr_pollset_private_t
     int maxfd;
     apr_pollfd_t *query_set;
     apr_pollfd_t *result_set;
-    apr_uint32_t flags;
 };
 
 static apr_status_t impl_pollset_create(apr_pollset_t *pollset,
