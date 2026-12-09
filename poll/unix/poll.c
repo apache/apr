@@ -1090,15 +1090,6 @@ const apr_pollcb_provider_t *apr_pollcb_provider_poll = &impl_cb;
 
 /* The apr_poll_method_*() getters, for every platform */
 
-#ifdef WIN32
-/* What apr_pollset_create_ex() and apr_pollcb_create_ex() resolve
- * APR_POLLSET_DEFAULT to (WSAPoll() favored)
- */
-#define POLL_DEFAULT_METHOD APR_POLLSET_POLL
-#else
-#define POLL_DEFAULT_METHOD POLLSET_DEFAULT_METHOD
-#endif
-
 APR_DECLARE(apr_poll_method_e) apr_poll_method_get(void)
 {
 #ifdef POLL_USES_POLL
@@ -1110,13 +1101,13 @@ APR_DECLARE(apr_poll_method_e) apr_poll_method_get(void)
 
 APR_DECLARE(apr_poll_method_e) apr_poll_method_default(void)
 {
-    return POLL_DEFAULT_METHOD;
+    return POLLSET_DEFAULT_METHOD;
 }
 
 APR_DECLARE(const char *) apr_poll_method_name(apr_poll_method_e method)
 {
     if (method == APR_POLLSET_DEFAULT) {
-        method = POLL_DEFAULT_METHOD;
+        method = POLLSET_DEFAULT_METHOD;
     }
     switch (method) {
     case APR_POLLSET_SELECT:
@@ -1143,7 +1134,7 @@ APR_DECLARE(apr_int16_t) apr_poll_method_options(apr_poll_method_e method)
     const apr_pollset_provider_t *provider;
 
     if (method == APR_POLLSET_DEFAULT) {
-        method = POLL_DEFAULT_METHOD;
+        method = POLLSET_DEFAULT_METHOD;
     }
     provider = apr_pollset_provider(method);
     return provider ? provider->options : 0;

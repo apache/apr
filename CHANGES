@@ -1,6 +1,12 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_poll, apr_pollset, apr_pollcb: On Windows, the select method
+     reports a failed non-blocking connect() polled for APR_POLLOUT, as
+     APR_POLLOUT | APR_POLLERR, and apr_poll() fails with APR_EINVAL when
+     given more than FD_SETSIZE (1024) sockets, rather than ignore the
+     extra ones.  A build may define another FD_SETSIZE.  [Yann Ylavic]
+
   *) apr_pollset: On z/OS, a pollset without APR_POLLSET_THREADSAFE uses
      the poll method rather than the asio method's own copy of it, and the
      asio method no longer loses the descriptors found ready when

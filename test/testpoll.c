@@ -14,6 +14,11 @@
  * limitations under the License.
  */
 
+#if defined(WIN32) && !defined(FD_SETSIZE)
+/* As poll/unix/select.c, for the limit of apr_poll() */
+#define FD_SETSIZE 1024
+#endif
+
 #include "testutil.h"
 #include "apr_strings.h"
 #include "apr_atomic.h"
@@ -2052,6 +2057,158 @@ static void exclusive_method(abts_case *tc, apr_pollset_method_e m,
     }
     apr_pollset_destroy(pollset);
 }
+
+/* A non-blocking connect() to tcp_to (a closed port): the socket, or NULL
+ * if the connect() didn't go on in the background (refused at once)
+ */
+static apr_socket_t *refused_connect(abts_case *tc, apr_sockaddr_t *tcp_to)
+{
+    apr_socket_t *s;
+    apr_status_t rv;
+
+    rv = apr_socket_create(&s, APR_INET, SOCK_STREAM, APR_PROTO_TCP, p);
+    APR_ASSERT_SUCCESS(tc, "create the connecting socket", rv);
+    apr_socket_timeout_set(s, 0);
+    rv = apr_socket_connect(s, tcp_to);
+    if (!APR_STATUS_IS_EINPROGRESS(rv)) {
+        apr_socket_close(s);
+        return NULL;
+    }
+    return s;
+}
+
+#ifdef WIN32
+/* The build number of Windows (RtlGetVersion() isn't capped by manifests
+ * like GetVersionEx()), 0 if unavailable
+ */
+static DWORD windows_build(void)
+{
+    LONG (WINAPI *rtl_get_version)(OSVERSIONINFOW *);
+    OSVERSIONINFOW info;
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+
+    if (ntdll) {
+        *(FARPROC *)&rtl_get_version = GetProcAddress(ntdll, "RtlGetVersion");
+        if (rtl_get_version) {
+            memset(&info, 0, sizeof(info));
+            info.dwOSVersionInfoSize = sizeof(info);
+            if (rtl_get_version(&info) == 0) {
+                return info.dwBuildNumber;
+            }
+        }
+    }
+    return 0;
+}
+#endif
+
+/* How a refused connect() is returned: APR_POLLOUT | APR_POLLERR (Linux also
+ * APR_POLLHUP, Windows' select), or APR_POLLHUP alone (macOS)
+ */
+#define CONNECT_FAILED_EVENTS (APR_POLLOUT | APR_POLLERR | APR_POLLHUP)
+
+/* A refused non-blocking connect() wakes up a poll for APR_POLLOUT, with
+ * apr_poll() and every method (Windows' select() reports it in the except
+ * set only, WSAPoll() not before Windows 10 2004).
+ */
+static void connect_failed(abts_case *tc, void *data)
+{
+    apr_socket_t *bound, *s;
+    apr_sockaddr_t *sa, *to;
+    apr_pollfd_t pfd;
+    apr_int32_t num;
+    apr_status_t rv;
+    int i;
+
+    rv = apr_sockaddr_info_get(&sa, "127.0.0.1", APR_INET, 0, 0, p);
+    APR_ASSERT_SUCCESS(tc, "get the local address", rv);
+    /* A free port, closed then: a connect() to a port bound but not
+     * listening is refused by Linux, Windows and FreeBSD, but macOS drops
+     * its SYN (the connect() goes on until it times out).
+     */
+    rv = apr_socket_create(&bound, APR_INET, SOCK_STREAM, APR_PROTO_TCP, p);
+    APR_ASSERT_SUCCESS(tc, "create a socket for a free port", rv);
+    rv = apr_socket_bind(bound, sa);
+    APR_ASSERT_SUCCESS(tc, "bind it", rv);
+    rv = apr_socket_addr_get(&to, APR_LOCAL, bound);
+    APR_ASSERT_SUCCESS(tc, "get its address", rv);
+    apr_socket_close(bound);
+
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.desc_type = APR_POLL_SOCKET;
+    pfd.reqevents = APR_POLLOUT;
+
+    if ((s = refused_connect(tc, to)) != NULL) {
+        pfd.desc.s = s;
+        rv = apr_poll(&pfd, 1, &num, apr_time_from_sec(10));
+        APR_ASSERT_SUCCESS(tc, "apr_poll() woken up by the refused connect", rv);
+        ABTS_ASSERT(tc, apr_psprintf(p, "apr_poll(): APR_POLLOUT, APR_POLLERR or APR_POLLHUP (0x%x)",
+                                     pfd.rtnevents),
+                    pfd.rtnevents & CONNECT_FAILED_EVENTS);
+        apr_socket_close(s);
+    }
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        apr_pollset_method_e m = pollset_methods[i];
+        const apr_pollfd_t *descs = NULL;
+        apr_pollset_t *pollset;
+        const char *name = apr_poll_method_name(m);
+
+#ifdef WIN32
+        if (m == APR_POLLSET_POLL && windows_build() < 19041) {
+            ABTS_NOT_IMPL(tc, "WSAPoll() doesn't report a failed connect() before Windows 10 2004");
+            continue;
+        }
+#endif
+        if (apr_pollset_create_ex(&pollset, 1, p, APR_POLLSET_NODEFAULT, m) != APR_SUCCESS) {
+            continue;
+        }
+        if ((s = refused_connect(tc, to)) != NULL) {
+            pfd.desc.s = s;
+            rv = apr_pollset_add(pollset, &pfd);
+            APR_ASSERT_SUCCESS(tc, apr_psprintf(p, "%s: add", name), rv);
+            num = 0;
+            rv = apr_pollset_poll(pollset, apr_time_from_sec(10), &num, &descs);
+            APR_ASSERT_SUCCESS(tc, apr_psprintf(p, "%s: woken up by the refused connect", name), rv);
+            ABTS_ASSERT(tc, apr_psprintf(p, "%s: APR_POLLOUT, APR_POLLERR or APR_POLLHUP (%d, 0x%x)",
+                                         name, num, num == 1 ? descs[0].rtnevents : 0),
+                        num == 1 && (descs[0].rtnevents & CONNECT_FAILED_EVENTS));
+            apr_pollset_remove(pollset, &pfd);
+            apr_socket_close(s);
+        }
+        apr_pollset_destroy(pollset);
+    }
+}
+
+#ifdef WIN32
+/* apr_poll() refuses more than FD_SETSIZE sockets */
+static void apr_poll_too_many(abts_case *tc, void *data)
+{
+    apr_pool_t *sp;
+    apr_pollfd_t *pfds;
+    apr_int32_t num;
+    apr_status_t rv;
+    int i;
+
+    apr_pool_create(&sp, p);
+    pfds = apr_pcalloc(sp, (FD_SETSIZE + 1) * sizeof(*pfds));
+    for (i = 0; i <= FD_SETSIZE; i++) {
+        rv = apr_socket_create(&pfds[i].desc.s, APR_INET, SOCK_DGRAM, 0, sp);
+        APR_ASSERT_SUCCESS(tc, "create a socket", rv);
+        pfds[i].desc_type = APR_POLL_SOCKET;
+        pfds[i].reqevents = APR_POLLIN;
+    }
+
+    num = -1;
+    rv = apr_poll(pfds, FD_SETSIZE + 1, &num, 0);
+    ABTS_INT_EQUAL(tc, APR_EINVAL, rv);
+    ABTS_INT_EQUAL(tc, 0, num);
+
+    rv = apr_poll(pfds, FD_SETSIZE, &num, 0);
+    ABTS_INT_EQUAL(tc, APR_TIMEUP, rv);
+
+    apr_pool_destroy(sp);
+}
+#endif
 
 static void pollset_exclusive(abts_case *tc, void *data)
 {
@@ -5923,6 +6080,10 @@ abts_suite *testpoll(abts_suite *suite)
     abts_run_test(suite, pollset_poller_readd, NULL);
 #endif
     abts_run_test(suite, methods_options, NULL);
+    abts_run_test(suite, connect_failed, NULL);
+#ifdef WIN32
+    abts_run_test(suite, apr_poll_too_many, NULL);
+#endif
     abts_run_test(suite, pollset_rdhup, NULL);
     abts_run_test(suite, pollcb_rdhup, NULL);
     abts_run_test(suite, poll_rdhup, NULL);

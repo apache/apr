@@ -14,8 +14,12 @@
  * limitations under the License.
  */
 
-#ifdef WIN32
-/* POSIX defines 1024 for the FD_SETSIZE */
+#if defined(WIN32) && !defined(FD_SETSIZE)
+/* POSIX defines 1024 for the FD_SETSIZE.  A build can define another (e.g.
+ * -DFD_SETSIZE=4096), the limit of apr_poll() and of the select method's
+ * sets, which take FD_SETSIZE sockets each (apr_poll() puts three on the
+ * stack).
+ */
 #define FD_SETSIZE 1024
 #endif
 
@@ -28,6 +32,44 @@
 #include "apr_arch_poll_private.h"
 #include "apr_thread_cond.h"
 #include "apr_arch_poll_copy.h"
+
+/* The events selecting a descriptor in the except set.  On Windows, a failed
+ * non-blocking connect() is reported in the except set only, not in the
+ * write set, so an APR_POLLOUT socket is selected there too.
+ */
+#ifdef WIN32
+#define SELECT_EXCEPT_EVENTS \
+    (APR_POLLOUT | APR_POLLPRI | APR_POLLERR | APR_POLLHUP | APR_POLLNVAL)
+#else
+#define SELECT_EXCEPT_EVENTS \
+    (APR_POLLPRI | APR_POLLERR | APR_POLLHUP | APR_POLLNVAL)
+#endif
+
+/* The returned events of a descriptor found in the except set: APR_POLLERR,
+ * or on Windows APR_POLLOUT | APR_POLLERR for a failed connect() (SO_ERROR
+ * set), as poll() reports it elsewhere, and none for the out-of-band data
+ * of a socket that asked for APR_POLLOUT only.
+ */
+static apr_int16_t select_except_revents(apr_os_sock_t fd,
+                                         apr_int16_t reqevents)
+{
+#ifdef WIN32
+    if (reqevents & APR_POLLOUT) {
+        int err = 0, len = sizeof(err);
+
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, (char *)&err, &len) == 0 && err != 0) {
+            return APR_POLLOUT | APR_POLLERR;
+        }
+        if (!(reqevents & (APR_POLLPRI | APR_POLLERR | APR_POLLHUP | APR_POLLNVAL))) {
+            return 0;
+        }
+    }
+#else
+    (void)fd;
+    (void)reqevents;
+#endif
+    return APR_POLLERR;
+}
 
 #ifdef POLL_USES_SELECT
 
@@ -55,6 +97,12 @@ APR_DECLARE(apr_status_t) apr_poll(apr_pollfd_t *aprset, int num,
             apr_sleep(timeout);
         }
         return APR_TIMEUP;
+    }
+
+    /* FD_SET() silently ignores the sockets beyond FD_SETSIZE */
+    if (num > FD_SETSIZE) {
+        *nsds = 0;
+        return APR_EINVAL;
     }
 #endif
 
@@ -103,8 +151,7 @@ APR_DECLARE(apr_status_t) apr_poll(apr_pollfd_t *aprset, int num,
         if (aprset[i].reqevents & APR_POLLOUT) {
             FD_SET(fd, &writeset);
         }
-        if (aprset[i].reqevents &
-            (APR_POLLPRI | APR_POLLERR | APR_POLLHUP | APR_POLLNVAL)) {
+        if (aprset[i].reqevents & SELECT_EXCEPT_EVENTS) {
             FD_SET(fd, &exceptset);
         }
         if ((int) fd > maxfd) {
@@ -146,7 +193,7 @@ APR_DECLARE(apr_status_t) apr_poll(apr_pollfd_t *aprset, int num,
             aprset[i].rtnevents |= APR_POLLOUT;
         }
         if (FD_ISSET(fd, &exceptset)) {
-            aprset[i].rtnevents |= APR_POLLERR;
+            aprset[i].rtnevents |= select_except_revents(fd, aprset[i].reqevents);
         }
         if (aprset[i].rtnevents) {
             (*nsds)++;
@@ -321,7 +368,7 @@ static void select_set_arm(select_set_t *set, apr_os_sock_t fd,
     if (reqevents & APR_POLLOUT) {
         FD_SET(fd, &set->writeset);
     }
-    if (reqevents & (APR_POLLPRI | APR_POLLERR | APR_POLLHUP | APR_POLLNVAL)) {
+    if (reqevents & SELECT_EXCEPT_EVENTS) {
         FD_SET(fd, &set->exceptset);
     }
     if ((int) fd > set->maxfd) {
@@ -633,15 +680,6 @@ static apr_int32_t select_set_next(select_set_t *set, select_set_ready_t *r)
         if (select_set_is_wakeup(set, &set->query_set[k])) {
             return SELECT_SET_WAKEUP;
         }
-        if (set->query_set[k].reqevents & APR_POLLONESHOT) {
-            if (set->disarmed[k]) {
-                continue; /* returned already (by another thread) */
-            }
-            set->disarmed[k] = 1;
-            FD_CLR(fd, &set->readset);
-            FD_CLR(fd, &set->writeset);
-            FD_CLR(fd, &set->exceptset);
-        }
         r->rtnevents = 0;
         if (FD_ISSET(fd, &r->readset)) {
             r->rtnevents |= APR_POLLIN;
@@ -650,7 +688,19 @@ static apr_int32_t select_set_next(select_set_t *set, select_set_ready_t *r)
             r->rtnevents |= APR_POLLOUT;
         }
         if (FD_ISSET(fd, &r->exceptset)) {
-            r->rtnevents |= APR_POLLERR;
+            r->rtnevents |= select_except_revents(fd, set->query_set[k].reqevents);
+        }
+        if (!r->rtnevents) {
+            continue; /* out-of-band data not asked for */
+        }
+        if (set->query_set[k].reqevents & APR_POLLONESHOT) {
+            if (set->disarmed[k]) {
+                continue; /* returned already (by another thread) */
+            }
+            set->disarmed[k] = 1;
+            FD_CLR(fd, &set->readset);
+            FD_CLR(fd, &set->writeset);
+            FD_CLR(fd, &set->exceptset);
         }
         return k;
     }
