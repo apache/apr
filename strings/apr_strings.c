@@ -232,10 +232,7 @@ static volatile const apr_uint32_t optblocker;
  * Paper:
  *   https://cr.yp.to/papers/cryptoint-20250424.pdf
  */
-#if __has_attribute(always_inline)
-__attribute__((always_inline))
-#endif
-static APR_INLINE int test_nonzero_timingsafe(apr_uint32_t x)
+static APR_INLINE_ALWAYS int test_nonzero_timingsafe(apr_uint32_t x)
 {
     x |= -x; /* sets the most significant bit unless x == 0 */
 

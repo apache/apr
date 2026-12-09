@@ -1875,6 +1875,16 @@ AC_TYPE_SIZE_T
 AC_TYPE_UID_T
 AC_CHECK_TYPE(ssize_t, int)
 AC_C_INLINE
+dnl APR_INLINE in apr.h for C89 compilers (C99 and C++ have inline)
+if test "$ac_cv_c_inline" = "no"; then
+    apr_inline=""
+    apr_has_inline=0
+else
+    apr_inline="$ac_cv_c_inline"
+    apr_has_inline=1
+fi
+AC_SUBST(apr_inline)
+AC_SUBST(apr_has_inline)
 AC_C_CONST
 AC_FUNC_SETPGRP
 
