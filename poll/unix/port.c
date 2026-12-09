@@ -82,8 +82,12 @@ struct apr_pollset_private_t
     /* A ring of pollfd_t where rings that have been _remove'd but
        might still be inside a _poll */
     APR_RING_HEAD(pfd_dead_ring_t, pfd_elem_t) dead_ring;
-    /* number of threads in poll */
+    /* number of threads in port_getn() (atomic, see apr_pollset_add()) */
     volatile apr_uint32_t waiting;
+    /* number of threads in a poll, from poll_begin() to poll_end(), under
+     * the ring lock
+     */
+    int polling;
 };
 
 static apr_status_t call_port_getn(int port, port_event_t list[],
@@ -175,6 +179,7 @@ static apr_status_t impl_pollset_create(apr_pollset_t *pollset,
     }
 #endif
     pollset->p->waiting = 0;
+    pollset->p->polling = 0;
 
     pollset->p->port_set = apr_palloc(p, size * sizeof(port_event_t));
 
@@ -348,22 +353,15 @@ static apr_status_t impl_pollset_remove(apr_pollset_t *pollset,
     return rv;
 }
 
-static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
-                                      apr_interval_time_t timeout,
-                                      apr_int32_t *num,
-                                      const apr_pollfd_t **descriptors)
+/* Before port_getn(), with the ring lock held: associate the descriptors of
+ * the add ring with the event port, and account for this poller.
+ */
+static apr_status_t poll_begin(apr_pollset_t *pollset)
 {
     apr_os_sock_t fd;
     int ret;
-    unsigned int nget, i;
-    apr_int32_t j;
     pfd_elem_t *ep;
     apr_status_t rv = APR_SUCCESS;
-
-    *num = 0;
-    nget = 1;
-
-    pollset_lock_rings();
 
     apr_atomic_inc32(&pollset->p->waiting);
 
@@ -390,10 +388,62 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
         APR_RING_INSERT_TAIL(&(pollset->p->query_ring), ep, pfd_elem_t, link);
     }
 
-    pollset_unlock_rings();
-
     if (rv != APR_SUCCESS) {
         apr_atomic_dec32(&pollset->p->waiting);
+    }
+    else {
+        /* counted before port_getn(): what it returns must not be recycled
+         * by another poller's poll_end() until this one's poll_end()
+         */
+        pollset->p->polling++;
+    }
+    return rv;
+}
+
+/* After port_getn() returned it, with the ring lock held: if the element is
+ * still on the query ring, move it to the add ring for re-association with
+ * the event port later.  (It may have already been moved to the dead ring
+ * by a call to pollset_remove on another thread.)
+ */
+static void poll_fired(apr_pollset_t *pollset, pfd_elem_t *ep)
+{
+    if (ep->on_query_ring) {
+        APR_RING_REMOVE(ep, link);
+        ep->on_query_ring = 0;
+        APR_RING_INSERT_TAIL(&(pollset->p->add_ring), ep,
+                             pfd_elem_t, link);
+    }
+}
+
+/* After processing the events, with the ring lock held */
+static void poll_end(apr_pollset_t *pollset)
+{
+    /* Shift all PFDs in the Dead Ring to the Free Ring, unless another
+     * poller may still hold some of them (returned by its port_getn()).
+     */
+    if (--pollset->p->polling == 0) {
+        APR_RING_CONCAT(&(pollset->p->free_ring), &(pollset->p->dead_ring),
+                        pfd_elem_t, link);
+    }
+}
+
+static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
+                                      apr_interval_time_t timeout,
+                                      apr_int32_t *num,
+                                      const apr_pollfd_t **descriptors)
+{
+    unsigned int nget, i;
+    apr_int32_t j;
+    pfd_elem_t *ep;
+    apr_status_t rv;
+
+    *num = 0;
+    nget = 1;
+
+    pollset_lock_rings();
+    rv = poll_begin(pollset);
+    pollset_unlock_rings();
+    if (rv != APR_SUCCESS) {
         return rv;
     }
 
@@ -420,17 +470,7 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
                 get_revent(pollset->p->port_set[i].portev_events);
             j++;
         }
-        /* If the ring element is still on the query ring, move it
-         * to the add ring for re-association with the event port
-         * later.  (It may have already been moved to the dead ring
-         * by a call to pollset_remove on another thread.)
-         */
-        if (ep->on_query_ring) {
-            APR_RING_REMOVE(ep, link);
-            ep->on_query_ring = 0;
-            APR_RING_INSERT_TAIL(&(pollset->p->add_ring), ep,
-                                 pfd_elem_t, link);
-        }
+        poll_fired(pollset, ep);
     }
     if ((*num = j)) { /* any event besides wakeup pipe? */
         rv = APR_SUCCESS;
@@ -439,8 +479,7 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
         }
     }
 
-    /* Shift all PFDs in the Dead Ring to the Free Ring */
-    APR_RING_CONCAT(&(pollset->p->free_ring), &(pollset->p->dead_ring), pfd_elem_t, link);
+    poll_end(pollset);
 
     pollset_unlock_rings();
 
