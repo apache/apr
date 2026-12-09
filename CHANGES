@@ -1,28 +1,6 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 2.0.0
 
-  *) apr_pools: Fix a data race: an allocator with a mutex, shared between
-     threads, was read without the mutex (whether its free lists might
-     hold a node that fits) while another thread could be writing it.
-     Those reads and the writes they race with are now relaxed atomic
-     where the compiler has lock-free atomics; elsewhere the mutex is
-     taken first.  [Ben Laurie]
-
-  *) apr_cpystrn: Copy the string correctly when dst starts inside the part
-     of src that is copied.  Before, the copy overwrote src before reading
-     it, repeating the start of src through dst.  [Ben Laurie]
-
-  *) apr_allocator, apr_pools: Fix allocations of 4 GiB or more always
-     failing on 64-bit platforms when APR is configured with
-     --enable-allocator-uses-mmap.  [Ben Laurie]
-
-  *) apr_skiplist: Keep the random state used for node heights in each
-     skiplist, so that threads using different skiplists no longer race on
-     it.  [Jim Jagielski]
-
-  *) apr_wait_for_io_or_timeout: Fix integer overflow for larger timeout values.
-     PR 69542 [Alejandro Perez <alejandroperezpestana99@gmail.com>]
-
   *) apr_strings: Add apr_strqtok() function to tokenise quoted strings.
      [Graham Leggett]
 
@@ -41,13 +19,6 @@ Changes for APR 2.0.0
      installed with SASL support, but the SASL headers are missing.
      [Graham Leggett]
 
-  *) testmmap: Avoid a crash after test_file_open() fails. [Graham
-     Leggett]
-
-  *) apr_proc_mutex_timedlock() should return APR_TIMEUP on systems
-     where semtimedop() returns ETIMEDOUT rather than
-     EAGAIN. Likely AIX-only. [Eric Covener]
-
   *) apr_ldap: Add the new APR LDAP API. [Graham Leggett]
 
   *) Add APR_OFF_MAX to give the maximum value of apr_off_t. [Graham
@@ -65,8 +36,6 @@ Changes for APR 2.0.0
 
   *) apr_memcache: Check sockets from connection pool before using them and try
      to reconnect them if they are not usable any longer.[Ruediger Pluem]
-
-  *) New APR_THREAD_LOCAL and apr_thread_current*() API.  [Yann Ylavic]
 
   *) apr_crypto_openssl: Compatibility with OpenSSL 3.  [Yann Ylavic]
 
@@ -319,11 +288,6 @@ Changes for APR 2.0.0
 
   *) apr_proc_create(): Properly escape arguments containing whitespace
      characters on Windows [Ivan Zhakov]
-
-  *) Fix attempt to free invalid memory on exit when apr_app is used
-     on Windows. [Ivan Zhakov]
-
-  *) Fix double free on exit when apr_app is used on Windows. [Ivan Zhakov]
 
   *) apr_thread_create: Fix potential race condition on Windows. [Ivan Zhakov]
 
