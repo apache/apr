@@ -25,13 +25,9 @@
 #include "apr_arch_inherit.h"
 
 /* What APR_POLLSET_DEFAULT resolves to, and what an explicit method falls
- * back to.  WSAPoll() is favored on Windows.
+ * back to.
  */
-#ifdef WIN32
-static apr_pollset_method_e pollset_default_method = APR_POLLSET_POLL;
-#else
 static apr_pollset_method_e pollset_default_method = POLLSET_DEFAULT_METHOD;
-#endif
 
 /* Whether the pollset has the wakeup pipe or socket.  It has none with the
  * provider's own wakeup.

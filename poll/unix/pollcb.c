@@ -24,13 +24,9 @@
 #include "apr_arch_poll_private.h"
 
 /* What APR_POLLSET_DEFAULT resolves to, and what an explicit method falls
- * back to.  WSAPoll() is favored on Windows.
+ * back to.
  */
-#ifdef WIN32
-static apr_pollset_method_e pollset_default_method = APR_POLLSET_POLL;
-#else
 static apr_pollset_method_e pollset_default_method = POLLSET_DEFAULT_METHOD;
-#endif
 #if defined(HAVE_KQUEUE)
 extern const apr_pollcb_provider_t *apr_pollcb_provider_kqueue;
 #endif

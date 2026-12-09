@@ -65,9 +65,14 @@
 #endif
 
 #ifdef WIN32
+/* apr_poll() uses select(), which reports a failed connect() (in the except
+ * set, see select.c), unlike WSAPoll() before Windows 10 2004, while the
+ * pollsets and pollcbs favor WSAPoll() (no FD_SETSIZE limit).
+ * TODO: use AFD for the pollsets and pollcbs (failed connects reported).
+ */
 #define POLL_USES_SELECT
 #undef POLLSET_DEFAULT_METHOD
-#define POLLSET_DEFAULT_METHOD APR_POLLSET_SELECT
+#define POLLSET_DEFAULT_METHOD APR_POLLSET_POLL
 #else
 #ifdef HAVE_POLL
 #define POLL_USES_POLL
