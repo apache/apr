@@ -2100,6 +2100,11 @@ static DWORD windows_build(void)
 }
 #endif
 
+/* How a refused connect() is returned: APR_POLLOUT | APR_POLLERR (Linux also
+ * APR_POLLHUP, Windows' select), or APR_POLLHUP alone (macOS)
+ */
+#define CONNECT_FAILED_EVENTS (APR_POLLOUT | APR_POLLERR | APR_POLLHUP)
+
 /* A refused non-blocking connect() wakes up a poll for APR_POLLOUT, with
  * apr_poll() and every method (Windows' select() reports it in the except
  * set only, WSAPoll() not before Windows 10 2004).
@@ -2135,8 +2140,9 @@ static void connect_failed(abts_case *tc, void *data)
         pfd.desc.s = s;
         rv = apr_poll(&pfd, 1, &num, apr_time_from_sec(10));
         APR_ASSERT_SUCCESS(tc, "apr_poll() woken up by the refused connect", rv);
-        ABTS_ASSERT(tc, "apr_poll() returns APR_POLLOUT or APR_POLLERR",
-                    pfd.rtnevents & (APR_POLLOUT | APR_POLLERR));
+        ABTS_ASSERT(tc, apr_psprintf(p, "apr_poll(): APR_POLLOUT, APR_POLLERR or APR_POLLHUP (0x%x)",
+                                     pfd.rtnevents),
+                    pfd.rtnevents & CONNECT_FAILED_EVENTS);
         apr_socket_close(s);
     }
 
@@ -2162,8 +2168,9 @@ static void connect_failed(abts_case *tc, void *data)
             num = 0;
             rv = apr_pollset_poll(pollset, apr_time_from_sec(10), &num, &descs);
             APR_ASSERT_SUCCESS(tc, apr_psprintf(p, "%s: woken up by the refused connect", name), rv);
-            ABTS_ASSERT(tc, apr_psprintf(p, "%s: APR_POLLOUT or APR_POLLERR", name),
-                        num == 1 && (descs[0].rtnevents & (APR_POLLOUT | APR_POLLERR)));
+            ABTS_ASSERT(tc, apr_psprintf(p, "%s: APR_POLLOUT, APR_POLLERR or APR_POLLHUP (%d, 0x%x)",
+                                         name, num, num == 1 ? descs[0].rtnevents : 0),
+                        num == 1 && (descs[0].rtnevents & CONNECT_FAILED_EVENTS));
             apr_pollset_remove(pollset, &pfd);
             apr_socket_close(s);
         }
