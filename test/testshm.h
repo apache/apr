@@ -38,6 +38,7 @@ mbox *boxes;
 
 #if APR_HAS_SHARED_MEMORY
 
+/* Receive count messages, giving up after duration seconds without any */
 static APR_INLINE
 int msgwait(const char *msg, int count, int duration, int sleep_ms)
 {
@@ -55,6 +56,7 @@ int msgwait(const char *msg, int count, int duration, int sleep_ms)
                 if (++recvd == count) {
                     return recvd;
                 }
+                start = apr_time_monotonic();
             }
         }
         apr_sleep(sleep_delay);

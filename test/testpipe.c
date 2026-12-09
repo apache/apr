@@ -155,7 +155,12 @@ static void test_pipe_writefull(abts_case *tc, void *data)
     args[0] = "readchild" EXTENSION;
     args[1] = NULL;
     rv = apr_proc_create(&proc, TESTBINPATH "readchild" EXTENSION, args, NULL, procattr, p);
-    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    APR_ASSERT_SUCCESS(tc, "Couldn't launch program", rv);
+    if (rv != APR_SUCCESS) {
+        /* No reader: the writes below would wait for the timeout each */
+        free(buf);
+        return;
+    }
 
     rv = apr_file_pipe_timeout_set(proc.in, apr_time_from_sec(10));
     ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);

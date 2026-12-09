@@ -30,11 +30,13 @@ int main(int argc, char *argv[])
     atexit(apr_terminate);
     apr_pool_create(&p, NULL);
 
-    if (argc < 3) {
+    if (argc < 4) {
         exit(-1);
     }
 
-    rv = apr_sockaddr_info_get(&remote_sa, argv[2], APR_UNSPEC, 38021, 0, p);
+    /* argv[3]: the port the parent's socket listens on */
+    rv = apr_sockaddr_info_get(&remote_sa, argv[2], APR_UNSPEC,
+                               (apr_port_t)atoi(argv[3]), 0, p);
     if (rv != APR_SUCCESS) {
         exit(-1);
     }
