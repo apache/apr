@@ -88,15 +88,19 @@
 
 #if APR_HAS_THREADS
 #include "apr_thread_mutex.h"
-#define pollset_lock_rings() \
-    if (pollset->flags & APR_POLLSET_THREADSAFE) \
-        apr_thread_mutex_lock(pollset->p->ring_lock);
-#define pollset_unlock_rings() \
-    if (pollset->flags & APR_POLLSET_THREADSAFE) \
-        apr_thread_mutex_unlock(pollset->p->ring_lock);
+#define pollset_lock_rings() do { \
+    if (pollset->flags & APR_POLLSET_THREADSAFE) { \
+        apr_thread_mutex_lock(pollset->p->ring_lock); \
+    } \
+} while (0)
+#define pollset_unlock_rings() do { \
+    if (pollset->flags & APR_POLLSET_THREADSAFE) { \
+        apr_thread_mutex_unlock(pollset->p->ring_lock); \
+    } \
+} while (0)
 #else
-#define pollset_lock_rings()
-#define pollset_unlock_rings()
+#define pollset_lock_rings()    do { } while (0)
+#define pollset_unlock_rings()  do { } while (0)
 #endif
 
 typedef struct pfd_elem_t pfd_elem_t;
