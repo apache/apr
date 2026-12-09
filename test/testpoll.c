@@ -2057,8 +2057,8 @@ static void exclusive_method(abts_case *tc, apr_pollset_method_e m,
     apr_pollset_destroy(pollset);
 }
 
-/* A non-blocking connect() to tcp_to (bound, not listening): the socket,
- * or NULL if the connect() didn't go on in the background (refused at once)
+/* A non-blocking connect() to tcp_to (a closed port): the socket, or NULL
+ * if the connect() didn't go on in the background (refused at once)
  */
 static apr_socket_t *refused_connect(abts_case *tc, apr_sockaddr_t *tcp_to)
 {
@@ -2115,12 +2115,17 @@ static void connect_failed(abts_case *tc, void *data)
 
     rv = apr_sockaddr_info_get(&sa, "127.0.0.1", APR_INET, 0, 0, p);
     APR_ASSERT_SUCCESS(tc, "get the local address", rv);
+    /* A free port, closed then: a connect() to a port bound but not
+     * listening is refused by Linux, Windows and FreeBSD, but macOS drops
+     * its SYN (the connect() goes on until it times out).
+     */
     rv = apr_socket_create(&bound, APR_INET, SOCK_STREAM, APR_PROTO_TCP, p);
-    APR_ASSERT_SUCCESS(tc, "create the refusing socket", rv);
+    APR_ASSERT_SUCCESS(tc, "create a socket for a free port", rv);
     rv = apr_socket_bind(bound, sa);
-    APR_ASSERT_SUCCESS(tc, "bind the refusing socket", rv);
+    APR_ASSERT_SUCCESS(tc, "bind it", rv);
     rv = apr_socket_addr_get(&to, APR_LOCAL, bound);
     APR_ASSERT_SUCCESS(tc, "get its address", rv);
+    apr_socket_close(bound);
 
     memset(&pfd, 0, sizeof(pfd));
     pfd.desc_type = APR_POLL_SOCKET;
@@ -2164,8 +2169,6 @@ static void connect_failed(abts_case *tc, void *data)
         }
         apr_pollset_destroy(pollset);
     }
-
-    apr_socket_close(bound);
 }
 
 #ifdef WIN32
