@@ -19,6 +19,7 @@
 #include "apr_time.h"
 #include "apr_portable.h"
 #include "apr_atomic.h"
+#include "apr_hash.h"
 #include "apr_arch_file_io.h"
 #include "apr_arch_networkio.h"
 #include "apr_arch_poll_private.h"
@@ -82,6 +83,11 @@ struct apr_pollset_private_t
     /* A ring of pollfd_t where rings that have been _remove'd but
        might still be inside a _poll */
     APR_RING_HEAD(pfd_dead_ring_t, pfd_elem_t) dead_ring;
+    /* The elements of the APR_POLLONESHOT descriptors in the pollset (on the
+     * add or query ring), by descriptor, for apr_pollset_add() to reuse the
+     * element of one added again
+     */
+    apr_hash_t *oneshots;
     /* number of threads in port_getn() (atomic, see apr_pollset_add()) */
     volatile apr_uint32_t waiting;
     /* number of threads in a poll, from poll_begin() to poll_end(), under
@@ -215,8 +221,61 @@ static apr_status_t impl_pollset_create(apr_pollset_t *pollset,
     APR_RING_INIT(&pollset->p->add_ring, pfd_elem_t, link);
     APR_RING_INIT(&pollset->p->free_ring, pfd_elem_t, link);
     APR_RING_INIT(&pollset->p->dead_ring, pfd_elem_t, link);
+    pollset->p->oneshots = apr_hash_make(p);
 
     return rv;
+}
+
+/* With the ring lock held: track or untrack the element of an
+ * APR_POLLONESHOT descriptor entering or leaving the pollset (a no-op for
+ * the others)
+ */
+static void oneshot_track(apr_pollset_t *pollset, pfd_elem_t *elem, int in)
+{
+    if (elem->pfd.reqevents & APR_POLLONESHOT) {
+        apr_hash_set(pollset->p->oneshots, &elem->pfd.desc.s,
+                     sizeof(elem->pfd.desc.s), in ? elem : NULL);
+    }
+}
+
+/* With the ring lock held: a one-shot descriptor added again while its
+ * element is still in the pollset (armed, or fired but not processed yet by
+ * the poller whose port_getn() returned it): reuse its element.
+ */
+static apr_status_t oneshot_readd(apr_pollset_t *pollset, pfd_elem_t *elem,
+                                  const apr_pollfd_t *descriptor,
+                                  apr_os_sock_t fd)
+{
+    int held;
+
+    oneshot_track(pollset, elem, 0);
+    elem->pfd = *descriptor;
+    if (!elem->on_query_ring) {
+        /* On the add ring: associated by the next poll */
+        oneshot_track(pollset, elem, 1);
+        return APR_SUCCESS;
+    }
+
+    /* Associated, or fired and held by a poller (which then keeps it in the
+     * pollset, see poll_fired())
+     */
+    held = (port_dissociate(pollset->p->port_fd, PORT_SOURCE_FD, fd) < 0);
+    if (port_associate(pollset->p->port_fd, PORT_SOURCE_FD, fd,
+                       get_event(descriptor->reqevents), elem) < 0) {
+        apr_status_t rv = apr_get_netos_error();
+
+        /* Not in the pollset anymore */
+        APR_RING_REMOVE(elem, link);
+        elem->on_query_ring = 0;
+        APR_RING_INSERT_TAIL(&(pollset->p->dead_ring), elem, pfd_elem_t, link);
+        return rv;
+    }
+    if (held) {
+        /* (associated again already if added again before, still held) */
+        elem->rearmed = 1;
+    }
+    oneshot_track(pollset, elem, 1);
+    return APR_SUCCESS;
 }
 
 static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
@@ -227,7 +286,23 @@ static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
     int res;
     apr_status_t rv = APR_SUCCESS;
 
+    if (descriptor->desc_type == APR_POLL_SOCKET) {
+        fd = descriptor->desc.s->socketdes;
+    }
+    else {
+        fd = descriptor->desc.f->filedes;
+    }
+
     pollset_lock_rings();
+
+    /* A one-shot descriptor added again reuses its element */
+    elem = apr_hash_get(pollset->p->oneshots, &descriptor->desc.s,
+                        sizeof(descriptor->desc.s));
+    if (elem) {
+        rv = oneshot_readd(pollset, elem, descriptor, fd);
+        pollset_unlock_rings();
+        return rv;
+    }
 
     if (!APR_RING_EMPTY(&(pollset->p->free_ring), pfd_elem_t, link)) {
         elem = APR_RING_FIRST(&(pollset->p->free_ring));
@@ -238,14 +313,8 @@ static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
         APR_RING_ELEM_INIT(elem, link);
         elem->on_query_ring = 0;
     }
+    elem->rearmed = 0;
     elem->pfd = *descriptor;
-
-    if (descriptor->desc_type == APR_POLL_SOCKET) {
-        fd = descriptor->desc.s->socketdes;
-    }
-    else {
-        fd = descriptor->desc.f->filedes;
-    }
 
     /* If another thread is polling, notify the kernel immediately; otherwise,
      * wait until the next call to apr_pollset_poll().
@@ -261,10 +330,12 @@ static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
         else {
             elem->on_query_ring = 1;
             APR_RING_INSERT_TAIL(&(pollset->p->query_ring), elem, pfd_elem_t, link);
+            oneshot_track(pollset, elem, 1);
         }
     }
     else {
         APR_RING_INSERT_TAIL(&(pollset->p->add_ring), elem, pfd_elem_t, link);
+        oneshot_track(pollset, elem, 1);
     }
 
     pollset_unlock_rings();
@@ -310,6 +381,7 @@ static apr_status_t impl_pollset_remove(apr_pollset_t *pollset,
         if (descriptor->desc.s == ep->pfd.desc.s) {
             found = 1;
             APR_RING_REMOVE(ep, link);
+            oneshot_track(pollset, ep, 0);
             APR_RING_INSERT_TAIL(&(pollset->p->free_ring),
                                  ep, pfd_elem_t, link);
             break;
@@ -338,6 +410,7 @@ static apr_status_t impl_pollset_remove(apr_pollset_t *pollset,
             if (descriptor->desc.s == ep->pfd.desc.s) {
                 APR_RING_REMOVE(ep, link);
                 ep->on_query_ring = 0;
+                oneshot_track(pollset, ep, 0);
                 APR_RING_INSERT_TAIL(&(pollset->p->dead_ring),
                                      ep, pfd_elem_t, link);
                 if (ENOENT == err) {
@@ -380,6 +453,7 @@ static apr_status_t poll_begin(apr_pollset_t *pollset)
                              fd, get_event(ep->pfd.reqevents), ep);
         if (ret < 0) {
             rv = apr_get_netos_error();
+            oneshot_track(pollset, ep, 0);
             APR_RING_INSERT_TAIL(&(pollset->p->free_ring), ep, pfd_elem_t, link);
             break;
         }
@@ -402,16 +476,28 @@ static apr_status_t poll_begin(apr_pollset_t *pollset)
 
 /* After port_getn() returned it, with the ring lock held: if the element is
  * still on the query ring, move it to the add ring for re-association with
- * the event port later.  (It may have already been moved to the dead ring
- * by a call to pollset_remove on another thread.)
+ * the event port later, or to the dead ring for an APR_POLLONESHOT one (not
+ * re-associated until added again), unless apr_pollset_add() associated it
+ * again meanwhile (rearmed, see oneshot_readd()).  (It may have already been
+ * moved to the dead ring by a call to pollset_remove on another thread.)
  */
 static void poll_fired(apr_pollset_t *pollset, pfd_elem_t *ep)
 {
-    if (ep->on_query_ring) {
+    if (ep->on_query_ring && ep->rearmed) {
+        ep->rearmed = 0;
+    }
+    else if (ep->on_query_ring) {
         APR_RING_REMOVE(ep, link);
         ep->on_query_ring = 0;
-        APR_RING_INSERT_TAIL(&(pollset->p->add_ring), ep,
-                             pfd_elem_t, link);
+        if (ep->pfd.reqevents & APR_POLLONESHOT) {
+            oneshot_track(pollset, ep, 0);
+            APR_RING_INSERT_TAIL(&(pollset->p->dead_ring), ep,
+                                 pfd_elem_t, link);
+        }
+        else {
+            APR_RING_INSERT_TAIL(&(pollset->p->add_ring), ep,
+                                 pfd_elem_t, link);
+        }
     }
 }
 
@@ -487,7 +573,7 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
 }
 
 /* The reqevents honored (apr_poll_method_options()) */
-#define PORT_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT)
+#define PORT_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT | APR_POLLONESHOT)
 
 static const apr_pollset_provider_t impl = {
     impl_pollset_create,
@@ -617,7 +703,12 @@ static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
             if (rv) {
                 return rv;
             }
-            rv = apr_pollcb_add(pollcb, pollfd);
+            /* Re-associate it (fired ones are dissociated by the port),
+             * unless one-shot: then it's the next apr_pollcb_add()'s.
+             */
+            if (!(pollfd->reqevents & APR_POLLONESHOT)) {
+                rv = apr_pollcb_add(pollcb, pollfd);
+            }
         }
     }
 

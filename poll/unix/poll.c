@@ -40,10 +40,16 @@
 typedef ULONG nfds_t; /* WSAPoll()'s */
 #endif
 
+/* A disarmed APR_POLLONESHOT descriptor's fd, ignored by poll() and
+ * WSAPoll() (negative)
+ */
+#define DISARMED_FD ((apr_os_sock_t)-1)
+
 /* poll() with a timeout in microseconds (negative for no timeout): ppoll() is
  * precise to the microsecond where available, poll() and WSAPoll() take
  * milliseconds (the timeout rounded up then). WSAPoll() requires at least one
- * socket: an empty set sleeps for the timeout.
+ * valid socket: a set empty or with all its descriptors disarmed sleeps for
+ * the timeout.
  */
 static int do_poll(struct pollfd *fds, nfds_t nfds,
                    apr_interval_time_t timeout)
@@ -59,7 +65,12 @@ static int do_poll(struct pollfd *fds, nfds_t nfds,
     return ppoll(fds, nfds, tsp, NULL);
 #else
 #ifdef WIN32
-    if (nfds == 0) {
+    nfds_t i;
+
+    for (i = 0; i < nfds && fds[i].fd == DISARMED_FD; i++) {
+        continue;
+    }
+    if (i == nfds) {
         if (timeout > 0) {
             apr_sleep(timeout);
         }
@@ -88,6 +99,10 @@ static apr_int16_t get_event(apr_int16_t event)
         rv |= POLLPRI;
     if (event & APR_POLLOUT)
         rv |= POLLOUT;
+#ifdef POLLRDHUP
+    if (event & APR_POLLRDHUP)
+        rv |= POLLRDHUP;
+#endif
     /* POLLERR, POLLHUP, and POLLNVAL aren't valid as requested events */
 
     return rv;
@@ -109,6 +124,10 @@ static apr_int16_t get_revent(apr_int16_t event)
         rv |= APR_POLLHUP;
     if (event & POLLNVAL)
         rv |= APR_POLLNVAL;
+#ifdef POLLRDHUP
+    if (event & POLLRDHUP)
+        rv |= APR_POLLRDHUP;
+#endif
 
     return rv;
 }
@@ -281,10 +300,29 @@ static apr_status_t impl_pollset_create(apr_pollset_t *pollset,
     return APR_SUCCESS;
 }
 
+/* The index of desc in the pollset (tried at hint first), or -1 */
+static apr_int32_t find_desc(apr_pollset_t *pollset,
+                             const apr_pollfd_t *desc, apr_uint32_t hint)
+{
+    apr_uint32_t i;
+
+    if (hint < pollset->nelts
+        && pollset->p->query_set[hint].desc.s == desc->desc.s) {
+        return hint;
+    }
+    for (i = 0; i < pollset->nelts; i++) {
+        if (pollset->p->query_set[i].desc.s == desc->desc.s) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
                                      const apr_pollfd_t *descriptor)
 {
     apr_os_sock_t fd;
+    apr_int32_t k = -1;
     int wakeup = 0;
 
     if (descriptor->desc_type == APR_POLL_SOCKET) {
@@ -300,16 +338,27 @@ static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
 
     pollset_lock(pollset);
 
-    if (pollset->nelts == pollset->nalloc) {
-        pollset_unlock(pollset);
-        return APR_ENOMEM;
+    /* An APR_POLLONESHOT descriptor stays in the pollset once returned
+     * (disarmed), the next add re-arms it in its slot.
+     */
+    if (descriptor->reqevents & APR_POLLONESHOT) {
+        k = find_desc(pollset, descriptor, 0);
+        if (k >= 0
+            && !(pollset->p->query_set[k].reqevents & APR_POLLONESHOT)) {
+            k = -1;
+        }
+    }
+    if (k < 0) {
+        if (pollset->nelts == pollset->nalloc) {
+            pollset_unlock(pollset);
+            return APR_ENOMEM;
+        }
+        k = pollset->nelts++;
     }
 
-    pollset->p->query_set[pollset->nelts] = *descriptor;
-    pollset->p->pollset[pollset->nelts].fd = fd;
-    pollset->p->pollset[pollset->nelts].events =
-        get_event(descriptor->reqevents);
-    pollset->nelts++;
+    pollset->p->query_set[k] = *descriptor;
+    pollset->p->pollset[k].fd = fd;
+    pollset->p->pollset[k].events = get_event(descriptor->reqevents);
 
 #if APR_HAS_THREADS
     /* A thread polling a copy of the pollset wouldn't see the new descriptor:
@@ -360,28 +409,11 @@ static apr_status_t impl_pollset_remove(apr_pollset_t *pollset,
     return APR_NOTFOUND;
 }
 
-/* The index of desc in the pollset (tried at hint first), or -1 */
-static apr_int32_t find_desc(apr_pollset_t *pollset,
-                             const apr_pollfd_t *desc, apr_uint32_t hint)
-{
-    apr_uint32_t i;
-
-    if (hint < pollset->nelts
-        && pollset->p->query_set[hint].desc.s == desc->desc.s) {
-        return hint;
-    }
-    for (i = 0; i < pollset->nelts; i++) {
-        if (pollset->p->query_set[i].desc.s == desc->desc.s) {
-            return i;
-        }
-    }
-    return -1;
-}
-
 /* Fill in the results (at most max) from the nfds polled fds of query (the
  * pollset's own arrays or a copy of them): the descriptors still in the
- * pollset; the wakeup pipe drained and *woken set if woken is not NULL (else
- * skipped, not drained). With the pollset locked.
+ * pollset (and still armed for APR_POLLONESHOT ones, disarmed then); the
+ * wakeup pipe drained and *woken set if woken is not NULL (else skipped, not
+ * drained). With the pollset locked.
  */
 static apr_int32_t get_results(apr_pollset_t *pollset,
                                struct pollfd *fds, apr_pollfd_t *query,
@@ -407,6 +439,12 @@ static apr_int32_t get_results(apr_pollset_t *pollset,
         }
         else if ((k = find_desc(pollset, &query[i], i)) < 0) {
             continue; /* removed meanwhile */
+        }
+        if (pollset->p->query_set[k].reqevents & APR_POLLONESHOT) {
+            if (pollset->p->pollset[k].fd == DISARMED_FD) {
+                continue; /* returned already (by another thread) */
+            }
+            pollset->p->pollset[k].fd = DISARMED_FD;
         }
         results[j] = pollset->p->query_set[k];
         results[j].rtnevents = get_revent(fds[i].revents);
@@ -474,7 +512,13 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
 }
 
 /* The reqevents honored (apr_poll_method_options()) */
-#define POLL_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT)
+#ifdef POLLRDHUP
+#define POLL_OPTIONS_RDHUP APR_POLLRDHUP
+#else
+#define POLL_OPTIONS_RDHUP 0
+#endif
+#define POLL_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT \
+                      | APR_POLLONESHOT | POLL_OPTIONS_RDHUP)
 
 static const apr_pollset_provider_t impl = {
     impl_pollset_create,
@@ -512,25 +556,41 @@ static apr_status_t impl_pollcb_create(apr_pollcb_t *pollcb,
 static apr_status_t impl_pollcb_add(apr_pollcb_t *pollcb,
                                     apr_pollfd_t *descriptor)
 {
-    if (pollcb->nelts == pollcb->nalloc) {
-        return APR_ENOMEM;
-    }
+    apr_os_sock_t fd;
+    apr_uint32_t i = pollcb->nelts;
 
     if (descriptor->desc_type == APR_POLL_SOCKET) {
-        pollcb->pollset.ps[pollcb->nelts].fd = descriptor->desc.s->socketdes;
+        fd = descriptor->desc.s->socketdes;
     }
     else {
 #if APR_FILES_AS_SOCKETS
-        pollcb->pollset.ps[pollcb->nelts].fd = descriptor->desc.f->filedes;
+        fd = descriptor->desc.f->filedes;
 #else
         return APR_EBADF;
 #endif
     }
 
-    pollcb->pollset.ps[pollcb->nelts].events =
-        get_event(descriptor->reqevents);
-    pollcb->copyset[pollcb->nelts] = descriptor;
-    pollcb->nelts++;
+    /* An APR_POLLONESHOT descriptor stays in the pollcb once returned
+     * (disarmed), the next add re-arms it.
+     */
+    if (descriptor->reqevents & APR_POLLONESHOT) {
+        for (i = 0; i < pollcb->nelts; i++) {
+            if (pollcb->copyset[i]->desc.s == descriptor->desc.s
+                && (pollcb->copyset[i]->reqevents & APR_POLLONESHOT)) {
+                break;
+            }
+        }
+    }
+    if (i == pollcb->nelts) {
+        if (pollcb->nelts == pollcb->nalloc) {
+            return APR_ENOMEM;
+        }
+        pollcb->nelts++;
+    }
+
+    pollcb->pollset.ps[i].fd = fd;
+    pollcb->pollset.ps[i].events = get_event(descriptor->reqevents);
+    pollcb->copyset[i] = descriptor;
 
     return APR_SUCCESS;
 }
@@ -599,6 +659,10 @@ static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
                     return APR_EINTR;
                 }
 #endif
+                if (pollfd->reqevents & APR_POLLONESHOT) {
+                    /* Disarmed until re-added */
+                    pollcb->pollset.ps[i].fd = DISARMED_FD;
+                }
                 pollfd->rtnevents = get_revent(pollcb->pollset.ps[i].revents);
                 rv = func(baton, pollfd);
                 if (rv) {

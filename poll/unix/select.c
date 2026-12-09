@@ -159,6 +159,8 @@ struct apr_pollset_private_t
     int maxfd;
     apr_pollfd_t *query_set;
     apr_pollfd_t *result_set;
+    /* APR_POLLONESHOT descriptors returned already (out of the sets) */
+    char *disarmed;
 #if APR_HAS_THREADS
     /* APR_POLLSET_THREADSAFE: the sets and query_set are modified under the
      * lock, and apr_pollset_poll() selects copies of them (taken under the
@@ -249,6 +251,7 @@ static apr_status_t impl_pollset_create(apr_pollset_t *pollset,
     pollset->p->maxfd = 0;
     pollset->p->query_set = apr_palloc(p, size * sizeof(apr_pollfd_t));
     pollset->p->result_set = apr_palloc(p, size * sizeof(apr_pollfd_t));
+    pollset->p->disarmed = apr_pcalloc(p, size);
 #if APR_HAS_THREADS
     if (flags & APR_POLLSET_THREADSAFE) {
         apr_status_t rv = apr_thread_mutex_create(&pollset->p->lock,
@@ -263,6 +266,24 @@ static apr_status_t impl_pollset_create(apr_pollset_t *pollset,
 #endif
 
     return APR_SUCCESS;
+}
+
+/* The index of desc in the pollset (tried at hint first), or -1 */
+static apr_int32_t find_desc(apr_pollset_t *pollset,
+                             const apr_pollfd_t *desc, apr_uint32_t hint)
+{
+    apr_uint32_t i;
+
+    if (hint < pollset->nelts
+        && pollset->p->query_set[hint].desc.s == desc->desc.s) {
+        return hint;
+    }
+    for (i = 0; i < pollset->nelts; i++) {
+        if (pollset->p->query_set[i].desc.s == desc->desc.s) {
+            return i;
+        }
+    }
+    return -1;
 }
 
 static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
@@ -284,12 +305,32 @@ static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
 
     pollset_lock(pollset);
 
+    /* An APR_POLLONESHOT descriptor stays in the pollset once returned
+     * (disarmed), the next add re-arms it.
+     */
+    if (descriptor->reqevents & APR_POLLONESHOT) {
+        apr_int32_t k = find_desc(pollset, descriptor, 0);
+        if (k >= 0 && (pollset->p->query_set[k].reqevents & APR_POLLONESHOT)) {
+            pollset->p->query_set[k] = *descriptor;
+            pollset->p->disarmed[k] = 0;
+            goto set_fd;
+        }
+    }
+
     if (pollset->nelts == pollset->nalloc) {
         pollset_unlock(pollset);
         return APR_ENOMEM;
     }
 
     pollset->p->query_set[pollset->nelts] = *descriptor;
+    pollset->p->disarmed[pollset->nelts] = 0;
+    pollset->nelts++;
+
+set_fd:
+    /* The events of a descriptor re-armed (still armed or not) are replaced */
+    FD_CLR(fd, &(pollset->p->readset));
+    FD_CLR(fd, &(pollset->p->writeset));
+    FD_CLR(fd, &(pollset->p->exceptset));
     if (descriptor->reqevents & APR_POLLIN) {
         FD_SET(fd, &(pollset->p->readset));
     }
@@ -303,7 +344,6 @@ static apr_status_t impl_pollset_add(apr_pollset_t *pollset,
     if ((int) fd > pollset->p->maxfd) {
         pollset->p->maxfd = (int) fd;
     }
-    pollset->nelts++;
 
 #if APR_HAS_THREADS
     /* A thread selecting copies of the sets wouldn't see the new descriptor:
@@ -347,6 +387,7 @@ static apr_status_t impl_pollset_remove(apr_pollset_t * pollset,
                 }
                 else {
                     pollset->p->query_set[dst] = pollset->p->query_set[i];
+                    pollset->p->disarmed[dst] = pollset->p->disarmed[i];
                     dst++;
                 }
             }
@@ -365,35 +406,17 @@ static apr_status_t impl_pollset_remove(apr_pollset_t * pollset,
     return APR_NOTFOUND;
 }
 
-/* The index of desc in the pollset (tried at hint first), or -1 */
-static apr_int32_t find_desc(apr_pollset_t *pollset,
-                             const apr_pollfd_t *desc, apr_uint32_t hint)
-{
-    apr_uint32_t i;
-
-    if (hint < pollset->nelts
-        && pollset->p->query_set[hint].desc.s == desc->desc.s) {
-        return hint;
-    }
-    for (i = 0; i < pollset->nelts; i++) {
-        if (pollset->p->query_set[i].desc.s == desc->desc.s) {
-            return i;
-        }
-    }
-    return -1;
-}
-
-static int do_select(int maxfd, apr_uint32_t nelts, fd_set *readset,
-                     fd_set *writeset, fd_set *exceptset,
-                     apr_interval_time_t timeout)
+static int do_select(int maxfd, fd_set *readset, fd_set *writeset,
+                     fd_set *exceptset, apr_interval_time_t timeout)
 {
     struct timeval tv, *tvptr;
 
 #ifdef WIN32
     /* On Win32, select() must be presented with at least one socket to
-     * poll on, or select() will return WSAEINVAL.
+     * poll on, or select() will return WSAEINVAL: none when the pollset is
+     * empty or its APR_POLLONESHOT descriptors are all disarmed.
      */
-    if (nelts == 0) {
+    if (!readset->fd_count && !writeset->fd_count && !exceptset->fd_count) {
         if (timeout > 0) {
             apr_sleep(timeout);
         }
@@ -415,8 +438,9 @@ static int do_select(int maxfd, apr_uint32_t nelts, fd_set *readset,
 
 /* Fill in the results (at most max) from the selected sets for the nelts
  * descriptors of query (the pollset's own query_set or a copy of it): the
- * descriptors still in the pollset; the wakeup pipe drained and *woken set
- * if woken is not NULL (else skipped, not drained). With the pollset locked.
+ * descriptors still in the pollset (and still armed for APR_POLLONESHOT
+ * ones, disarmed then); the wakeup pipe drained and *woken set if woken is
+ * not NULL (else skipped, not drained). With the pollset locked.
  */
 static apr_int32_t get_results(apr_pollset_t *pollset,
                                fd_set *readset, fd_set *writeset,
@@ -449,6 +473,15 @@ static apr_int32_t get_results(apr_pollset_t *pollset,
         }
         else if ((k = find_desc(pollset, &query[i], i)) < 0) {
             continue; /* removed meanwhile */
+        }
+        if (pollset->p->query_set[k].reqevents & APR_POLLONESHOT) {
+            if (pollset->p->disarmed[k]) {
+                continue; /* returned already (by another thread) */
+            }
+            pollset->p->disarmed[k] = 1;
+            FD_CLR(fd, &(pollset->p->readset));
+            FD_CLR(fd, &(pollset->p->writeset));
+            FD_CLR(fd, &(pollset->p->exceptset));
         }
         results[j] = pollset->p->query_set[k];
         results[j].rtnevents = 0;
@@ -494,7 +527,7 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
 #endif
     pollset_unlock(pollset);
 
-    rs = do_select(maxfd, nelts, &readset, &writeset, &exceptset, timeout);
+    rs = do_select(maxfd, &readset, &writeset, &exceptset, timeout);
 
     pollset_lock(pollset);
 #if APR_HAS_THREADS
@@ -528,7 +561,7 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
 }
 
 /* The reqevents honored (apr_poll_method_options()) */
-#define SELECT_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT)
+#define SELECT_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT | APR_POLLONESHOT)
 
 static const apr_pollset_provider_t impl = {
     impl_pollset_create,

@@ -53,6 +53,14 @@ extern "C" {
 #define APR_POLLHUP   0x020     /**< Hangup occurred */
 #define APR_POLLNVAL  0x040     /**< Descriptor invalid */
 #define APR_POLLEXCL  0x080     /**< Exclusive wake up */
+#define APR_POLLONESHOT 0x100   /**< Disarmed once returned, re-armed by
+                                 *   the next add (see apr_pollset_add()) */
+#define APR_POLLET    0x200     /**< Edge-triggered: returned when a
+                                 *   condition becomes true, not while it
+                                 *   stays so (see apr_pollset_add()) */
+#define APR_POLLRDHUP 0x400     /**< Peer's half-close, requested with and
+                                 *   returned with APR_POLLIN (see
+                                 *   apr_pollset_add()) */
 /** @} */
 
 /**
@@ -226,10 +234,34 @@ APR_DECLARE(apr_status_t) apr_pollset_destroy(apr_pollset_t *pollset);
  *         and must have a lifetime at least as long as the pollset.
  * @remark Do not add the same socket or file descriptor to the same pollset
  *         multiple times, even if the requested events differ for the
- *         different calls to apr_pollset_add().  If the events of interest
- *         for a descriptor change, you must first remove the descriptor
- *         from the pollset with apr_pollset_remove(), then add it again
- *         specifying all requested events.
+ *         different calls to apr_pollset_add(), unless it was added with
+ *         APR_POLLONESHOT or APR_POLLET (see below).  If the events of
+ *         interest for a descriptor change, you must first remove the
+ *         descriptor from the pollset with apr_pollset_remove(), then add
+ *         it again specifying all requested events.
+ * @remark A descriptor added with APR_POLLONESHOT is disarmed once returned
+ *         by a poll but stays in the pollset until removed; adding it again
+ *         re-arms it, with the events then requested (possibly APR_POLLET,
+ *         see below).  APR_ENOTIMPL is returned where the pollset's method
+ *         doesn't honor APR_POLLONESHOT (see apr_poll_method_options()).
+ *         With kqueue, APR_POLLIN and APR_POLLOUT are disarmed separately,
+ *         so a descriptor polled for both may be returned once per
+ *         condition.
+ * @remark A descriptor added with APR_POLLET (edge-triggered) is returned
+ *         when a condition becomes true (e.g. new data arrives), not while
+ *         it stays so: the caller reads or writes until EAGAIN, or tracks
+ *         the readiness.  Adding it again changes its events.  APR_ENOTIMPL
+ *         is returned where the pollset's method doesn't honor APR_POLLET
+ *         (see apr_poll_method_options()), and APR_EINVAL if APR_POLLET and
+ *         APR_POLLONESHOT are both requested.  A one-shot descriptor can be
+ *         made edge-triggered by adding it again, but an edge-triggered one
+ *         must be removed before being added one-shot (with kqueue, adding
+ *         it again one-shot keeps it edge-triggered).
+ * @remark APR_POLLRDHUP, requested with APR_POLLIN, is returned with it
+ *         once the peer has shut down its writing side, the data sent
+ *         before possibly still to be read (a read then returns the end of
+ *         file after them).  APR_ENOTIMPL is returned where the pollset's
+ *         method doesn't honor APR_POLLRDHUP (see apr_poll_method_options()).
  */
 APR_DECLARE(apr_status_t) apr_pollset_add(apr_pollset_t *pollset,
                                           const apr_pollfd_t *descriptor);
@@ -266,7 +298,8 @@ APR_DECLARE(apr_status_t) apr_pollset_remove(apr_pollset_t *pollset,
  * @param num Number of signalled descriptors (output parameter)
  * @param descriptors Array of signalled descriptors (output parameter)
  * @return APR_SUCCESS: *num descriptors are signalled, possibly none if the
- *         only events were for descriptors removed meanwhile (poll again);
+ *         only events were for descriptors removed or disarmed meanwhile,
+ *         or one-shot ones returned to another thread (poll again);
  *         APR_EINTR: woken up with no signalled descriptor (see below);
  *         APR_TIMEUP: the timeout elapsed with no signalled descriptor;
  *         or another error.
@@ -356,9 +389,12 @@ APR_DECLARE(const char *) apr_poll_method_name(apr_poll_method_e method);
  * its pollsets and pollcbs (APR_POLLSET_DEFAULT: the default method's), or
  * zero if the method is not available on this platform.
  * @param method The method
- * @remark apr_pollset_add() and apr_pollcb_add() ignore the events not
- *         honored by their method (e.g. APR_POLLPRI, APR_POLLEXCL).
- * @remark For apr_poll(), use apr_poll_method_options(apr_poll_method_get()).
+ * @remark apr_pollset_add() and apr_pollcb_add() fail with APR_ENOTIMPL
+ *         for APR_POLLONESHOT, APR_POLLET or APR_POLLRDHUP not honored by
+ *         their method; the other events not honored (e.g. APR_POLLPRI,
+ *         APR_POLLEXCL) are ignored, as by apr_poll().
+ * @remark For apr_poll(), use apr_poll_method_options(apr_poll_method_get()),
+ *         APR_POLLONESHOT and APR_POLLET not applying.
  */
 APR_DECLARE(apr_int16_t) apr_poll_method_options(apr_poll_method_e method);
 
@@ -423,6 +459,14 @@ APR_DECLARE(apr_status_t) apr_pollcb_create_ex(apr_pollcb_t **pollcb,
  *         for a descriptor change, you must first remove the descriptor
  *         from the pollcb with apr_pollcb_remove(), then add it again
  *         specifying all requested events.
+ * @remark An APR_POLLONESHOT descriptor is disarmed once returned by
+ *         apr_pollcb_poll() but stays in the pollcb: adding it again re-arms
+ *         it (the "multiple times" restriction above doesn't apply then), and
+ *         apr_pollcb_remove() removes it whether armed or not (APR_NOTFOUND
+ *         may be returned for a disarmed one, depending on the method).
+ * @remark APR_POLLET applies as for apr_pollset_add(): adding an
+ *         edge-triggered descriptor again changes its events (the "multiple
+ *         times" restriction doesn't apply either).
  */
 APR_DECLARE(apr_status_t) apr_pollcb_add(apr_pollcb_t *pollcb,
                                          apr_pollfd_t *descriptor);

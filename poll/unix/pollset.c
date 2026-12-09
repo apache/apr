@@ -253,6 +253,15 @@ APR_DECLARE(apr_status_t) apr_pollset_wakeup(apr_pollset_t *pollset)
 APR_DECLARE(apr_status_t) apr_pollset_add(apr_pollset_t *pollset,
                                           const apr_pollfd_t *descriptor)
 {
+    const apr_int16_t et_oneshot = APR_POLLET | APR_POLLONESHOT;
+
+    if ((descriptor->reqevents & et_oneshot) == et_oneshot) {
+        return APR_EINVAL;
+    }
+    if (descriptor->reqevents & APR_POLL_STRICT_REQEVENTS
+                              & ~pollset->provider->options) {
+        return APR_ENOTIMPL;
+    }
     return (*pollset->provider->add)(pollset, descriptor);
 }
 

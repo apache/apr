@@ -78,6 +78,9 @@ struct apr_pollset_private_t
 typedef enum {
     ASIO_INIT = 0,
     ASIO_REMOVED,
+    ASIO_DISARMED,  /* APR_POLLONESHOT returned, not re-issued until added */
+    ASIO_REARMED,   /* APR_POLLONESHOT returned then added again, re-issued
+                     * by the next poll (still on prior_ready_ring) */
     ASIO_COMPLETE
 } asio_state_e;
 
@@ -213,6 +216,10 @@ static apr_int16_t get_event(apr_int16_t event)
         rv |= POLLHUP;
     if (event & APR_POLLNVAL)
         rv |= POLLNVAL;
+#ifdef POLLRDHUP
+    if (event & APR_POLLRDHUP)
+        rv |= POLLRDHUP;
+#endif
 
     DBG(4, "exiting\n");
     return rv;
@@ -236,6 +243,10 @@ static apr_int16_t get_revent(apr_int16_t event)
         rv |= APR_POLLHUP;
     if (event & POLLNVAL)
         rv |= APR_POLLNVAL;
+#ifdef POLLRDHUP
+    if (event & POLLRDHUP)
+        rv |= APR_POLLRDHUP;
+#endif
 
     DBG(4, "exiting\n");
     return rv;
@@ -338,16 +349,31 @@ static apr_status_t posix_add(apr_pollset_t      *pollset,
 {
     DBG_BUFF
     int fd;
+    apr_uint32_t i = pollset->nelts;
     apr_pool_t  *p = pollset->pool;
     apr_pollset_private_t *priv = pollset->p;
 
     DBG(4, "entered\n");
 
-    if (pollset->nelts == priv->size) {
-        return APR_ENOMEM;
+    /* An APR_POLLONESHOT descriptor stays in the pollset once returned
+     * (disarmed), the next add re-arms it in its slot.
+     */
+    if (descriptor->reqevents & APR_POLLONESHOT) {
+        for (i = 0; i < pollset->nelts; i++) {
+            if (priv->query_set[i].desc.s == descriptor->desc.s
+                && (priv->query_set[i].reqevents & APR_POLLONESHOT)) {
+                break;
+            }
+        }
+    }
+    if (i == pollset->nelts) {
+        if (pollset->nelts == priv->size) {
+            return APR_ENOMEM;
+        }
+        pollset->nelts++;
     }
 
-    priv->query_set[pollset->nelts] = *descriptor;
+    priv->query_set[i] = *descriptor;
     if (descriptor->desc_type == APR_POLL_SOCKET) {
         fd = descriptor->desc.s->socketdes;
     }
@@ -355,12 +381,10 @@ static apr_status_t posix_add(apr_pollset_t      *pollset,
         fd = descriptor->desc.f->filedes;
     }
 
-    priv->pollset[pollset->nelts].fd = fd;
+    priv->pollset[i].fd = fd;
 
-    priv->pollset[pollset->nelts].events =
+    priv->pollset[i].events =
         get_event(descriptor->reqevents);
-
-    pollset->nelts++;
 
     DBG2(4, "exiting, fd %d added to pollset %p\n", fd, pollset);
 
@@ -380,6 +404,34 @@ static apr_status_t asio_pollset_add(apr_pollset_t *pollset,
     DBG(2, "entered\n");
 
     if (pollset->flags & APR_POLLSET_THREADSAFE) {
+        int fd = descriptor->desc.s->socketdes;
+
+        /* An APR_POLLONESHOT descriptor stays in the pollset once returned
+         * (disarmed, its request not re-issued), the next add re-issues it:
+         * now if disarmed already, else (returned by the last poll, still on
+         * prior_ready_ring) from the next poll; still armed, it stays so.
+         */
+        elem = NULL;
+        if (descriptor->reqevents & APR_POLLONESHOT) {
+            elem = apr_hash_get(priv->elems, &fd, sizeof(int));
+        }
+        if (elem && (elem->pfd.reqevents & APR_POLLONESHOT)) {
+            elem->pfd = *descriptor;
+            elem->os_pfd.events = get_event(descriptor->reqevents);
+            if (elem->state == ASIO_DISARMED) {
+                elem->state = ASIO_INIT;
+                elem->a.aio_cflags &= ~AIO_OK2COMPIMD;
+                if (0 != asyncio(&elem->a)) {
+                    rv = errno;
+                    elem->state = ASIO_DISARMED;
+                }
+            }
+            else if (elem->state == ASIO_COMPLETE) {
+                elem->state = ASIO_REARMED;
+            }
+            pollset_unlock_rings();
+            return rv;
+        }
 
         if (!APR_RING_EMPTY(&(priv->free_ring), asio_elem_t, link)) {
             elem = APR_RING_FIRST(&(priv->free_ring));
@@ -511,7 +563,12 @@ static apr_status_t asio_pollset_remove(apr_pollset_t *pollset,
         /* delete this fd from the hash */
         apr_hash_set(priv->elems, &(fd), sizeof(int), NULL);
 
-        if (elem->state == ASIO_INIT) {
+        if (elem->state == ASIO_DISARMED) {
+            /* no request in flight, nor on a ring */
+            APR_RING_INSERT_TAIL(&(priv->free_ring), elem,
+                                 asio_elem_t, link);
+        }
+        else if (elem->state == ASIO_INIT) {
             /* asyncio call to cancel */
             cancel_a.aio_cmd = AIO_CANCEL;
             cancel_a.aio_buf = &elem->a;   /* point to original aiocb */
@@ -567,6 +624,10 @@ static posix_poll(apr_pollset_t *pollset,
     j = 0;
     for (i = 0; i < pollset->nelts; i++) {
         if (priv->pollset[i].revents != 0) {
+            if (priv->query_set[i].reqevents & APR_POLLONESHOT) {
+                /* Disarmed until re-added (a negative fd is ignored) */
+                priv->pollset[i].fd = -1;
+            }
             priv->result_set[j] = priv->query_set[i];
             priv->result_set[j].rtnevents =
                 get_revent(priv->pollset[i].revents);
@@ -659,6 +720,13 @@ static apr_status_t asio_pollset_poll(apr_pollset_t *pollset,
             APR_RING_INSERT_TAIL(&(priv->free_ring), elem,
                                  asio_elem_t, link);
             continue;  /* do not re-add if it has been _removed */
+        }
+
+        if ((elem->pfd.reqevents & APR_POLLONESHOT)
+            && elem->state != ASIO_REARMED) {
+            /* returned already, re-issued by the next add */
+            elem->state = ASIO_DISARMED;
+            continue;
         }
 
         elem->state = ASIO_INIT;
@@ -770,7 +838,13 @@ static apr_status_t asio_pollset_poll(apr_pollset_t *pollset,
 }  /* end of asio_pollset_poll */
 
 /* The reqevents honored (apr_poll_method_options()) */
-#define ASIO_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT)
+#ifdef POLLRDHUP
+#define ASIO_OPTIONS_RDHUP APR_POLLRDHUP
+#else
+#define ASIO_OPTIONS_RDHUP 0
+#endif
+#define ASIO_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT \
+                      | APR_POLLONESHOT | ASIO_OPTIONS_RDHUP)
 
 static const apr_pollset_provider_t impl = {
     asio_pollset_create,

@@ -871,12 +871,42 @@ static const apr_pollset_method_e pollset_methods[] = {
 #define NUM_POLLSET_METHODS \
     (sizeof(pollset_methods) / sizeof(pollset_methods[0]))
 
+/* apr_pollset_add() (with ps) or apr_pollcb_add() of pfd requesting
+ * APR_POLLIN and event: added where the options honor event, else refused
+ * (APR_ENOTIMPL)
+ */
+static void check_option(abts_case *tc, apr_pollset_t *ps, apr_pollcb_t *pcb,
+                         apr_pollfd_t *pfd, apr_int16_t options,
+                         apr_int16_t event)
+{
+    apr_status_t rv;
+
+    pfd->reqevents = APR_POLLIN | event;
+    rv = ps ? apr_pollset_add(ps, pfd) : apr_pollcb_add(pcb, pfd);
+    if (options & event) {
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        if (ps) {
+            apr_pollset_remove(ps, pfd);
+        }
+        else {
+            apr_pollcb_remove(pcb, pfd);
+        }
+    }
+    else {
+        ABTS_INT_EQUAL(tc, APR_ENOTIMPL, rv);
+    }
+}
+
 /* The method of each pollset and pollcb created, its name and options (the
- * same for pollsets and pollcbs).
+ * same for pollsets and pollcbs), and apr_pollset_add()/apr_pollcb_add() of
+ * a descriptor requesting an option refused (APR_ENOTIMPL) where not
+ * honored.
  */
 static void methods_options(abts_case *tc, void *data)
 {
     apr_status_t rv;
+    apr_socket_t *s;
+    apr_pollfd_t pfd;
     apr_int16_t options;
     apr_poll_method_e m;
     int i, n = 0;
@@ -896,6 +926,12 @@ static void methods_options(abts_case *tc, void *data)
                 (options & (APR_POLLIN | APR_POLLOUT))
                 == (APR_POLLIN | APR_POLLOUT));
 
+    rv = apr_socket_create(&s, APR_INET, SOCK_STREAM, APR_PROTO_TCP, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.desc_type = APR_POLL_SOCKET;
+    pfd.desc.s = s;
+
     for (i = 0; i < NUM_POLLSET_METHODS; i++) {
         apr_pollset_t *ps = NULL;
         apr_pollcb_t *pcb = NULL;
@@ -913,6 +949,9 @@ static void methods_options(abts_case *tc, void *data)
         ABTS_ASSERT(tc, "polls IN and OUT",
                     (options & (APR_POLLIN | APR_POLLOUT))
                     == (APR_POLLIN | APR_POLLOUT));
+        check_option(tc, ps, NULL, &pfd, options, APR_POLLONESHOT);
+        check_option(tc, ps, NULL, &pfd, options, APR_POLLET);
+        check_option(tc, ps, NULL, &pfd, options, APR_POLLRDHUP);
         apr_pollset_destroy(ps);
 
         rv = apr_pollcb_create_ex(&pcb, 1, p, APR_POLLSET_NODEFAULT, m);
@@ -922,11 +961,14 @@ static void methods_options(abts_case *tc, void *data)
         ABTS_INT_EQUAL(tc, m, apr_pollcb_method_get(pcb));
         ABTS_STR_EQUAL(tc, apr_pollcb_method_name(pcb),
                        apr_poll_method_name(m));
+        check_option(tc, NULL, pcb, &pfd, options, APR_POLLONESHOT);
+        check_option(tc, NULL, pcb, &pfd, options, APR_POLLET);
+        check_option(tc, NULL, pcb, &pfd, options, APR_POLLRDHUP);
     }
     ABTS_ASSERT(tc, "some method available", n > 0);
+    apr_socket_close(s);
 }
 
-#if APR_HAS_THREADS
 /* A connected pair of loopback TCP sockets, pollable on every platform
  * (files and pipes are not with !APR_FILES_AS_SOCKETS, e.g. Windows)
  */
@@ -957,6 +999,444 @@ static void make_socket_pair(abts_case *tc, apr_socket_t **rd,
     apr_socket_close(ls);
 }
 
+/* A readable descriptor: a socket, or a pipe (use_pipe) */
+typedef struct {
+    apr_socket_t *srd, *swr;
+    apr_file_t *frd, *fwr;
+} readable_t;
+
+/* One more byte to read */
+static void feed_readable(abts_case *tc, readable_t *r)
+{
+    apr_size_t len = 1;
+    apr_status_t rv;
+
+    if (r->fwr) {
+        rv = apr_file_write(r->fwr, "x", &len);
+    }
+    else {
+        rv = apr_socket_send(r->swr, "x", &len);
+    }
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+}
+
+static void make_readable(abts_case *tc, readable_t *r, apr_pollfd_t *pfd,
+                          int use_pipe)
+{
+    apr_status_t rv;
+
+    memset(r, 0, sizeof(*r));
+    if (use_pipe) {
+        rv = apr_file_pipe_create(&r->frd, &r->fwr, p);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        pfd->desc_type = APR_POLL_FILE;
+        pfd->desc.f = r->frd;
+    }
+    else {
+        make_socket_pair(tc, &r->srd, &r->swr);
+        pfd->desc_type = APR_POLL_SOCKET;
+        pfd->desc.s = r->srd;
+    }
+    feed_readable(tc, r);
+}
+
+static void close_readable(readable_t *r)
+{
+    if (r->frd) {
+        apr_file_close(r->frd);
+        apr_file_close(r->fwr);
+    }
+    else {
+        apr_socket_close(r->srd);
+        apr_socket_close(r->swr);
+    }
+}
+
+/* The methods honoring APR_POLLONESHOT (the others refuse it) */
+static int oneshot_supported(apr_poll_method_e m)
+{
+    return (apr_poll_method_options(m) & APR_POLLONESHOT) != 0;
+}
+
+static void oneshot_method(abts_case *tc, apr_pollset_method_e m,
+                           int use_pipe, int *n)
+{
+    apr_status_t rv;
+    apr_pollset_t *pollset;
+    apr_pollfd_t pfd;
+    readable_t r;
+    apr_int32_t num;
+    const apr_pollfd_t *descriptors;
+
+    rv = apr_pollset_create_ex(&pollset, 1, p,
+                               APR_POLLSET_NOCOPY | APR_POLLSET_NODEFAULT, m);
+    if (rv != APR_SUCCESS
+        || !oneshot_supported(apr_pollset_method_get(pollset))) {
+        return;
+    }
+    ++*n;
+
+    make_readable(tc, &r, &pfd, use_pipe);
+    pfd.reqevents = APR_POLLIN | APR_POLLONESHOT;
+    pfd.client_data = &r;
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    /* Returned once (as soon as the data arrived), then disarmed although
+     * still readable
+     */
+    rv = apr_pollset_poll(pollset, apr_time_from_sec(1), &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, num);
+    ABTS_PTR_EQUAL(tc, &r, descriptors[0].client_data);
+    rv = apr_pollset_poll(pollset, 0, &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_TIMEUP, rv);
+
+    /* Re-armed by an add */
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poll(pollset, 0, &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, num);
+
+    /* Removed (disarmed already: found or not depending on the method),
+     * then added again.
+     */
+    rv = apr_pollset_remove(pollset, &pfd);
+    ABTS_ASSERT(tc, "remove", rv == APR_SUCCESS || APR_STATUS_IS_NOTFOUND(rv));
+    rv = apr_pollset_poll(pollset, 0, &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_TIMEUP, rv);
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poll(pollset, 0, &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, num);
+
+    close_readable(&r);
+    apr_pollset_destroy(pollset);
+}
+
+static void pollset_oneshot(abts_case *tc, void *data)
+{
+    int i, n = 0;
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        oneshot_method(tc, pollset_methods[i], 0, &n);
+#if APR_FILES_AS_SOCKETS
+        oneshot_method(tc, pollset_methods[i], 1, &n);
+#endif
+    }
+    if (!n) {
+        ABTS_NOT_IMPL(tc, "APR_POLLONESHOT not supported");
+    }
+}
+
+/* APR_POLLET: a descriptor is returned once per new condition (here per
+ * write), not again while it stays readable, without being added again;
+ * also when it was registered one-shot before (adding it again edge-triggered
+ * replaces its events).
+ */
+static void edge_method(abts_case *tc, apr_pollset_method_e m, int use_pipe,
+                        int *n)
+{
+    apr_status_t rv;
+    apr_pollset_t *pollset;
+    apr_pollfd_t pfd;
+    readable_t r;
+    apr_int32_t num;
+    const apr_pollfd_t *descriptors;
+    int i;
+
+    rv = apr_pollset_create_ex(&pollset, 1, p,
+                               APR_POLLSET_NOCOPY | APR_POLLSET_NODEFAULT, m);
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+    make_readable(tc, &r, &pfd, use_pipe);
+    pfd.client_data = &r;
+
+    /* One-shot first, returned once (as soon as the data arrived) */
+    pfd.reqevents = APR_POLLIN | APR_POLLONESHOT;
+    rv = apr_pollset_add(pollset, &pfd);
+    if (rv == APR_SUCCESS) {
+        rv = apr_pollset_poll(pollset, apr_time_from_sec(1), &num,
+                              &descriptors);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        ABTS_INT_EQUAL(tc, 1, num);
+    }
+
+    /* Then edge-triggered (added again, or for the first time) */
+    pfd.reqevents = APR_POLLIN | APR_POLLET;
+    rv = apr_pollset_add(pollset, &pfd);
+    if (rv == APR_ENOTIMPL) {
+        close_readable(&r);
+        apr_pollset_destroy(pollset);
+        return;
+    }
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ++*n;
+
+    /* Drain what was returned, if anything, before counting the edges */
+    (void)apr_pollset_poll(pollset, apr_time_from_msec(100), &num,
+                           &descriptors);
+
+    for (i = 0; i < 3; i++) {
+        /* One new condition per write, not again while still readable */
+        feed_readable(tc, &r);
+        rv = apr_pollset_poll(pollset, apr_time_from_msec(100), &num,
+                              &descriptors);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        ABTS_INT_EQUAL(tc, 1, num);
+        ABTS_PTR_EQUAL(tc, &r, descriptors[0].client_data);
+        rv = apr_pollset_poll(pollset, 0, &num, &descriptors);
+        ABTS_INT_EQUAL(tc, APR_TIMEUP, rv);
+    }
+
+    rv = apr_pollset_remove(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    close_readable(&r);
+    apr_pollset_destroy(pollset);
+}
+
+/* A one-shot descriptor added again with other events (epoll, kqueue): the
+ * events not requested anymore are not returned (kqueue's filter per event).
+ */
+static void oneshot_readd_method(abts_case *tc, apr_pollset_method_e m, int *n)
+{
+    apr_status_t rv;
+    apr_pollset_t *pollset;
+    apr_pollfd_t pfd;
+    apr_socket_t *s;
+    apr_sockaddr_t *sa;
+    apr_int32_t num;
+    apr_size_t len = 5;
+    const apr_pollfd_t *descriptors;
+    const char *name;
+
+    rv = apr_pollset_create_ex(&pollset, 1, p,
+                               APR_POLLSET_NOCOPY | APR_POLLSET_NODEFAULT, m);
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+    name = apr_pollset_method_name(pollset);
+    if (strcmp(name, "epoll") != 0 && strcmp(name, "kqueue") != 0) {
+        apr_pollset_destroy(pollset);
+        return;
+    }
+    ++*n;
+
+    make_socket(&s, &sa, 0, p, tc); /* any port, others' are in use */
+    rv = apr_socket_addr_get(&sa, APR_LOCAL, s);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    pfd.desc_type = APR_POLL_SOCKET;
+    pfd.desc.s = s;
+    pfd.client_data = s;
+
+    /* Waiting for input (nothing yet), then for output instead */
+    pfd.reqevents = APR_POLLIN | APR_POLLONESHOT;
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    pfd.reqevents = APR_POLLOUT | APR_POLLONESHOT;
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poll(pollset, 0, &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, num);
+    ABTS_INT_EQUAL(tc, APR_POLLOUT, descriptors[0].rtnevents & APR_POLLOUT);
+
+    /* Readable now, but not waited for anymore */
+    rv = apr_socket_sendto(s, sa, 0, "hello", &len);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poll(pollset, apr_time_from_msec(100), &num,
+                          &descriptors);
+    ABTS_INT_EQUAL(tc, APR_TIMEUP, rv);
+
+    apr_socket_close(s);
+    apr_pollset_destroy(pollset);
+}
+
+static void pollset_oneshot_readd(abts_case *tc, void *data)
+{
+    int i, n = 0;
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        oneshot_readd_method(tc, pollset_methods[i], &n);
+    }
+    if (!n) {
+        ABTS_NOT_IMPL(tc, "no epoll nor kqueue");
+    }
+}
+
+/* An edge-triggered descriptor removed then added one-shot (APR_POLLET to
+ * APR_POLLONESHOT requires a remove first): returned once, not again while
+ * still readable until re-armed.
+ */
+static void edge_oneshot_method(abts_case *tc, apr_pollset_method_e m,
+                                int use_pipe, int *n)
+{
+    apr_status_t rv;
+    apr_pollset_t *pollset;
+    apr_pollfd_t pfd;
+    readable_t r;
+    apr_int32_t num;
+    const apr_pollfd_t *descriptors;
+    apr_int16_t both = APR_POLLET | APR_POLLONESHOT;
+
+    if ((apr_poll_method_options(m) & both) != both) {
+        return;
+    }
+    rv = apr_pollset_create_ex(&pollset, 1, p,
+                               APR_POLLSET_NOCOPY | APR_POLLSET_NODEFAULT, m);
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+    ++*n;
+    make_readable(tc, &r, &pfd, use_pipe);
+    pfd.client_data = &r;
+
+    pfd.reqevents = APR_POLLIN | APR_POLLET;
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poll(pollset, apr_time_from_sec(1), &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, num);
+    rv = apr_pollset_remove(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    /* One-shot now, the data still unread */
+    pfd.reqevents = APR_POLLIN | APR_POLLONESHOT;
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poll(pollset, 0, &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, num);
+    rv = apr_pollset_poll(pollset, 0, &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_TIMEUP, rv);
+
+    /* Re-armed by an add */
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poll(pollset, 0, &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, num);
+
+    close_readable(&r);
+    apr_pollset_destroy(pollset);
+}
+
+static void pollset_edge_oneshot(abts_case *tc, void *data)
+{
+    int i, n = 0;
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        edge_oneshot_method(tc, pollset_methods[i], 0, &n);
+#if APR_FILES_AS_SOCKETS
+        edge_oneshot_method(tc, pollset_methods[i], 1, &n);
+#endif
+    }
+    if (!n) {
+        ABTS_NOT_IMPL(tc, "APR_POLLET with APR_POLLONESHOT not supported");
+    }
+}
+
+static void pollset_edge(abts_case *tc, void *data)
+{
+    int i, n = 0;
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        edge_method(tc, pollset_methods[i], 0, &n);
+#if APR_FILES_AS_SOCKETS
+        edge_method(tc, pollset_methods[i], 1, &n);
+#endif
+    }
+    if (!n) {
+        ABTS_NOT_IMPL(tc, "APR_POLLET not supported");
+    }
+}
+
+/* Counts the descriptors returned by apr_pollcb_poll() */
+static apr_status_t oneshot_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
+{
+    (*(int *)baton)++;
+    return APR_SUCCESS;
+}
+
+static void oneshot_pollcb_method(abts_case *tc, apr_pollset_method_e m,
+                                  int use_pipe, int *n)
+{
+    apr_status_t rv;
+    apr_pollcb_t *pcb;
+    apr_pollfd_t pfd;
+    readable_t r;
+    int got;
+
+    rv = apr_pollcb_create_ex(&pcb, 1, p, APR_POLLSET_NODEFAULT, m);
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+    ++*n;
+
+    make_readable(tc, &r, &pfd, use_pipe);
+    pfd.reqevents = APR_POLLIN | APR_POLLONESHOT;
+    pfd.client_data = &r;
+    rv = apr_pollcb_add(pcb, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    /* Returned once (as soon as the data arrived), then disarmed although
+     * still readable
+     */
+    got = 0;
+    rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), oneshot_pollcb_cb, &got);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, got);
+    got = 0;
+    rv = apr_pollcb_poll(pcb, 0, oneshot_pollcb_cb, &got);
+    ABTS_INT_EQUAL(tc, APR_TIMEUP, rv);
+    ABTS_INT_EQUAL(tc, 0, got);
+
+    /* Re-armed by an add */
+    rv = apr_pollcb_add(pcb, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    got = 0;
+    rv = apr_pollcb_poll(pcb, 0, oneshot_pollcb_cb, &got);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, got);
+
+    /* Removed (disarmed already: found or not depending on the method),
+     * then added again.
+     */
+    rv = apr_pollcb_remove(pcb, &pfd);
+    ABTS_ASSERT(tc, "remove", rv == APR_SUCCESS || APR_STATUS_IS_NOTFOUND(rv));
+    got = 0;
+    rv = apr_pollcb_poll(pcb, 0, oneshot_pollcb_cb, &got);
+    ABTS_INT_EQUAL(tc, APR_TIMEUP, rv);
+    ABTS_INT_EQUAL(tc, 0, got);
+    rv = apr_pollcb_add(pcb, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    got = 0;
+    rv = apr_pollcb_poll(pcb, 0, oneshot_pollcb_cb, &got);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, got);
+
+    close_readable(&r);
+}
+
+static void pollcb_oneshot(abts_case *tc, void *data)
+{
+    int i, n = 0;
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        oneshot_pollcb_method(tc, pollset_methods[i], 0, &n);
+#if APR_FILES_AS_SOCKETS
+        oneshot_pollcb_method(tc, pollset_methods[i], 1, &n);
+#endif
+    }
+    if (!n) {
+        ABTS_NOT_IMPL(tc, "pollcb interface not supported");
+    }
+}
+
+#if APR_HAS_THREADS
 struct threadsafe_poller {
     apr_pollset_t *pollset;
     int got;
@@ -997,9 +1477,7 @@ static void threadsafe_method(abts_case *tc, apr_pollset_method_e m,
     struct threadsafe_poller poller;
     apr_thread_t *thd;
     apr_pollfd_t pfd;
-    apr_socket_t *srd = NULL, *swr = NULL;
-    apr_file_t *frd = NULL, *fwr = NULL;
-    apr_size_t len = 1;
+    readable_t r;
 
     rv = apr_pollset_create_ex(&poller.pollset, 2, p,
                                APR_POLLSET_THREADSAFE | APR_POLLSET_WAKEABLE |
@@ -1010,23 +1488,9 @@ static void threadsafe_method(abts_case *tc, apr_pollset_method_e m,
     ++*n;
     poller.got = 0;
 
+    make_readable(tc, &r, &pfd, use_pipe);
     pfd.reqevents = APR_POLLIN;
     pfd.client_data = &poller;
-    if (use_pipe) {
-        rv = apr_file_pipe_create(&frd, &fwr, p);
-        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-        rv = apr_file_write(fwr, "x", &len);
-        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-        pfd.desc_type = APR_POLL_FILE;
-        pfd.desc.f = frd;
-    }
-    else {
-        make_socket_pair(tc, &srd, &swr);
-        rv = apr_socket_send(swr, "x", &len);
-        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-        pfd.desc_type = APR_POLL_SOCKET;
-        pfd.desc.s = srd;
-    }
 
     rv = apr_thread_create(&thd, NULL, threadsafe_poll, &poller, p);
     ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
@@ -1039,14 +1503,7 @@ static void threadsafe_method(abts_case *tc, apr_pollset_method_e m,
     apr_thread_join(&retval, thd);
     ABTS_INT_EQUAL(tc, 1, poller.got);
 
-    if (use_pipe) {
-        apr_file_close(frd);
-        apr_file_close(fwr);
-    }
-    else {
-        apr_socket_close(srd);
-        apr_socket_close(swr);
-    }
+    close_readable(&r);
     apr_pollset_destroy(poller.pollset);
 }
 
@@ -1065,6 +1522,224 @@ static void pollset_threadsafe(abts_case *tc, void *data)
     }
 }
 #endif
+
+/* Stores the events of the descriptor returned by apr_pollcb_poll() */
+static apr_status_t rdhup_pollcb_cb(void *baton, apr_pollfd_t *descriptor)
+{
+    *(apr_int16_t *)baton = descriptor->rtnevents;
+    return APR_SUCCESS;
+}
+
+/* Polls srv for up to 100ms with the pollset or else the pollcb, returns its
+ * events, -1 if not returned.
+ */
+static apr_int16_t rdhup_poll(abts_case *tc, apr_pollset_t *ps,
+                              apr_pollcb_t *pcb)
+{
+    apr_status_t rv;
+    apr_int16_t rtnevents = -1;
+
+    if (ps) {
+        apr_int32_t num = 0;
+        const apr_pollfd_t *descriptors;
+
+        rv = apr_pollset_poll(ps, apr_time_from_msec(100), &num, &descriptors);
+        if (rv == APR_SUCCESS) {
+            ABTS_INT_EQUAL(tc, 1, num);
+            rtnevents = descriptors[0].rtnevents;
+        }
+    }
+    else {
+        rv = apr_pollcb_poll(pcb, apr_time_from_msec(100), rdhup_pollcb_cb,
+                             &rtnevents);
+    }
+    ABTS_ASSERT(tc, "poll", rv == APR_SUCCESS || APR_STATUS_IS_TIMEUP(rv));
+    return rtnevents;
+}
+
+/* APR_POLLRDHUP on the method m, with a pollset (pollcb == 0) or a pollcb,
+ * edge-triggered or not: the server's socket is returned readable without
+ * APR_POLLRDHUP after the client's data, and readable with APR_POLLRDHUP
+ * after the client shut down its writing side (edge-triggered: as a new
+ * condition, the data being still unread). Methods not supporting it fail
+ * to add with APR_ENOTIMPL (skipped).
+ */
+static void rdhup_method(abts_case *tc, apr_pollset_method_e m, int pollcb,
+                         int edge, int *n)
+{
+    apr_status_t rv;
+    apr_pollset_t *ps = NULL;
+    apr_pollcb_t *pcb = NULL;
+    apr_pollfd_t pfd;
+    apr_socket_t *cli, *srv;
+    apr_size_t len = 1;
+    apr_int16_t ev;
+    char buf[2];
+
+    if (pollcb) {
+        rv = apr_pollcb_create_ex(&pcb, 1, p, APR_POLLSET_NODEFAULT, m);
+    }
+    else {
+        rv = apr_pollset_create_ex(&ps, 1, p,
+                                   APR_POLLSET_NOCOPY | APR_POLLSET_NODEFAULT,
+                                   m);
+    }
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+    make_socket_pair(tc, &srv, &cli);
+
+    pfd.desc_type = APR_POLL_SOCKET;
+    pfd.desc.s = srv;
+    pfd.client_data = srv;
+    pfd.reqevents = APR_POLLIN | APR_POLLRDHUP | (edge ? APR_POLLET : 0);
+    rv = pollcb ? apr_pollcb_add(pcb, &pfd) : apr_pollset_add(ps, &pfd);
+    if (rv == APR_ENOTIMPL) {
+        goto cleanup;
+    }
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ++*n;
+
+    /* Data only */
+    rv = apr_socket_send(cli, "x", &len);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ev = rdhup_poll(tc, ps, pcb);
+    ABTS_ASSERT(tc, "readable after the data", ev != -1 && (ev & APR_POLLIN));
+    ABTS_ASSERT(tc, "no RDHUP before the shutdown",
+                ev == -1 || !(ev & APR_POLLRDHUP));
+    if (edge) {
+        /* Not returned again while still readable */
+        ev = rdhup_poll(tc, ps, pcb);
+        ABTS_INT_EQUAL(tc, -1, ev);
+    }
+
+    /* Then the client's half-close, the data still unread */
+    rv = apr_socket_shutdown(cli, APR_SHUTDOWN_WRITE);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ev = rdhup_poll(tc, ps, pcb);
+    if (!edge) {
+        /* Level-triggered, still readable for the data: returned at once,
+         * maybe before the shutdown arrived (kqueue), so poll again a
+         * while for it
+         */
+        int i;
+        for (i = 0; i < 100 && ev != -1 && !(ev & APR_POLLRDHUP); i++) {
+            apr_sleep(apr_time_from_msec(10));
+            ev = rdhup_poll(tc, ps, pcb);
+        }
+    }
+    ABTS_ASSERT(tc, "readable after the shutdown",
+                ev != -1 && (ev & APR_POLLIN));
+    ABTS_ASSERT(tc, "RDHUP after the shutdown",
+                ev != -1 && (ev & APR_POLLRDHUP));
+
+    /* The data, then the end of file */
+    len = sizeof(buf);
+    rv = apr_socket_recv(srv, buf, &len);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_SIZE_EQUAL(tc, 1, len);
+    len = sizeof(buf);
+    rv = apr_socket_recv(srv, buf, &len);
+    ABTS_INT_EQUAL(tc, APR_EOF, rv);
+
+    rv = pollcb ? apr_pollcb_remove(pcb, &pfd) : apr_pollset_remove(ps, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+cleanup:
+    apr_socket_close(cli);
+    apr_socket_close(srv);
+    if (ps) {
+        apr_pollset_destroy(ps);
+    }
+}
+
+static void pollset_rdhup(abts_case *tc, void *data)
+{
+    int i, n = 0;
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        rdhup_method(tc, pollset_methods[i], 0, 0, &n);
+        rdhup_method(tc, pollset_methods[i], 0, 1, &n);
+    }
+    if (!n) {
+        ABTS_NOT_IMPL(tc, "APR_POLLRDHUP not supported");
+    }
+}
+
+static void pollcb_rdhup(abts_case *tc, void *data)
+{
+    int i, n = 0;
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        rdhup_method(tc, pollset_methods[i], 1, 0, &n);
+        rdhup_method(tc, pollset_methods[i], 1, 1, &n);
+    }
+    if (!n) {
+        ABTS_NOT_IMPL(tc, "APR_POLLRDHUP not supported with pollcb");
+    }
+}
+
+/* APR_POLLRDHUP with apr_poll(), where its method honors it (skipped
+ * otherwise): the server's socket is returned readable without APR_POLLRDHUP
+ * after the client's data, and with it after the client shut down its writing
+ * side.
+ */
+static void poll_rdhup(abts_case *tc, void *data)
+{
+    apr_status_t rv;
+    apr_pollfd_t pfd;
+    apr_socket_t *cli, *srv;
+    apr_size_t len = 1;
+    apr_int32_t num;
+    int i;
+
+    if (!(apr_poll_method_options(apr_poll_method_get()) & APR_POLLRDHUP)) {
+        ABTS_NOT_IMPL(tc, "APR_POLLRDHUP not supported by apr_poll()");
+        return;
+    }
+    make_socket_pair(tc, &srv, &cli);
+
+    pfd.desc_type = APR_POLL_SOCKET;
+    pfd.desc.s = srv;
+    pfd.client_data = srv;
+    pfd.reqevents = APR_POLLIN | APR_POLLRDHUP;
+    pfd.rtnevents = 0;
+    num = 0;
+    rv = apr_poll(&pfd, 1, &num, 0);
+    ABTS_ASSERT(tc, "poll", rv == APR_SUCCESS || APR_STATUS_IS_TIMEUP(rv));
+    ABTS_INT_EQUAL(tc, 0, num);
+
+    /* Data only */
+    rv = apr_socket_send(cli, "x", &len);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    pfd.rtnevents = 0;
+    rv = apr_poll(&pfd, 1, &num, apr_time_from_msec(100));
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, num);
+    ABTS_ASSERT(tc, "readable after the data", pfd.rtnevents & APR_POLLIN);
+    ABTS_ASSERT(tc, "no RDHUP before the shutdown",
+                !(pfd.rtnevents & APR_POLLRDHUP));
+
+    /* Then the client's half-close, the data still unread: readable at once
+     * for the data, maybe before the shutdown arrived, so poll again a while
+     */
+    rv = apr_socket_shutdown(cli, APR_SHUTDOWN_WRITE);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    for (i = 0; i < 100; i++) {
+        pfd.rtnevents = 0;
+        rv = apr_poll(&pfd, 1, &num, apr_time_from_msec(100));
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        if (pfd.rtnevents & APR_POLLRDHUP) {
+            break;
+        }
+        apr_sleep(apr_time_from_msec(10));
+    }
+    ABTS_ASSERT(tc, "readable after the shutdown", pfd.rtnevents & APR_POLLIN);
+    ABTS_ASSERT(tc, "RDHUP after the shutdown",
+                pfd.rtnevents & APR_POLLRDHUP);
+
+    apr_socket_close(cli);
+    apr_socket_close(srv);
+}
 
 #define JUSTSLEEP_DELAY apr_time_from_msec(200)
 #if HAVE_EPOLL_WAIT_RELIABLE_TIMEOUT
@@ -1176,10 +1851,18 @@ abts_suite *testpoll(abts_suite *suite)
     abts_run_test(suite, timeout_pollin_pollcb, NULL);
     abts_run_test(suite, pollset_wakeup, NULL);
     abts_run_test(suite, pollcb_wakeup, NULL);
+    abts_run_test(suite, pollcb_oneshot, NULL);
+    abts_run_test(suite, pollset_oneshot, NULL);
+    abts_run_test(suite, pollset_edge, NULL);
+    abts_run_test(suite, pollset_oneshot_readd, NULL);
+    abts_run_test(suite, pollset_edge_oneshot, NULL);
 #if APR_HAS_THREADS
     abts_run_test(suite, pollset_threadsafe, NULL);
 #endif
     abts_run_test(suite, methods_options, NULL);
+    abts_run_test(suite, pollset_rdhup, NULL);
+    abts_run_test(suite, pollcb_rdhup, NULL);
+    abts_run_test(suite, poll_rdhup, NULL);
     abts_run_test(suite, close_all_sockets, NULL);
     abts_run_test(suite, pollset_default, NULL);
     abts_run_test(suite, pollcb_default, NULL);
