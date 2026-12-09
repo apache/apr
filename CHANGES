@@ -1,6 +1,8 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) Remove support for NetWare.  [Ivan Zhakov]
+
   *) apr_pools: Fix a data race: an allocator with a mutex, shared between
      threads, was read without the mutex (whether its free lists might
      hold a node that fits) while another thread could be writing it.

@@ -58,7 +58,7 @@ struct apr_other_child_rec_t {
     apr_os_file_t write_fd;
 };
 
-#if defined(WIN32) || defined(NETWARE)
+#if defined(WIN32)
 #define WSAHighByte 2
 #define WSALowByte 0
 #endif
