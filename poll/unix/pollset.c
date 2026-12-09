@@ -65,7 +65,7 @@ extern const apr_pollset_provider_t *apr_pollset_provider_poll;
 #endif
 extern const apr_pollset_provider_t *apr_pollset_provider_select;
 
-static const apr_pollset_provider_t *pollset_provider(apr_pollset_method_e method)
+const apr_pollset_provider_t *apr_pollset_provider(apr_pollset_method_e method)
 {
     const apr_pollset_provider_t *provider = NULL;
     switch (method) {
@@ -125,7 +125,7 @@ APR_DECLARE(apr_status_t) apr_pollset_create_ex(apr_pollset_t **ret_pollset,
     if (method == APR_POLLSET_DEFAULT)
         method = pollset_default_method;
     while (provider == NULL) {
-        provider = pollset_provider(method);
+        provider = apr_pollset_provider(method);
         if (!provider) {
             if ((flags & APR_POLLSET_NODEFAULT) == APR_POLLSET_NODEFAULT)
                 return APR_ENOTIMPL;
@@ -152,7 +152,7 @@ APR_DECLARE(apr_status_t) apr_pollset_create_ex(apr_pollset_t **ret_pollset,
         if (method == pollset_default_method) {
             return rv;
         }
-        provider = pollset_provider(pollset_default_method);
+        provider = apr_pollset_provider(pollset_default_method);
         if (!provider) {
             return APR_ENOTIMPL;
         }
@@ -202,11 +202,16 @@ APR_DECLARE(const char *) apr_poll_method_defname(void)
 {
     const apr_pollset_provider_t *provider = NULL;
 
-    provider = pollset_provider(pollset_default_method);
+    provider = apr_pollset_provider(apr_poll_method_default());
     if (provider)
         return provider->name;
     else
         return "unknown";
+}
+
+APR_DECLARE(apr_poll_method_e) apr_pollset_method_get(apr_pollset_t *pollset)
+{
+    return pollset->provider->method;
 }
 
 APR_DECLARE(apr_status_t) apr_pollset_create(apr_pollset_t **pollset,

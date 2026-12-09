@@ -349,13 +349,22 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
     return rv;
 }
 
+/* The reqevents honored (apr_poll_method_options()) */
+#ifdef EPOLLEXCLUSIVE
+#define EPOLL_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT | APR_POLLEXCL)
+#else
+#define EPOLL_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT)
+#endif
+
 static const apr_pollset_provider_t impl = {
     impl_pollset_create,
     impl_pollset_add,
     impl_pollset_remove,
     impl_pollset_poll,
     impl_pollset_cleanup,
-    "epoll"
+    "epoll",
+    APR_POLLSET_EPOLL,
+    EPOLL_OPTIONS
 };
 
 const apr_pollset_provider_t *const apr_pollset_provider_epoll = &impl;
@@ -507,7 +516,9 @@ static const apr_pollcb_provider_t impl_cb = {
     impl_pollcb_remove,
     impl_pollcb_poll,
     impl_pollcb_cleanup,
-    "epoll"
+    "epoll",
+    APR_POLLSET_EPOLL,
+    EPOLL_OPTIONS
 };
 
 const apr_pollcb_provider_t *const apr_pollcb_provider_epoll = &impl_cb;

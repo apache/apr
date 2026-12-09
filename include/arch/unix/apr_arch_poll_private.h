@@ -179,6 +179,9 @@ struct apr_pollset_provider_t {
     apr_status_t (*poll)(apr_pollset_t *, apr_interval_time_t, apr_int32_t *, const apr_pollfd_t **);
     apr_status_t (*cleanup)(apr_pollset_t *);
     const char *name;
+    apr_poll_method_e method;
+    /* The reqevents honored (apr_poll_method_options()) */
+    apr_int16_t options;
 };
 
 struct apr_pollcb_provider_t {
@@ -188,7 +191,13 @@ struct apr_pollcb_provider_t {
     apr_status_t (*poll)(apr_pollcb_t *, apr_interval_time_t, apr_pollcb_cb_t, void *);
     apr_status_t (*cleanup)(apr_pollcb_t *);
     const char *name;
+    apr_poll_method_e method;
+    /* The reqevents honored (apr_poll_method_options()) */
+    apr_int16_t options;
 };
+
+/* The pollset provider of a method, NULL if not available (pollset.c) */
+const apr_pollset_provider_t *apr_pollset_provider(apr_pollset_method_e method);
 
 /*
  * Private functions used for the implementation of both apr_pollcb_* and

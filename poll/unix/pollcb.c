@@ -246,3 +246,8 @@ APR_DECLARE(const char *) apr_pollcb_method_name(apr_pollcb_t *pollcb)
 {
     return pollcb->provider->name;
 }
+
+APR_DECLARE(apr_poll_method_e) apr_pollcb_method_get(apr_pollcb_t *pollcb)
+{
+    return pollcb->provider->method;
+}

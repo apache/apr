@@ -473,13 +473,18 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
     return rv;
 }
 
+/* The reqevents honored (apr_poll_method_options()) */
+#define POLL_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT)
+
 static const apr_pollset_provider_t impl = {
     impl_pollset_create,
     impl_pollset_add,
     impl_pollset_remove,
     impl_pollset_poll,
     NULL,
-    "poll"
+    "poll",
+    APR_POLLSET_POLL,
+    POLL_OPTIONS
 };
 
 const apr_pollset_provider_t *apr_pollset_provider_poll = &impl;
@@ -611,9 +616,70 @@ static const apr_pollcb_provider_t impl_cb = {
     impl_pollcb_remove,
     impl_pollcb_poll,
     NULL,
-    "poll"
+    "poll",
+    APR_POLLSET_POLL,
+    POLL_OPTIONS
 };
 
 const apr_pollcb_provider_t *apr_pollcb_provider_poll = &impl_cb;
 
 #endif /* HAVE_POLL */
+
+/* The apr_poll_method_*() getters, for every platform */
+
+#ifdef WIN32
+/* What apr_pollset_create_ex() and apr_pollcb_create_ex() resolve
+ * APR_POLLSET_DEFAULT to (WSAPoll() favored)
+ */
+#define POLL_DEFAULT_METHOD APR_POLLSET_POLL
+#else
+#define POLL_DEFAULT_METHOD POLLSET_DEFAULT_METHOD
+#endif
+
+APR_DECLARE(apr_poll_method_e) apr_poll_method_get(void)
+{
+#ifdef POLL_USES_POLL
+    return APR_POLLSET_POLL;
+#else
+    return APR_POLLSET_SELECT;
+#endif
+}
+
+APR_DECLARE(apr_poll_method_e) apr_poll_method_default(void)
+{
+    return POLL_DEFAULT_METHOD;
+}
+
+APR_DECLARE(const char *) apr_poll_method_name(apr_poll_method_e method)
+{
+    if (method == APR_POLLSET_DEFAULT) {
+        method = POLL_DEFAULT_METHOD;
+    }
+    switch (method) {
+    case APR_POLLSET_SELECT:
+        return "select";
+    case APR_POLLSET_KQUEUE:
+        return "kqueue";
+    case APR_POLLSET_PORT:
+        return "port";
+    case APR_POLLSET_EPOLL:
+        return "epoll";
+    case APR_POLLSET_POLL:
+        return "poll";
+    case APR_POLLSET_AIO_MSGQ:
+        return "asio";
+    default:
+        return "unknown";
+    }
+}
+
+APR_DECLARE(apr_int16_t) apr_poll_method_options(apr_poll_method_e method)
+{
+    const apr_pollset_provider_t *provider;
+
+    if (method == APR_POLLSET_DEFAULT) {
+        method = POLL_DEFAULT_METHOD;
+    }
+    provider = apr_pollset_provider(method);
+    return provider ? provider->options : 0;
+}

@@ -88,6 +88,10 @@ typedef enum {
     APR_POLLSET_AIO_MSGQ        /**< Poll uses z/OS asio method */
 } apr_pollset_method_e;
 
+/** Poll method (an alias of apr_pollset_method_e, for the methods of
+ * apr_pollset, apr_pollcb and apr_poll()) */
+typedef apr_pollset_method_e apr_poll_method_e;
+
 /** Used in apr_pollfd_t to determine what the apr_descriptor is */
 typedef enum {
     APR_NO_DESC,                /**< nothing here */
@@ -280,6 +284,19 @@ APR_DECLARE(apr_status_t) apr_pollset_poll(apr_pollset_t *pollset,
                                            const apr_pollfd_t **descriptors);
 
 /**
+ * Return a printable representation of the pollset method.
+ * @param pollset The pollset to use
+ */
+APR_DECLARE(const char *) apr_pollset_method_name(apr_pollset_t *pollset);
+
+/**
+ * Return the method used by a pollset: the one it was created with, or the
+ * default one it resolved or fell back to (never APR_POLLSET_DEFAULT).
+ * @param pollset The pollset
+ */
+APR_DECLARE(apr_poll_method_e) apr_pollset_method_get(apr_pollset_t *pollset);
+
+/**
  * Interrupt the blocked apr_pollset_poll() call.
  * @param pollset The pollset to use
  * @remark If the pollset was not created with APR_POLLSET_WAKEABLE the
@@ -296,7 +313,7 @@ APR_DECLARE(apr_status_t) apr_pollset_wakeup(apr_pollset_t *pollset);
  *                maximum, not a minimum.  If a descriptor is signalled, the
  *                function will return before this time.  If timeout is
  *                negative, the function will block until a descriptor is
- *                signalled or until apr_pollset_wakeup() has been called.
+ *                signalled.
  * @remark The number of descriptors signalled is returned in the third argument.
  *         This is a blocking call, and it will not return until either a
  *         descriptor has been signalled or the timeout has expired.
@@ -308,16 +325,42 @@ APR_DECLARE(apr_status_t) apr_poll(apr_pollfd_t *aprset, apr_int32_t numsock,
                                    apr_interval_time_t timeout);
 
 /**
- * Return a printable representation of the pollset method.
- * @param pollset The pollset to use
- */
-APR_DECLARE(const char *) apr_pollset_method_name(apr_pollset_t *pollset);
-
-/**
  * Return a printable representation of the default pollset method
  * (APR_POLLSET_DEFAULT).
  */
 APR_DECLARE(const char *) apr_poll_method_defname(void);
+
+/**
+ * Return the method used by apr_poll(): APR_POLLSET_POLL or
+ * APR_POLLSET_SELECT.
+ */
+APR_DECLARE(apr_poll_method_e) apr_poll_method_get(void);
+
+/**
+ * Return the default method of apr_pollset and apr_pollcb (what
+ * APR_POLLSET_DEFAULT resolves to).
+ */
+APR_DECLARE(apr_poll_method_e) apr_poll_method_default(void);
+
+/**
+ * Return a printable representation of a method, available or not on this
+ * platform (APR_POLLSET_DEFAULT: the default method's).
+ * @param method The method
+ * @remark apr_poll_method_defname() is
+ *         apr_poll_method_name(apr_poll_method_default()).
+ */
+APR_DECLARE(const char *) apr_poll_method_name(apr_poll_method_e method);
+
+/**
+ * Return the requested events (reqevents) that a method honors, for both
+ * its pollsets and pollcbs (APR_POLLSET_DEFAULT: the default method's), or
+ * zero if the method is not available on this platform.
+ * @param method The method
+ * @remark apr_pollset_add() and apr_pollcb_add() ignore the events not
+ *         honored by their method (e.g. APR_POLLPRI, APR_POLLEXCL).
+ * @remark For apr_poll(), use apr_poll_method_options(apr_poll_method_get()).
+ */
+APR_DECLARE(apr_int16_t) apr_poll_method_options(apr_poll_method_e method);
 
 /** Opaque structure used for pollcb API */
 typedef struct apr_pollcb_t apr_pollcb_t;
@@ -441,6 +484,13 @@ APR_DECLARE(apr_status_t) apr_pollcb_wakeup(apr_pollcb_t *pollcb);
  * @param pollcb The pollcb to use
  */
 APR_DECLARE(const char *) apr_pollcb_method_name(apr_pollcb_t *pollcb);
+
+/**
+ * Return the method used by a pollcb: the one it was created with, or the
+ * default one it resolved or fell back to (never APR_POLLSET_DEFAULT).
+ * @param pollcb The pollcb
+ */
+APR_DECLARE(apr_poll_method_e) apr_pollcb_method_get(apr_pollcb_t *pollcb);
 
 /** @} */
 

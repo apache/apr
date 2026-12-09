@@ -319,3 +319,8 @@ APR_DECLARE(const char *) apr_pollset_method_name(apr_pollset_t *pollset)
 {
     return "select";
 }
+
+APR_DECLARE(apr_poll_method_e) apr_pollset_method_get(apr_pollset_t *pollset)
+{
+    return APR_POLLSET_SELECT;
+}

@@ -871,6 +871,61 @@ static const apr_pollset_method_e pollset_methods[] = {
 #define NUM_POLLSET_METHODS \
     (sizeof(pollset_methods) / sizeof(pollset_methods[0]))
 
+/* The method of each pollset and pollcb created, its name and options (the
+ * same for pollsets and pollcbs).
+ */
+static void methods_options(abts_case *tc, void *data)
+{
+    apr_status_t rv;
+    apr_int16_t options;
+    apr_poll_method_e m;
+    int i, n = 0;
+
+    m = apr_poll_method_default();
+    ABTS_ASSERT(tc, "default resolved", m != APR_POLLSET_DEFAULT);
+    ABTS_STR_EQUAL(tc, apr_poll_method_defname(), apr_poll_method_name(m));
+    ABTS_STR_EQUAL(tc, apr_poll_method_name(m),
+                   apr_poll_method_name(APR_POLLSET_DEFAULT));
+    ABTS_INT_EQUAL(tc, apr_poll_method_options(m),
+                   apr_poll_method_options(APR_POLLSET_DEFAULT));
+    m = apr_poll_method_get();
+    ABTS_ASSERT(tc, "apr_poll()'s method",
+                m == APR_POLLSET_POLL || m == APR_POLLSET_SELECT);
+    options = apr_poll_method_options(m);
+    ABTS_ASSERT(tc, "apr_poll() polls IN and OUT",
+                (options & (APR_POLLIN | APR_POLLOUT))
+                == (APR_POLLIN | APR_POLLOUT));
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        apr_pollset_t *ps = NULL;
+        apr_pollcb_t *pcb = NULL;
+
+        m = pollset_methods[i];
+        options = apr_poll_method_options(m);
+        rv = apr_pollset_create_ex(&ps, 1, p, APR_POLLSET_NODEFAULT, m);
+        if (rv != APR_SUCCESS) {
+            continue;
+        }
+        n++;
+        ABTS_INT_EQUAL(tc, m, apr_pollset_method_get(ps));
+        ABTS_STR_EQUAL(tc, apr_pollset_method_name(ps),
+                       apr_poll_method_name(m));
+        ABTS_ASSERT(tc, "polls IN and OUT",
+                    (options & (APR_POLLIN | APR_POLLOUT))
+                    == (APR_POLLIN | APR_POLLOUT));
+        apr_pollset_destroy(ps);
+
+        rv = apr_pollcb_create_ex(&pcb, 1, p, APR_POLLSET_NODEFAULT, m);
+        if (rv != APR_SUCCESS) {
+            continue;
+        }
+        ABTS_INT_EQUAL(tc, m, apr_pollcb_method_get(pcb));
+        ABTS_STR_EQUAL(tc, apr_pollcb_method_name(pcb),
+                       apr_poll_method_name(m));
+    }
+    ABTS_ASSERT(tc, "some method available", n > 0);
+}
+
 #if APR_HAS_THREADS
 /* A connected pair of loopback TCP sockets, pollable on every platform
  * (files and pipes are not with !APR_FILES_AS_SOCKETS, e.g. Windows)
@@ -1124,6 +1179,7 @@ abts_suite *testpoll(abts_suite *suite)
 #if APR_HAS_THREADS
     abts_run_test(suite, pollset_threadsafe, NULL);
 #endif
+    abts_run_test(suite, methods_options, NULL);
     abts_run_test(suite, close_all_sockets, NULL);
     abts_run_test(suite, pollset_default, NULL);
     abts_run_test(suite, pollcb_default, NULL);
