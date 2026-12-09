@@ -2498,7 +2498,7 @@ static void pollset_threadsafe_remove_close(abts_case *tc, void *data)
 #endif
 
 /* The methods whose pollcb meets the contract documented in apr_poll.h.
- * The tests below run for each one available.
+ * The tests below run for each one built here.
  */
 static const apr_pollset_method_e pollcb_contract_methods[] = {
     APR_POLLSET_EPOLL, APR_POLLSET_KQUEUE, APR_POLLSET_PORT, APR_POLLSET_POLL,
@@ -6034,6 +6034,10 @@ abts_suite *testpoll(abts_suite *suite)
     for (i = 0; i < NUM_POLLCB_CONTRACT_METHODS; i++) {
         void *m = (void *)&pollcb_contract_methods[i];
 
+        /* A method not built here isn't one not implemented (no options) */
+        if (!apr_poll_method_options(pollcb_contract_methods[i])) {
+            continue;
+        }
         abts_run_test(suite, pollcb_remove_in_cb, m);
         abts_run_test(suite, pollcb_add_remove_in_cb, m);
         abts_run_test(suite, pollcb_slot_reuse_in_cb, m);
