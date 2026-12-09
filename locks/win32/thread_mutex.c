@@ -61,7 +61,7 @@ APR_DECLARE(apr_status_t) apr_thread_mutex_create(apr_thread_mutex_t **mutex,
     else {
 #if APR_HAS_UNICODE_FS
         /* Critical Sections are terrific, performance-wise, on NT.
-         * On Win9x, we cannot 'try' on a critical section, so we 
+         * On Win9x, we cannot 'try' on a critical section, so we
          * use a [slower] mutex object, instead.
          */
         IF_WIN_OS_IS_UNICODE {

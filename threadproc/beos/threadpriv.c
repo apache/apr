@@ -29,7 +29,7 @@ APR_DECLARE(apr_status_t) apr_threadkey_private_create(apr_threadkey_t **key,
     }
 
     (*key)->pool = pool;
-    	
+
 	acquire_sem(lock);
 	for ((*key)->key=0; (*key)->key < BEOS_MAX_DATAKEYS; (*key)->key++){
 		if (key_table[(*key)->key].assigned == 0){
@@ -37,7 +37,7 @@ APR_DECLARE(apr_status_t) apr_threadkey_private_create(apr_threadkey_t **key,
 			key_table[(*key)->key].destructor = dest;
 			release_sem(lock);
 			return APR_SUCCESS;
-		}				
+		}
 
 	}
 	release_sem(lock);
@@ -81,7 +81,7 @@ APR_DECLARE(apr_status_t) apr_threadkey_private_set(void *priv, apr_threadkey_t 
 	thread_id tid;
 	int i,index = 0, ret = 0;
 
-	tid = find_thread(NULL);	
+	tid = find_thread(NULL);
 	for (i=0; i < BEOS_MAX_DATAKEYS; i++){
 		if (beos_data[i]->data){
 			if (beos_data[i]->td == tid){index = i;}
@@ -165,7 +165,7 @@ APR_DECLARE(apr_status_t) apr_os_threadkey_get(apr_os_threadkey_t *thekey, apr_t
     return APR_SUCCESS;
 }
 
-APR_DECLARE(apr_status_t) apr_os_threadkey_put(apr_threadkey_t **key, 
+APR_DECLARE(apr_status_t) apr_os_threadkey_put(apr_threadkey_t **key,
                                                apr_os_threadkey_t *thekey, apr_pool_t *pool)
 {
     if (pool == NULL) {

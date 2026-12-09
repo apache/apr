@@ -36,7 +36,7 @@ static void alloc_bytes(abts_case *tc, void *data)
 {
     int i;
     char *alloc;
-    
+
     alloc = apr_palloc(pmain, ALLOC_BYTES);
     ABTS_PTR_NOTNULL(tc, alloc);
 
@@ -54,7 +54,7 @@ static void calloc_bytes(abts_case *tc, void *data)
 {
     int i;
     char *alloc;
-    
+
     alloc = apr_pcalloc(pmain, ALLOC_BYTES);
     ABTS_PTR_NOTNULL(tc, alloc);
 
@@ -115,7 +115,7 @@ static void test_cleanups(abts_case *tc, void *data)
                                   success_cleanup);
         apr_pool_cleanup_register(pchild, checker_data, checker_cleanup,
                                   success_cleanup);
-        apr_pool_cleanup_register(pchild, NULL, checker_cleanup, 
+        apr_pool_cleanup_register(pchild, NULL, checker_cleanup,
                                   success_cleanup);
 
         rv = apr_pool_cleanup_run(p, NULL, success_cleanup);

@@ -25,10 +25,10 @@
 #endif
 
 /* MAX_SEGMENT_SIZE is the maximum amount of data that will be sent to a client
- * in one call of TransmitFile. This number must be small enough to give the 
+ * in one call of TransmitFile. This number must be small enough to give the
  * slowest client time to receive the data before the socket timeout triggers.
  * The same problem can exist with apr_socket_send(). In that case, we rely on
- * the application to adjust socket timeouts and max send segment 
+ * the application to adjust socket timeouts and max send segment
  * sizes appropriately.
  * For example, Apache will in most cases call apr_socket_send() with less
  * than 8193 bytes.
@@ -66,7 +66,7 @@ APR_DECLARE(apr_status_t) apr_socket_send(apr_socket_t *sock, const char *buf,
 
 
 APR_DECLARE(apr_status_t) apr_socket_recv(apr_socket_t *sock, char *buf,
-                                          apr_size_t *len) 
+                                          apr_size_t *len)
 {
     apr_ssize_t rv;
     WSABUF wsaData;
@@ -150,13 +150,13 @@ APR_DECLARE(apr_status_t) apr_socket_sendv(apr_socket_t *sock,
 
 APR_DECLARE(apr_status_t) apr_socket_sendto(apr_socket_t *sock,
                                             apr_sockaddr_t *where,
-                                            apr_int32_t flags, const char *buf, 
+                                            apr_int32_t flags, const char *buf,
                                             apr_size_t *len)
 {
     apr_ssize_t rv;
 
-    rv = sendto(sock->socketdes, buf, (int)*len, flags, 
-                (const struct sockaddr*)&where->sa, 
+    rv = sendto(sock->socketdes, buf, (int)*len, flags,
+                (const struct sockaddr*)&where->sa,
                 where->salen);
     if (rv == SOCKET_ERROR) {
         *len = 0;
@@ -168,23 +168,23 @@ APR_DECLARE(apr_status_t) apr_socket_sendto(apr_socket_t *sock,
 }
 
 
-APR_DECLARE(apr_status_t) apr_socket_recvfrom(apr_sockaddr_t *from, 
+APR_DECLARE(apr_status_t) apr_socket_recvfrom(apr_sockaddr_t *from,
                                               apr_socket_t *sock,
-                                              apr_int32_t flags, 
+                                              apr_int32_t flags,
                                               char *buf, apr_size_t *len)
 {
     apr_ssize_t rv;
 
     from->salen = sizeof(from->sa);
 
-    rv = recvfrom(sock->socketdes, buf, (int)*len, flags, 
+    rv = recvfrom(sock->socketdes, buf, (int)*len, flags,
                   (struct sockaddr*)&from->sa, &from->salen);
     if (rv == SOCKET_ERROR) {
         (*len) = 0;
         return apr_get_netos_error();
     }
 
-    apr_sockaddr_vars_set(from, from->sa.sin.sin_family, 
+    apr_sockaddr_vars_set(from, from->sa.sin.sin_family,
                           ntohs(from->sa.sin.sin_port));
 
     (*len) = rv;
@@ -196,8 +196,8 @@ APR_DECLARE(apr_status_t) apr_socket_recvfrom(apr_sockaddr_t *from,
 
 
 #if APR_HAS_SENDFILE
-static apr_status_t collapse_iovec(char **off, apr_size_t *len, 
-                                   struct iovec *iovec, int numvec, 
+static apr_status_t collapse_iovec(char **off, apr_size_t *len,
+                                   struct iovec *iovec, int numvec,
                                    char *buf, apr_size_t buflen)
 {
     if (numvec == 1) {
@@ -227,9 +227,9 @@ static apr_status_t collapse_iovec(char **off, apr_size_t *len,
 
 
 /*
- * apr_status_t apr_socket_sendfile(apr_socket_t *, apr_file_t *, apr_hdtr_t *, 
+ * apr_status_t apr_socket_sendfile(apr_socket_t *, apr_file_t *, apr_hdtr_t *,
  *                                 apr_off_t *, apr_size_t *, apr_int32_t flags)
- *    Send a file from an open file descriptor to a socket, along with 
+ *    Send a file from an open file descriptor to a socket, along with
  *    optional headers and trailers
  * arg 1) The socket to which we're writing
  * arg 2) The open file from which to read
@@ -238,12 +238,12 @@ static apr_status_t collapse_iovec(char **off, apr_size_t *len,
  * arg 5) Number of bytes to send out of the file
  * arg 6) APR flags that are mapped to OS specific flags
  */
-APR_DECLARE(apr_status_t) apr_socket_sendfile(apr_socket_t *sock, 
+APR_DECLARE(apr_status_t) apr_socket_sendfile(apr_socket_t *sock,
                                               apr_file_t *file,
                                               apr_hdtr_t *hdtr,
                                               apr_off_t *offset,
                                               apr_size_t *len,
-                                              apr_int32_t flags) 
+                                              apr_int32_t flags)
 {
     apr_status_t status = APR_SUCCESS;
     apr_status_t rv;
@@ -267,7 +267,7 @@ APR_DECLARE(apr_status_t) apr_socket_sendfile(apr_socket_t *sock,
     /* Handle the goofy case of sending headers/trailers and a zero byte file */
     if (!bytes_to_send && hdtr) {
         if (hdtr->numheaders) {
-            rv = apr_socket_sendv(sock, hdtr->headers, hdtr->numheaders, 
+            rv = apr_socket_sendv(sock, hdtr->headers, hdtr->numheaders,
                                   &nbytes);
             if (rv != APR_SUCCESS)
                 return rv;
@@ -290,8 +290,8 @@ APR_DECLARE(apr_status_t) apr_socket_sendfile(apr_socket_t *sock,
         apr_size_t head_length = tfb.HeadLength;
         ptfb = &tfb;
         nbytes = 0;
-        rv = collapse_iovec((char **)&ptfb->Head, &head_length, 
-                            hdtr->headers, hdtr->numheaders, 
+        rv = collapse_iovec((char **)&ptfb->Head, &head_length,
+                            hdtr->headers, hdtr->numheaders,
                             hdtrbuf, sizeof(hdtrbuf));
 
         tfb.HeadLength = (DWORD)head_length;
@@ -349,7 +349,7 @@ APR_DECLARE(apr_status_t) apr_socket_sendfile(apr_socket_t *sock,
         sock->overlapped->Offset = (DWORD)(curoff);
 #if APR_HAS_LARGE_FILES
         sock->overlapped->OffsetHigh = (DWORD)(curoff >> 32);
-#endif  
+#endif
         /* XXX BoundsChecker claims dwFlags must not be zero. */
         rv = TransmitFile(sock->socketdes,  /* socket */
                           file->filehand, /* open file descriptor of the file to be sent */
@@ -361,10 +361,10 @@ APR_DECLARE(apr_status_t) apr_socket_sendfile(apr_socket_t *sock,
         if (!rv) {
             status = apr_get_netos_error();
             if ((status == APR_FROM_OS_ERROR(ERROR_IO_PENDING)) ||
-                (status == APR_FROM_OS_ERROR(WSA_IO_PENDING))) 
+                (status == APR_FROM_OS_ERROR(WSA_IO_PENDING)))
             {
-                rv = WaitForSingleObject(sock->overlapped->hEvent, 
-                                         (DWORD)(sock->timeout >= 0 
+                rv = WaitForSingleObject(sock->overlapped->hEvent,
+                                         (DWORD)(sock->timeout >= 0
                                                  ? sock->timeout_ms : INFINITE));
                 if (rv == WAIT_OBJECT_0) {
                     status = APR_SUCCESS;
@@ -423,10 +423,10 @@ APR_DECLARE(apr_status_t) apr_socket_sendfile(apr_socket_t *sock,
             *len += nbytes;
         }
 
-    
+
         /* Mark the socket as disconnected, but do not close it.
          * Note: The application must have stored the socket prior to making
-         * the call to apr_socket_sendfile in order to either reuse it 
+         * the call to apr_socket_sendfile in order to either reuse it
          * or close it.
          */
         if (disconnected) {

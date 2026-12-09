@@ -93,7 +93,7 @@ static void test_file_close(abts_case *tc, void *data)
     ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
     thefile = NULL;
 }
-   
+
 static void test_file_open(abts_case *tc, void *data)
 {
     apr_status_t rv;
@@ -110,7 +110,7 @@ static void test_file_open(abts_case *tc, void *data)
     ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
     ABTS_PTR_NOTNULL(tc, thefile);
 }
-   
+
 static void test_get_filesize(abts_case *tc, void *data)
 {
     apr_status_t rv;
@@ -221,7 +221,7 @@ static void test_mmap_delete(abts_case *tc, void *data)
         ABTS_SKIP(tc, data, "MMap not open, skipping mmap delete.");
         return;
     }
-        
+
     rv = apr_mmap_delete(themmap);
 
     if (APR_SUCCESS != rv) {
@@ -243,7 +243,7 @@ static void test_mmap_offset(abts_case *tc, void *data)
     if (!themmap) {
         ABTS_SKIP(tc, data, "MMap not open, skipping mmap offset.");
         return;
-    }    
+    }
 
     rv = apr_mmap_offset(&addr, themmap, 5);
 
@@ -265,7 +265,7 @@ abts_suite *testmmap(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
 
-#if APR_HAS_MMAP    
+#if APR_HAS_MMAP
     apr_size_t i;
     apr_pool_create(&ptest, p);
     for (i = 0; test_set[i].filename; ++i) {

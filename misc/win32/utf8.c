@@ -27,10 +27,10 @@
  * used as the actual storage conventions by that archicture, these functions
  * exist to transform or validate UCS2 strings into APR's 'char' type
  * convention.  It is left up to the operating system to determine the
- * validitity of the string, e.g. normative forms, in the context of 
- * its native language support.  Other file systems which support filename 
+ * validitity of the string, e.g. normative forms, in the context of
+ * its native language support.  Other file systems which support filename
  * characters of 0x80-0xff but have no explicit requirement for Unicode
- * will find this function useful only for validating the character sequences 
+ * will find this function useful only for validating the character sequences
  * and rejecting poorly encoded UTF8 sequences.
  *
  * Len UCS-4 range (hex) UTF-8 octet sequence (binary)
@@ -41,15 +41,15 @@
  *     00200000-03FFFFFF 111110XX 10XXXxxx 10xxxxxx 10xxxxxx 10xxxxxx
  *     04000000-7FFFFFFF 1111110X 10XXXXxx 10xxxxxx 10xxxxxx 10xxxxxx 10xxxxxx
  *
- * One of the X bits must be 1 to avoid overlong representation of ucs2 values. 
+ * One of the X bits must be 1 to avoid overlong representation of ucs2 values.
  *
  * For conversion into ucs2, the 4th form is limited in range to 0010 FFFF,
  * and the final two forms are used only by full ucs4, per RFC 3629;
  *
- *   "Pairs of UCS-2 values between D800 and DFFF (surrogate pairs in 
- *   Unicode parlance), being actually UCS-4 characters transformed 
- *   through UTF-16, need special treatment: the UTF-16 transformation 
- *   must be undone, yielding a UCS-4 character that is then transformed 
+ *   "Pairs of UCS-2 values between D800 and DFFF (surrogate pairs in
+ *   Unicode parlance), being actually UCS-4 characters transformed
+ *   through UTF-16, need special treatment: the UTF-16 transformation
+ *   must be undone, yielding a UCS-4 character that is then transformed
  *   as above."
  *
  * From RFC2781 UTF-16: the compressed ISO 10646 encoding bitmask
@@ -68,16 +68,16 @@
  *  apr_conv_ucs2_to_utf8 out words:sizeof(in) / 2 <= Req <= sizeof(in) * 3 / 2
  */
 
-APR_DECLARE(apr_status_t) apr_conv_utf8_to_ucs2(const char *in, 
+APR_DECLARE(apr_status_t) apr_conv_utf8_to_ucs2(const char *in,
                                                 apr_size_t *inbytes,
-                                                apr_wchar_t *out, 
+                                                apr_wchar_t *out,
                                                 apr_size_t *outwords)
 {
     apr_int64_t newch, mask;
     apr_size_t expect, eating;
     int ch;
-    
-    while (*inbytes && *outwords) 
+
+    while (*inbytes && *outwords)
     {
         ch = (unsigned char)(*in++);
         if (!(ch & 0200)) {
@@ -89,7 +89,7 @@ APR_DECLARE(apr_status_t) apr_conv_utf8_to_ucs2(const char *in,
         }
         else
         {
-            if ((ch & 0300) != 0300) { 
+            if ((ch & 0300) != 0300) {
                 /* Multibyte Continuation is out of place
                  */
                 return APR_EINVAL;
@@ -143,7 +143,7 @@ APR_DECLARE(apr_status_t) apr_conv_utf8_to_ucs2(const char *in,
                 /* Where the boolean (expect > 2) is true, we will need
                  * an extra word for the output.
                  */
-                if (*outwords < (apr_size_t)(expect > 2) + 1) 
+                if (*outwords < (apr_size_t)(expect > 2) + 1)
                     break; /* buffer full */
                 while (expect--)
                 {
@@ -158,17 +158,17 @@ APR_DECLARE(apr_status_t) apr_conv_utf8_to_ucs2(const char *in,
                  *
                  * now we need to fold to ucs-2
                  */
-                if (newch < 0x10000) 
+                if (newch < 0x10000)
                 {
                     --*outwords;
                     *(out++) = (apr_wchar_t) newch;
                 }
-                else 
+                else
                 {
                     *outwords -= 2;
                     newch -= 0x10000;
                     *(out++) = (apr_wchar_t) (0xD800 | (newch >> 10));
-                    *(out++) = (apr_wchar_t) (0xDC00 | (newch & 0x03FF));                    
+                    *(out++) = (apr_wchar_t) (0xDC00 | (newch & 0x03FF));
                 }
             }
         }
@@ -179,17 +179,17 @@ APR_DECLARE(apr_status_t) apr_conv_utf8_to_ucs2(const char *in,
     return APR_SUCCESS;
 }
 
-APR_DECLARE(apr_status_t) apr_conv_ucs2_to_utf8(const apr_wchar_t *in, 
+APR_DECLARE(apr_status_t) apr_conv_ucs2_to_utf8(const apr_wchar_t *in,
                                                 apr_size_t *inwords,
-                                                char *out, 
+                                                char *out,
                                                 apr_size_t *outbytes)
 {
     apr_int64_t newch, require;
     apr_size_t need;
     char *invout;
     int ch;
-    
-    while (*inwords && *outbytes) 
+
+    while (*inwords && *outbytes)
     {
         ch = (unsigned short)(*in++);
         if (ch < 0x80)
@@ -198,7 +198,7 @@ APR_DECLARE(apr_status_t) apr_conv_ucs2_to_utf8(const apr_wchar_t *in,
             --*outbytes;
             *(out++) = (unsigned char) ch;
         }
-        else 
+        else
         {
             if ((ch & 0xFC00) == 0xDC00) {
                 /* Invalid Leading ucs-2 Multiword Continuation Character
@@ -255,5 +255,5 @@ APR_DECLARE(apr_status_t) apr_conv_ucs2_to_utf8(const apr_wchar_t *in,
     /* Buffer full 'errors' aren't errors, the client must inspect both
      * the inwords and outbytes values
      */
-    return APR_SUCCESS;    
+    return APR_SUCCESS;
 }

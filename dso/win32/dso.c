@@ -51,7 +51,7 @@ static apr_status_t dso_cleanup(void *thedso)
     return APR_SUCCESS;
 }
 
-APR_DECLARE(apr_status_t) apr_dso_load(struct apr_dso_handle_t **res_handle, 
+APR_DECLARE(apr_status_t) apr_dso_load(struct apr_dso_handle_t **res_handle,
                                        const char *path, apr_pool_t *ctx)
 {
     HINSTANCE os_handle;
@@ -61,10 +61,10 @@ APR_DECLARE(apr_status_t) apr_dso_load(struct apr_dso_handle_t **res_handle,
 #endif
 
 #if APR_HAS_UNICODE_FS
-    IF_WIN_OS_IS_UNICODE 
+    IF_WIN_OS_IS_UNICODE
     {
         apr_wchar_t wpath[APR_PATH_MAX];
-        if ((rv = utf8_to_unicode_path(wpath, sizeof(wpath) 
+        if ((rv = utf8_to_unicode_path(wpath, sizeof(wpath)
                                             / sizeof(apr_wchar_t), path))
                 != APR_SUCCESS) {
             *res_handle = apr_pcalloc(ctx, sizeof(**res_handle));
@@ -97,7 +97,7 @@ APR_DECLARE(apr_status_t) apr_dso_load(struct apr_dso_handle_t **res_handle,
         apr_cpystrn(fspec, path, sizeof(fspec));
         while ((p = strchr(p, '/')) != NULL)
             *p = '\\';
-        
+
         /* Prevent ugly popups from killing our app */
         em = SetErrorMode(SEM_FAILCRITICALERRORS);
         os_handle = LoadLibraryEx(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
@@ -125,14 +125,14 @@ APR_DECLARE(apr_status_t) apr_dso_load(struct apr_dso_handle_t **res_handle,
 
     return APR_SUCCESS;
 }
-    
+
 APR_DECLARE(apr_status_t) apr_dso_unload(struct apr_dso_handle_t *handle)
 {
     return apr_pool_cleanup_run(handle->cont, handle, dso_cleanup);
 }
 
-APR_DECLARE(apr_status_t) apr_dso_sym(apr_dso_handle_sym_t *ressym, 
-                         struct apr_dso_handle_t *handle, 
+APR_DECLARE(apr_status_t) apr_dso_sym(apr_dso_handle_sym_t *ressym,
+                         struct apr_dso_handle_t *handle,
                          const char *symname)
 {
 #ifdef _WIN32_WCE

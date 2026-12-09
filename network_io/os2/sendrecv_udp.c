@@ -23,7 +23,7 @@
 #include <sys/time.h>
 
 
-APR_DECLARE(apr_status_t) apr_socket_sendto(apr_socket_t *sock, 
+APR_DECLARE(apr_status_t) apr_socket_sendto(apr_socket_t *sock,
                                             apr_sockaddr_t *where,
                                             apr_int32_t flags, const char *buf,
                                             apr_size_t *len)
@@ -32,7 +32,7 @@ APR_DECLARE(apr_status_t) apr_socket_sendto(apr_socket_t *sock,
     int serrno;
 
     do {
-        rv = sendto(sock->socketdes, buf, (*len), flags, 
+        rv = sendto(sock->socketdes, buf, (*len), flags,
                     (struct sockaddr*)&where->sa,
                     where->salen);
     } while (rv == -1 && (serrno = sock_errno()) == EINTR);
@@ -72,7 +72,7 @@ APR_DECLARE(apr_status_t) apr_socket_recvfrom(apr_sockaddr_t *from,
     int serrno;
 
     do {
-        rv = recvfrom(sock->socketdes, buf, (*len), flags, 
+        rv = recvfrom(sock->socketdes, buf, (*len), flags,
                       (struct sockaddr*)&from->sa, &from->salen);
     } while (rv == -1 && (serrno = sock_errno()) == EINTR);
 
