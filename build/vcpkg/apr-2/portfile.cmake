@@ -3,13 +3,19 @@ set(VERSION 2.0.0)
 # Modify REF to latest commit id from https://github.com/apache/apr
 # Update SHA512 with actual SHA512
 #
-vcpkg_from_github(
-    OUT_SOURCE_PATH SOURCE_PATH
-    REPO apache/apr
-    REF 6445e8804008922f8018aa238aa4d6bba608c49a
-    SHA512 0
-    HEAD_REF trunk
-)
+# APR_VCPKG_SOURCE, when set (and kept by VCPKG_KEEP_ENV_VARS), is a source
+# tree to build rather than a download, e.g. the CI's checkout
+if(DEFINED ENV{APR_VCPKG_SOURCE})
+    file(TO_CMAKE_PATH "$ENV{APR_VCPKG_SOURCE}" SOURCE_PATH)
+else()
+    vcpkg_from_github(
+        OUT_SOURCE_PATH SOURCE_PATH
+        REPO apache/apr
+        REF 6445e8804008922f8018aa238aa4d6bba608c49a
+        SHA512 0
+        HEAD_REF trunk
+    )
+endif()
 
 if (VCPKG_TARGET_IS_WINDOWS)
     vcpkg_check_features(OUT_FEATURE_OPTIONS FEATURE_OPTIONS

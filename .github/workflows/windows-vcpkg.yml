@@ -29,6 +29,10 @@ jobs:
 
     env: 
       VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
+      # Build the commit checked out, not trunk's head downloaded from the
+      # GitHub API (unauthenticated, rate-limited)
+      APR_VCPKG_SOURCE: ${{ github.workspace }}
+      VCPKG_KEEP_ENV_VARS: APR_VCPKG_SOURCE
 
     steps:
     - name: Export GitHub Actions cache environment variables
