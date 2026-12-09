@@ -278,6 +278,12 @@ static void test_dec64(abts_case *tc, void *data)
     rv = apr_atomic_dec64(&y64);
     ABTS_ULLONG_EQUAL(tc, 0, y64);
     ABTS_ASSERT(tc, "atomic_dec didn't returned zero when it should", rv == 0);
+
+    /* A non-zero new value whose low 32 bits are zero */
+    apr_atomic_set64(&y64, APR_UINT64_C(0x100000001));
+    rv = apr_atomic_dec64(&y64);
+    ABTS_ULLONG_EQUAL(tc, APR_UINT64_C(0x100000000), y64);
+    ABTS_ASSERT(tc, "atomic_dec returned zero for 0x100000000", rv != 0);
 }
 
 static void test_xchg64(abts_case *tc, void *data)

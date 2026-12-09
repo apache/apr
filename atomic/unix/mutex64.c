@@ -115,7 +115,10 @@ APR_DECLARE(void) apr_atomic_set64(volatile apr_uint64_t *mem, apr_uint64_t val)
     MUTEX_UNLOCK(mutex);
 }
 
-APR_DECLARE(apr_uint64_t) apr_atomic_add64(volatile apr_uint64_t *mem, apr_uint64_t val)
+/* With an inlined body, rather than calling (maybe interposed) exported
+ * functions
+ */
+static APR_INLINE apr_uint64_t atomic_add64(volatile apr_uint64_t *mem, apr_uint64_t val)
 {
     apr_uint64_t old_value;
     DECLARE_MUTEX_LOCKED(mutex, mem);
@@ -128,6 +131,11 @@ APR_DECLARE(apr_uint64_t) apr_atomic_add64(volatile apr_uint64_t *mem, apr_uint6
     return old_value;
 }
 
+APR_DECLARE(apr_uint64_t) apr_atomic_add64(volatile apr_uint64_t *mem, apr_uint64_t val)
+{
+    return atomic_add64(mem, val);
+}
+
 APR_DECLARE(void) apr_atomic_sub64(volatile apr_uint64_t *mem, apr_uint64_t val)
 {
     DECLARE_MUTEX_LOCKED(mutex, mem);
@@ -137,7 +145,7 @@ APR_DECLARE(void) apr_atomic_sub64(volatile apr_uint64_t *mem, apr_uint64_t val)
 
 APR_DECLARE(apr_uint64_t) apr_atomic_inc64(volatile apr_uint64_t *mem)
 {
-    return apr_atomic_add64(mem, 1);
+    return atomic_add64(mem, 1);
 }
 
 APR_DECLARE(int) apr_atomic_dec64(volatile apr_uint64_t *mem)
@@ -150,7 +158,8 @@ APR_DECLARE(int) apr_atomic_dec64(volatile apr_uint64_t *mem)
 
     MUTEX_UNLOCK(mutex);
 
-    return new;
+    /* Whether the new value is non-zero, not the value truncated to int */
+    return new != 0;
 }
 
 APR_DECLARE(apr_uint64_t) apr_atomic_cas64(volatile apr_uint64_t *mem, apr_uint64_t with,

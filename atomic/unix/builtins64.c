@@ -79,10 +79,11 @@ APR_DECLARE(apr_uint64_t) apr_atomic_inc64(volatile apr_uint64_t *mem)
 
 APR_DECLARE(int) apr_atomic_dec64(volatile apr_uint64_t *mem)
 {
+    /* Whether the new value is non-zero, not the value truncated to int */
 #if HAVE__ATOMIC_BUILTINS
-    return __atomic_sub_fetch(mem, 1, __ATOMIC_SEQ_CST);
+    return __atomic_sub_fetch(mem, 1, __ATOMIC_SEQ_CST) != 0;
 #else
-    return __sync_sub_and_fetch(mem, 1);
+    return __sync_sub_and_fetch(mem, 1) != 0;
 #endif
 }
 
