@@ -272,12 +272,16 @@ APR_DECLARE(apr_status_t) apr_shm_create(apr_shm_t **m,
 
     /* Name-based shared memory */
     else {
+#if APR_USE_SHMEM_MMAP_SHM
+        const char *shm_name;
+#endif
+
         new_m = apr_palloc(pool, sizeof(apr_shm_t));
         new_m->pool = pool;
         new_m->reqsize = reqsize;
         new_m->filename = apr_pstrdup(pool, filename);
 #if APR_USE_SHMEM_MMAP_SHM
-        const char *shm_name = make_shm_open_safe_name(filename, pool);
+        shm_name = make_shm_open_safe_name(filename, pool);
 #endif
 #if APR_USE_SHMEM_MMAP_TMP || APR_USE_SHMEM_MMAP_SHM
         new_m->realsize = reqsize +
@@ -545,12 +549,15 @@ APR_DECLARE(apr_status_t) apr_shm_attach(apr_shm_t **m,
         int tmpfd;
         apr_file_t *file;   /* file where metadata is stored */
         apr_size_t nbytes;
+#if APR_USE_SHMEM_MMAP_SHM
+        const char *shm_name;
+#endif
 
         new_m = apr_palloc(pool, sizeof(apr_shm_t));
         new_m->pool = pool;
         new_m->filename = apr_pstrdup(pool, filename);
 #if APR_USE_SHMEM_MMAP_SHM
-        const char *shm_name = make_shm_open_safe_name(filename, pool);
+        shm_name = make_shm_open_safe_name(filename, pool);
 
         tmpfd = shm_open(shm_name, O_RDWR, 0600);
         if (tmpfd == -1) {
