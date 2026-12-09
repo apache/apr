@@ -14,8 +14,12 @@
  * limitations under the License.
  */
 
-#ifdef WIN32
-/* POSIX defines 1024 for the FD_SETSIZE */
+#if defined(WIN32) && !defined(FD_SETSIZE)
+/* POSIX defines 1024 for the FD_SETSIZE.  A build can define another (e.g.
+ * -DFD_SETSIZE=4096), the limit of apr_poll() and of the select method's
+ * sets, which take FD_SETSIZE sockets each (apr_poll() puts three on the
+ * stack).
+ */
 #define FD_SETSIZE 1024
 #endif
 
@@ -93,6 +97,12 @@ APR_DECLARE(apr_status_t) apr_poll(apr_pollfd_t *aprset, int num,
             apr_sleep(timeout);
         }
         return APR_TIMEUP;
+    }
+
+    /* FD_SET() silently ignores the sockets beyond FD_SETSIZE */
+    if (num > FD_SETSIZE) {
+        *nsds = 0;
+        return APR_EINVAL;
     }
 #endif
 

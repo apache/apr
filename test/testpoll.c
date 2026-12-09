@@ -14,6 +14,11 @@
  * limitations under the License.
  */
 
+#if defined(WIN32) && !defined(FD_SETSIZE)
+/* As poll/unix/select.c, for the limit of apr_poll() */
+#define FD_SETSIZE 1024
+#endif
+
 #include "testutil.h"
 #include "apr_strings.h"
 #include "apr_atomic.h"
@@ -2162,6 +2167,37 @@ static void connect_failed(abts_case *tc, void *data)
 
     apr_socket_close(bound);
 }
+
+#ifdef WIN32
+/* apr_poll() refuses more than FD_SETSIZE sockets */
+static void apr_poll_too_many(abts_case *tc, void *data)
+{
+    apr_pool_t *sp;
+    apr_pollfd_t *pfds;
+    apr_int32_t num;
+    apr_status_t rv;
+    int i;
+
+    apr_pool_create(&sp, p);
+    pfds = apr_pcalloc(sp, (FD_SETSIZE + 1) * sizeof(*pfds));
+    for (i = 0; i <= FD_SETSIZE; i++) {
+        rv = apr_socket_create(&pfds[i].desc.s, APR_INET, SOCK_DGRAM, 0, sp);
+        APR_ASSERT_SUCCESS(tc, "create a socket", rv);
+        pfds[i].desc_type = APR_POLL_SOCKET;
+        pfds[i].reqevents = APR_POLLIN;
+    }
+
+    num = -1;
+    rv = apr_poll(pfds, FD_SETSIZE + 1, &num, 0);
+    ABTS_INT_EQUAL(tc, APR_EINVAL, rv);
+    ABTS_INT_EQUAL(tc, 0, num);
+
+    rv = apr_poll(pfds, FD_SETSIZE, &num, 0);
+    ABTS_INT_EQUAL(tc, APR_TIMEUP, rv);
+
+    apr_pool_destroy(sp);
+}
+#endif
 
 static void pollset_exclusive(abts_case *tc, void *data)
 {
@@ -6030,6 +6066,9 @@ abts_suite *testpoll(abts_suite *suite)
 #endif
     abts_run_test(suite, methods_options, NULL);
     abts_run_test(suite, connect_failed, NULL);
+#ifdef WIN32
+    abts_run_test(suite, apr_poll_too_many, NULL);
+#endif
     abts_run_test(suite, pollset_rdhup, NULL);
     abts_run_test(suite, pollcb_rdhup, NULL);
     abts_run_test(suite, poll_rdhup, NULL);
