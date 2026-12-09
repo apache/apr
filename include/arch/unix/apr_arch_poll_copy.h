@@ -17,17 +17,18 @@
 #ifndef APR_ARCH_POLL_COPY_H
 #define APR_ARCH_POLL_COPY_H
 
-/* The callbacks of a pollcb that polls a copy of its set (poll, select),
- * included by those methods only.  The functions are static here rather
- * than in a C file of their own, so that they need no export and can be
- * inlined: each method's file that includes this one has its own copy.
+/* The callbacks of the pollcbs that poll a copy of their set (poll, select)
+ * or keep an element per descriptor (AFD).  Only these methods include this
+ * file.  Its functions are static, so they need no export and can be
+ * inlined, and each method's file has its own copy.
  *
  * The ready descriptors are collected under the set's lock, each with its
- * index in the set and the stamp of its add, then called back without the
- * lock.  A result is still valid if the set holds that stamp.  The thread
- * calling back marks the descriptor being called back, so that a remove from
- * another thread waits for that callback, and a re-add by the callback
- * itself is removed again after it.
+ * index and the stamp of its add.  The index is in the set, or in the batch
+ * for AFD.  They are then called back without the lock.  A result is still
+ * valid if the set holds its stamp.  The thread calling back marks the
+ * descriptor it calls back.  A remove from another thread then waits for
+ * that callback, and a re-add by the callback itself is removed again after
+ * it.
  *
  * The caller holds the set's lock for every function here but
  * pollcb_copy_init().
@@ -51,7 +52,9 @@ typedef apr_os_thread_t pollcb_thread_id_t;
 /* A ready descriptor collected by apr_pollcb_poll(), to be called back */
 typedef struct {
     apr_uint64_t arm_seq;       /* its stamp in the set then */
-    apr_uint32_t k;             /* its index in the set then */
+    apr_uint32_t k;             /* its index in the set then, in the batch
+                                 * for AFD
+                                 */
     apr_int16_t rtnevents;
 } pollcb_copy_result_t;
 

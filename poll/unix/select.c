@@ -543,7 +543,7 @@ typedef struct {
  */
 static apr_status_t select_set_poll(select_set_t *set,
                                     apr_interval_time_t timeout,
-                                    apr_time_t deadline, int copy,
+                                    apr_interval_time_t deadline, int copy,
                                     select_set_ready_t *r)
 {
     apr_uint32_t nremovals = 0;
@@ -737,7 +737,7 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
 {
     select_set_t *set = pollset->p->set;
     apr_pollfd_t *results = pollset->p->result_set;
-    apr_time_t deadline = poll_deadline(timeout);
+    apr_interval_time_t deadline = poll_deadline(timeout);
     select_set_ready_t r;
     apr_status_t rv;
     apr_int32_t j, k;
@@ -791,7 +791,7 @@ static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
 {
     apr_pollset_t *pollset = poller->pollset;
     select_set_t *set = pollset->p->set;
-    apr_time_t deadline = poll_deadline(timeout);
+    apr_interval_time_t deadline = poll_deadline(timeout);
     select_set_ready_t r;
     apr_status_t rv;
     apr_int32_t j, k;
@@ -845,6 +845,7 @@ static const apr_pollset_provider_t impl = {
     impl_pollset_add,
     impl_pollset_remove,
     impl_pollset_poll,
+    NULL,
     NULL,
     impl_pollset_poller_poll,
     NULL,
@@ -957,7 +958,7 @@ static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
 {
     select_cb_t *cb = pollcb->pollset.select;
     select_set_t *set = cb->set;
-    apr_time_t deadline = poll_deadline(timeout);
+    apr_interval_time_t deadline = poll_deadline(timeout);
     select_set_ready_t r;
     apr_status_t rv;
     apr_uint32_t i;
@@ -1054,6 +1055,7 @@ static const apr_pollcb_provider_t impl_cb = {
     impl_pollcb_add,
     impl_pollcb_remove,
     impl_pollcb_poll,
+    NULL,
     NULL,
     "select",
     APR_POLLSET_SELECT,

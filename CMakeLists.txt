@@ -186,6 +186,7 @@ SET(APR_SOURCES
   file_io/unix/filepath_util.c
   file_io/unix/fullrw.c
   file_io/unix/mktemp.c
+  file_io/unix/printf.c
   file_io/unix/tempdir.c
   file_io/win32/buffer.c
   file_io/win32/dir.c
@@ -231,6 +232,7 @@ SET(APR_SOURCES
   poll/unix/pollset.c
   poll/unix/select.c
   poll/unix/wakeup.c
+  poll/win32/afd.c
   random/unix/apr_random.c
   random/unix/sha2.c
   random/unix/sha2_glue.c

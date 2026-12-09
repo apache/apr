@@ -209,6 +209,13 @@ typedef struct poll_cb_t poll_cb_t;
  */
 typedef struct select_set_t select_set_t;
 typedef struct select_cb_t select_cb_t;
+#ifdef WIN32
+/* What the AFD method's pollset and pollcb share, and its pollcb
+ * (poll/win32/afd.c)
+ */
+typedef struct afd_set_t afd_set_t;
+typedef struct afd_cb_t afd_cb_t;
+#endif
 
 typedef union {
 #if defined(HAVE_EPOLL)
@@ -224,6 +231,9 @@ typedef union {
     poll_cb_t *poll;
 #endif
     select_cb_t *select;
+#ifdef WIN32
+    afd_cb_t *afd;
+#endif
     void *undef;
 } apr_pollcb_pset;
 
@@ -258,6 +268,10 @@ struct apr_pollset_provider_t {
     apr_status_t (*add)(apr_pollset_t *, const apr_pollfd_t *);
     apr_status_t (*remove)(apr_pollset_t *, const apr_pollfd_t *);
     apr_status_t (*poll)(apr_pollset_t *, apr_interval_time_t, apr_int32_t *, const apr_pollfd_t **);
+    /* The method's own apr_pollset_wakeup(), in place of the wakeup pipe
+     * or socket of poll_has_wakeup().  NULL for the methods using that.
+     */
+    apr_status_t (*wakeup)(apr_pollset_t *);
     /* NOCOPY pollsets only, poller_poll NULL if not supported (APR_ENOTIMPL),
      * poller_create NULL if the poller needs no buffer
      */
@@ -275,6 +289,8 @@ struct apr_pollcb_provider_t {
     apr_status_t (*add)(apr_pollcb_t *, apr_pollfd_t *);
     apr_status_t (*remove)(apr_pollcb_t *, apr_pollfd_t *);
     apr_status_t (*poll)(apr_pollcb_t *, apr_interval_time_t, apr_pollcb_cb_t, void *);
+    /* As apr_pollset_provider_t's wakeup, for apr_pollcb_wakeup() */
+    apr_status_t (*wakeup)(apr_pollcb_t *);
     apr_status_t (*cleanup)(apr_pollcb_t *);
     const char *name;
     apr_poll_method_e method;
@@ -337,22 +353,24 @@ static APR_INLINE int poll_has_wakeup(apr_poll_method_e method,
     return 0;
 }
 
-/* The deadline of a poll with this timeout, taken at its start, for
- * poll_timeout_left().  0 if the timeout isn't positive.
+/* The deadline of a poll with this timeout, taken at its start on the
+ * monotonic clock, for poll_timeout_left().  0 if the timeout isn't
+ * positive.
  */
-static APR_INLINE apr_time_t poll_deadline(apr_interval_time_t timeout)
+static APR_INLINE apr_interval_time_t
+poll_deadline(apr_interval_time_t timeout)
 {
-    return (timeout > 0) ? apr_time_now() + timeout : 0;
+    return (timeout > 0) ? apr_time_monotonic() + timeout : 0;
 }
 
 /* The timeout left until the deadline of a poll with this timeout, to poll
  * again.  0 once passed, still negative for no timeout.
  */
-static APR_INLINE apr_interval_time_t poll_timeout_left(apr_interval_time_t timeout,
-                                                        apr_time_t deadline)
+static APR_INLINE apr_interval_time_t
+poll_timeout_left(apr_interval_time_t timeout, apr_interval_time_t deadline)
 {
     if (timeout > 0) {
-        timeout = deadline - apr_time_now();
+        timeout = deadline - apr_time_monotonic();
         if (timeout < 0) {
             timeout = 0;
         }

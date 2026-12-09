@@ -263,6 +263,10 @@ SOURCE=.\file_io\win32\pipe.c
 # End Source File
 # Begin Source File
 
+SOURCE=.\file_io\unix\printf.c
+# End Source File
+# Begin Source File
+
 SOURCE=.\file_io\win32\readwrite.c
 # End Source File
 # Begin Source File
@@ -433,6 +437,10 @@ SOURCE=.\poll\unix\select.c
 # Begin Source File
 
 SOURCE=.\poll\unix\wakeup.c
+# End Source File
+# Begin Source File
+
+SOURCE=.\poll\win32\afd.c
 # End Source File
 # End Group
 # Begin Group "random"

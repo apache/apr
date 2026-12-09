@@ -134,6 +134,8 @@ APR_DECLARE(const char *) apr_poll_method_name(apr_poll_method_e method)
         return "poll";
     case APR_POLLSET_AIO_MSGQ:
         return "asio";
+    case APR_POLLSET_AFD:
+        return "afd";
     default:
         return "unknown";
     }

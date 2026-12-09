@@ -48,6 +48,9 @@ extern const apr_pollcb_provider_t *apr_pollcb_provider_epoll;
 #if defined(HAVE_POLL)
 extern const apr_pollcb_provider_t *apr_pollcb_provider_poll;
 #endif
+#ifdef WIN32
+extern const apr_pollcb_provider_t *apr_pollcb_provider_afd;
+#endif
 extern const apr_pollcb_provider_t *apr_pollcb_provider_select;
 
 static const apr_pollcb_provider_t *pollcb_provider(apr_pollset_method_e method)
@@ -74,6 +77,11 @@ static const apr_pollcb_provider_t *pollcb_provider(apr_pollset_method_e method)
             provider = apr_pollcb_provider_poll;
 #endif
         break;
+        case APR_POLLSET_AFD:
+#ifdef WIN32
+            provider = apr_pollcb_provider_afd;
+#endif
+        break;
         case APR_POLLSET_SELECT:
             provider = apr_pollcb_provider_select;
         break;
@@ -84,10 +92,13 @@ static const apr_pollcb_provider_t *pollcb_provider(apr_pollset_method_e method)
     return provider;
 }
 
-/* Whether the pollcb has the wakeup pipe (or socket) */
+/* Whether the pollcb has the wakeup pipe or socket.  It has none with the
+ * provider's own wakeup.
+ */
 static int pollcb_has_wakeup(apr_pollcb_t *pollcb)
 {
-    return poll_has_wakeup(pollcb->provider->method, pollcb->flags, 1);
+    return (!pollcb->provider->wakeup
+            && poll_has_wakeup(pollcb->provider->method, pollcb->flags, 1));
 }
 
 static apr_status_t pollcb_cleanup(void *p)
@@ -252,6 +263,9 @@ APR_DECLARE(apr_status_t) apr_pollcb_wakeup(apr_pollcb_t *pollcb)
     if (!(pollcb->flags & APR_POLLSET_WAKEABLE))
         return APR_EINIT;
 
+    if (pollcb->provider->wakeup) {
+        return (*pollcb->provider->wakeup)(pollcb);
+    }
     return pollcb_send_wakeup(pollcb);
 }
 

@@ -92,6 +92,7 @@ CLEAN :
 	-@erase "$(INTDIR)\poll.obj"
 	-@erase "$(INTDIR)\pollcb.obj"
 	-@erase "$(INTDIR)\pollset.obj"
+	-@erase "$(INTDIR)\printf.obj"
 	-@erase "$(INTDIR)\proc.obj"
 	-@erase "$(INTDIR)\proc_mutex.obj"
 	-@erase "$(INTDIR)\rand.obj"
@@ -121,6 +122,7 @@ CLEAN :
 	-@erase "$(INTDIR)\utf8.obj"
 	-@erase "$(INTDIR)\version.obj"
 	-@erase "$(INTDIR)\wakeup.obj"
+	-@erase "$(INTDIR)\afd.obj"
 	-@erase "$(OUTDIR)\apr-1.lib"
 	-@erase ".\include\apr.h"
 
@@ -154,6 +156,7 @@ LIB32_OBJS= \
 	"$(INTDIR)\mktemp.obj" \
 	"$(INTDIR)\open.obj" \
 	"$(INTDIR)\pipe.obj" \
+	"$(INTDIR)\printf.obj" \
 	"$(INTDIR)\readwrite.obj" \
 	"$(INTDIR)\seek.obj" \
 	"$(INTDIR)\tempdir.obj" \
@@ -190,6 +193,7 @@ LIB32_OBJS= \
 	"$(INTDIR)\pollset.obj" \
 	"$(INTDIR)\select.obj" \
 	"$(INTDIR)\wakeup.obj" \
+	"$(INTDIR)\afd.obj" \
 	"$(INTDIR)\apr_random.obj" \
 	"$(INTDIR)\sha2.obj" \
 	"$(INTDIR)\sha2_glue.obj" \
@@ -280,6 +284,7 @@ CLEAN :
 	-@erase "$(INTDIR)\poll.obj"
 	-@erase "$(INTDIR)\pollcb.obj"
 	-@erase "$(INTDIR)\pollset.obj"
+	-@erase "$(INTDIR)\printf.obj"
 	-@erase "$(INTDIR)\proc.obj"
 	-@erase "$(INTDIR)\proc_mutex.obj"
 	-@erase "$(INTDIR)\rand.obj"
@@ -309,6 +314,7 @@ CLEAN :
 	-@erase "$(INTDIR)\utf8.obj"
 	-@erase "$(INTDIR)\version.obj"
 	-@erase "$(INTDIR)\wakeup.obj"
+	-@erase "$(INTDIR)\afd.obj"
 	-@erase "$(OUTDIR)\apr-1.lib"
 	-@erase ".\include\apr.h"
 
@@ -342,6 +348,7 @@ LIB32_OBJS= \
 	"$(INTDIR)\mktemp.obj" \
 	"$(INTDIR)\open.obj" \
 	"$(INTDIR)\pipe.obj" \
+	"$(INTDIR)\printf.obj" \
 	"$(INTDIR)\readwrite.obj" \
 	"$(INTDIR)\seek.obj" \
 	"$(INTDIR)\tempdir.obj" \
@@ -378,6 +385,7 @@ LIB32_OBJS= \
 	"$(INTDIR)\pollset.obj" \
 	"$(INTDIR)\select.obj" \
 	"$(INTDIR)\wakeup.obj" \
+	"$(INTDIR)\afd.obj" \
 	"$(INTDIR)\apr_random.obj" \
 	"$(INTDIR)\sha2.obj" \
 	"$(INTDIR)\sha2_glue.obj" \
@@ -468,6 +476,7 @@ CLEAN :
 	-@erase "$(INTDIR)\poll.obj"
 	-@erase "$(INTDIR)\pollcb.obj"
 	-@erase "$(INTDIR)\pollset.obj"
+	-@erase "$(INTDIR)\printf.obj"
 	-@erase "$(INTDIR)\proc.obj"
 	-@erase "$(INTDIR)\proc_mutex.obj"
 	-@erase "$(INTDIR)\rand.obj"
@@ -497,6 +506,7 @@ CLEAN :
 	-@erase "$(INTDIR)\utf8.obj"
 	-@erase "$(INTDIR)\version.obj"
 	-@erase "$(INTDIR)\wakeup.obj"
+	-@erase "$(INTDIR)\afd.obj"
 	-@erase "$(OUTDIR)\apr-1.lib"
 	-@erase ".\include\apr.h"
 
@@ -530,6 +540,7 @@ LIB32_OBJS= \
 	"$(INTDIR)\mktemp.obj" \
 	"$(INTDIR)\open.obj" \
 	"$(INTDIR)\pipe.obj" \
+	"$(INTDIR)\printf.obj" \
 	"$(INTDIR)\readwrite.obj" \
 	"$(INTDIR)\seek.obj" \
 	"$(INTDIR)\tempdir.obj" \
@@ -566,6 +577,7 @@ LIB32_OBJS= \
 	"$(INTDIR)\pollset.obj" \
 	"$(INTDIR)\select.obj" \
 	"$(INTDIR)\wakeup.obj" \
+	"$(INTDIR)\afd.obj" \
 	"$(INTDIR)\apr_random.obj" \
 	"$(INTDIR)\sha2.obj" \
 	"$(INTDIR)\sha2_glue.obj" \
@@ -656,6 +668,7 @@ CLEAN :
 	-@erase "$(INTDIR)\poll.obj"
 	-@erase "$(INTDIR)\pollcb.obj"
 	-@erase "$(INTDIR)\pollset.obj"
+	-@erase "$(INTDIR)\printf.obj"
 	-@erase "$(INTDIR)\proc.obj"
 	-@erase "$(INTDIR)\proc_mutex.obj"
 	-@erase "$(INTDIR)\rand.obj"
@@ -685,6 +698,7 @@ CLEAN :
 	-@erase "$(INTDIR)\utf8.obj"
 	-@erase "$(INTDIR)\version.obj"
 	-@erase "$(INTDIR)\wakeup.obj"
+	-@erase "$(INTDIR)\afd.obj"
 	-@erase "$(OUTDIR)\apr-1.lib"
 	-@erase ".\include\apr.h"
 	-@erase ".\include\apr_escape_test_char.h"
@@ -719,6 +733,7 @@ LIB32_OBJS= \
 	"$(INTDIR)\mktemp.obj" \
 	"$(INTDIR)\open.obj" \
 	"$(INTDIR)\pipe.obj" \
+	"$(INTDIR)\printf.obj" \
 	"$(INTDIR)\readwrite.obj" \
 	"$(INTDIR)\seek.obj" \
 	"$(INTDIR)\tempdir.obj" \
@@ -755,6 +770,7 @@ LIB32_OBJS= \
 	"$(INTDIR)\pollset.obj" \
 	"$(INTDIR)\select.obj" \
 	"$(INTDIR)\wakeup.obj" \
+	"$(INTDIR)\afd.obj" \
 	"$(INTDIR)\apr_random.obj" \
 	"$(INTDIR)\sha2.obj" \
 	"$(INTDIR)\sha2_glue.obj" \
@@ -925,6 +941,12 @@ SOURCE=.\file_io\unix\fullrw.c
 SOURCE=.\file_io\unix\mktemp.c
 
 "$(INTDIR)\mktemp.obj" : $(SOURCE) "$(INTDIR)"
+	$(CPP) $(CPP_PROJ) $(SOURCE)
+
+
+SOURCE=.\file_io\unix\printf.c
+
+"$(INTDIR)\printf.obj" : $(SOURCE) "$(INTDIR)"
 	$(CPP) $(CPP_PROJ) $(SOURCE)
 
 
@@ -1154,6 +1176,12 @@ SOURCE=.\poll\unix\select.c
 SOURCE=.\poll\unix\wakeup.c
 
 "$(INTDIR)\wakeup.obj" : $(SOURCE) "$(INTDIR)"
+	$(CPP) $(CPP_PROJ) $(SOURCE)
+
+
+SOURCE=.\poll\win32\afd.c
+
+"$(INTDIR)\afd.obj" : $(SOURCE) "$(INTDIR)"
 	$(CPP) $(CPP_PROJ) $(SOURCE)
 
 

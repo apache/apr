@@ -510,7 +510,7 @@ typedef struct {
  */
 static apr_status_t poll_set_poll(poll_set_t *set,
                                   apr_interval_time_t timeout,
-                                  apr_time_t deadline,
+                                  apr_interval_time_t deadline,
                                   poll_set_ready_t *r)
 {
     apr_uint32_t nremovals = 0;
@@ -671,7 +671,7 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
 {
     poll_set_t *set = pollset->p->set;
     apr_pollfd_t *results = pollset->p->result_set;
-    apr_time_t deadline = poll_deadline(timeout);
+    apr_interval_time_t deadline = poll_deadline(timeout);
     poll_set_ready_t r;
     apr_status_t rv;
     apr_int32_t j, k;
@@ -754,7 +754,7 @@ static apr_status_t impl_pollset_poller_create(apr_pollset_poller_t *poller,
  */
 static apr_status_t poller_poll_once(apr_pollset_poller_t *poller,
                                      apr_interval_time_t timeout,
-                                     apr_time_t deadline,
+                                     apr_interval_time_t deadline,
                                      apr_int32_t *num, int *woken)
 {
     apr_pollset_t *pollset = poller->pollset;
@@ -839,7 +839,7 @@ static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
                                              apr_interval_time_t timeout,
                                              apr_int32_t *num)
 {
-    apr_time_t deadline = poll_deadline(timeout);
+    apr_interval_time_t deadline = poll_deadline(timeout);
     apr_status_t rv;
     int woken;
 
@@ -870,6 +870,7 @@ static const apr_pollset_provider_t impl = {
     impl_pollset_add,
     impl_pollset_remove,
     impl_pollset_poll,
+    NULL,
     impl_pollset_poller_create,
     impl_pollset_poller_poll,
     NULL,
@@ -979,7 +980,7 @@ static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
 {
     poll_cb_t *cb = pollcb->pollset.poll;
     poll_set_t *set = cb->set;
-    apr_time_t deadline = poll_deadline(timeout);
+    apr_interval_time_t deadline = poll_deadline(timeout);
     poll_set_ready_t r;
     apr_status_t rv;
     apr_uint32_t i;
@@ -1077,6 +1078,7 @@ static const apr_pollcb_provider_t impl_cb = {
     impl_pollcb_remove,
     impl_pollcb_poll,
     NULL,
+    NULL,
     "poll",
     APR_POLLSET_POLL,
     POLL_OPTIONS
@@ -1129,6 +1131,8 @@ APR_DECLARE(const char *) apr_poll_method_name(apr_poll_method_e method)
         return "poll";
     case APR_POLLSET_AIO_MSGQ:
         return "asio";
+    case APR_POLLSET_AFD:
+        return "afd";
     default:
         return "unknown";
     }

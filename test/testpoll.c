@@ -21,10 +21,10 @@
 #include "apr_lib.h"
 #include "apr_network_io.h"
 #include "apr_poll.h"
+#include "apr_portable.h"
 #include "apr_thread_proc.h"
 #include "apr_atomic.h"
 #include "apr_time.h"
-#include "apr_portable.h"
 
 #if APR_HAVE_UNISTD_H && !defined(WIN32)
 #include <errno.h>
@@ -314,6 +314,10 @@ static void setup_pollset(abts_case *tc, void *data)
     rv = apr_pollset_create_ex(&pollset, LARGE_NUM_SOCKETS, p, 0,
                                default_pollset_impl);
     ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    if (rv == APR_SUCCESS && default_pollset_impl != APR_POLLSET_DEFAULT) {
+        ABTS_INT_EQUAL(tc, default_pollset_impl,
+                       apr_pollset_method_get(pollset));
+    }
 }
 
 static void multi_event_pollset(abts_case *tc, void *data)
@@ -597,7 +601,8 @@ static void pollset_remove(abts_case *tc, void *data)
 static void setup_pollcb(abts_case *tc, void *data)
 {
     apr_status_t rv;
-    rv = apr_pollcb_create(&pollcb, LARGE_NUM_SOCKETS, p, 0);
+    rv = apr_pollcb_create_ex(&pollcb, LARGE_NUM_SOCKETS, p, 0,
+                              default_pollset_impl);
     if (rv == APR_ENOTIMPL) {
         pollcb = NULL;
         ABTS_NOT_IMPL(tc, "pollcb interface not supported");
@@ -864,7 +869,8 @@ static void pollcb_wakeup(abts_case *tc, void *data)
                                   *(const apr_pollset_method_e *)data);
     }
     else {
-        rv = apr_pollcb_create(&pcb, 1, p, APR_POLLSET_WAKEABLE);
+        rv = apr_pollcb_create_ex(&pcb, 1, p, APR_POLLSET_WAKEABLE,
+                                  default_pollset_impl);
     }
     if (rv == APR_ENOTIMPL) {
         ABTS_NOT_IMPL(tc, "pollcb interface not supported");
@@ -884,7 +890,8 @@ static void pollcb_wakeup(abts_case *tc, void *data)
 /* The pollset methods, those not available here are skipped */
 static const apr_pollset_method_e pollset_methods[] = {
     APR_POLLSET_SELECT, APR_POLLSET_KQUEUE, APR_POLLSET_PORT,
-    APR_POLLSET_EPOLL, APR_POLLSET_POLL, APR_POLLSET_AIO_MSGQ
+    APR_POLLSET_EPOLL, APR_POLLSET_POLL, APR_POLLSET_AIO_MSGQ,
+    APR_POLLSET_AFD
 };
 #define NUM_POLLSET_METHODS \
     (sizeof(pollset_methods) / sizeof(pollset_methods[0]))
@@ -1265,8 +1272,9 @@ static void edge_method(abts_case *tc, apr_pollset_method_e m, int use_pipe,
     apr_pollset_destroy(pollset);
 }
 
-/* A one-shot descriptor added again with other events (epoll, kqueue): the
- * events not requested anymore are not returned (kqueue's filter per event).
+/* A one-shot descriptor added again with other events (epoll, kqueue, afd)
+ * no longer returns the events it stopped requesting.  kqueue has a filter
+ * per event.
  */
 static void oneshot_readd_method(abts_case *tc, apr_pollset_method_e m, int *n)
 {
@@ -1286,7 +1294,8 @@ static void oneshot_readd_method(abts_case *tc, apr_pollset_method_e m, int *n)
         return;
     }
     name = apr_pollset_method_name(pollset);
-    if (strcmp(name, "epoll") != 0 && strcmp(name, "kqueue") != 0) {
+    if (strcmp(name, "epoll") != 0 && strcmp(name, "kqueue") != 0
+        && strcmp(name, "afd") != 0) {
         apr_pollset_destroy(pollset);
         return;
     }
@@ -1330,7 +1339,514 @@ static void pollset_oneshot_readd(abts_case *tc, void *data)
         oneshot_readd_method(tc, pollset_methods[i], &n);
     }
     if (!n) {
-        ABTS_NOT_IMPL(tc, "no epoll nor kqueue");
+        ABTS_NOT_IMPL(tc, "no epoll, kqueue nor afd");
+    }
+}
+
+/* A descriptor removed while polled (not signalled yet) is not returned once
+ * signalled, until added again.
+ */
+static void remove_polled_method(abts_case *tc, apr_pollset_method_e m,
+                                 int *n)
+{
+    apr_status_t rv;
+    apr_pollset_t *pollset;
+    apr_pollfd_t pfd;
+    apr_socket_t *rd, *wr;
+    apr_int32_t num = 0;
+    apr_size_t len = 1;
+    const apr_pollfd_t *descriptors;
+
+    rv = apr_pollset_create_ex(&pollset, 1, p, APR_POLLSET_NODEFAULT, m);
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+    ++*n;
+
+    make_socket_pair(tc, &rd, &wr);
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.desc_type = APR_POLL_SOCKET;
+    pfd.desc.s = rd;
+    pfd.reqevents = APR_POLLIN;
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poll(pollset, 0, &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_TIMEUP, rv);
+
+    /* Removed, then signalled: not returned */
+    rv = apr_pollset_remove(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_socket_send(wr, "x", &len);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poll(pollset, apr_time_from_msec(100), &num,
+                          &descriptors);
+    ABTS_ASSERT(tc, "not returned once removed",
+                rv == APR_TIMEUP || (rv == APR_SUCCESS && num == 0));
+
+    /* Added again: returned */
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poll(pollset, apr_time_from_sec(1), &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, num);
+
+    apr_socket_close(rd);
+    apr_socket_close(wr);
+    apr_pollset_destroy(pollset);
+}
+
+static void pollset_remove_polled(abts_case *tc, void *data)
+{
+    int i, n = 0;
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        remove_polled_method(tc, pollset_methods[i], &n);
+    }
+    if (!n) {
+        ABTS_NOT_IMPL(tc, "no pollset method");
+    }
+}
+
+#define REUSE_TRIES 16
+
+/* A new socket with the descriptor value of a closed one, *sock set to it
+ * or to NULL if none could be had.  The OS reuses a value just freed
+ * (on Windows the last handle freed first, tried a few times), else dup2()
+ * puts it there.
+ */
+static void reuse_socket(abts_case *tc, apr_os_sock_t value,
+                         apr_socket_t **sock)
+{
+    apr_socket_t *tries[REUSE_TRIES];
+    apr_os_sock_t os;
+    apr_status_t rv;
+    int i, n;
+
+    *sock = NULL;
+    for (n = 0; n < REUSE_TRIES && !*sock; n++) {
+        rv = apr_socket_create(&tries[n], APR_INET, SOCK_STREAM,
+                               APR_PROTO_TCP, p);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        if (rv != APR_SUCCESS) {
+            break;
+        }
+        apr_os_sock_get(&os, tries[n]);
+        if (os == value) {
+            *sock = tries[n];
+        }
+#ifndef WIN32
+        else if (dup2(os, value) == value) {
+            close(os);
+            apr_os_sock_put(&tries[n], &value, p);
+            *sock = tries[n];
+        }
+#endif
+    }
+    for (i = 0; i < n; i++) {
+        if (tries[i] != *sock) {
+            apr_socket_close(tries[i]);
+        }
+    }
+}
+
+/* A polled socket is closed without being removed, and a new socket with
+ * its descriptor value put in its apr_socket_t (e.g. recycled) is added
+ * before the next poll.  The new socket is returned once signalled, not
+ * dropped with the closed one.  A polled socket added again and closed
+ * without being removed is not returned anymore.  For the methods that
+ * drop closed descriptors by themselves (epoll, kqueue, afd).
+ */
+static void reused_closed_method(abts_case *tc, apr_pollset_method_e m,
+                                 int *n)
+{
+    apr_status_t rv;
+    apr_pollset_t *pollset;
+    apr_pollfd_t pfd;
+    apr_socket_t *rd, *wr, *ls, *cl;
+    apr_sockaddr_t *sa;
+    apr_os_sock_t os;
+    apr_int32_t num = 0;
+    const apr_pollfd_t *descriptors;
+    const char *name;
+
+    rv = apr_pollset_create_ex(&pollset, 2, p, APR_POLLSET_NODEFAULT, m);
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+    name = apr_pollset_method_name(pollset);
+    if (strcmp(name, "epoll") != 0 && strcmp(name, "kqueue") != 0
+        && strcmp(name, "afd") != 0) {
+        apr_pollset_destroy(pollset);
+        return;
+    }
+
+    make_socket_pair(tc, &rd, &wr);
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.desc_type = APR_POLL_SOCKET;
+    pfd.desc.s = rd;
+    pfd.reqevents = APR_POLLIN;
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poll(pollset, 0, &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_TIMEUP, rv);
+
+    /* Closed, its value reused by a listening socket, added again */
+    apr_os_sock_get(&os, rd);
+    apr_socket_close(rd);
+    reuse_socket(tc, os, &ls);
+    if (!ls) {
+        apr_socket_close(wr);
+        apr_pollset_destroy(pollset);
+        return;
+    }
+    ++*n;
+    rv = apr_sockaddr_info_get(&sa, "127.0.0.1", APR_INET, 0, 0, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_socket_bind(ls, sa);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_socket_listen(ls, 1);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_socket_addr_get(&sa, APR_LOCAL, ls);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    apr_os_sock_put(&rd, &os, p);
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    /* Signalled (a connection pending): returned */
+    rv = apr_socket_create(&cl, APR_INET, SOCK_STREAM, APR_PROTO_TCP, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_socket_connect(cl, sa);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poll(pollset, apr_time_from_sec(1), &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, num);
+    if (rv == APR_SUCCESS && num == 1) {
+        ABTS_PTR_EQUAL(tc, rd, descriptors[0].desc.s);
+        ABTS_INT_EQUAL(tc, APR_POLLIN, descriptors[0].rtnevents & APR_POLLIN);
+    }
+    rv = apr_pollset_remove(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    /* Not returned once polled, added again and closed without being
+     * removed.  The client isn't readable, since nothing was sent to it and
+     * its peer wasn't accepted.
+     */
+    pfd.desc.s = cl;
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poll(pollset, 0, &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_TIMEUP, rv);
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    apr_socket_close(cl);
+    rv = apr_pollset_poll(pollset, apr_time_from_msec(100), &num,
+                          &descriptors);
+    ABTS_ASSERT(tc, "not returned once closed",
+                rv == APR_TIMEUP || (rv == APR_SUCCESS && num == 0));
+
+    apr_pollset_destroy(pollset);
+    apr_socket_close(wr);
+    apr_socket_close(ls);
+}
+
+static void pollset_reused_closed(abts_case *tc, void *data)
+{
+    int i, n = 0;
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        reused_closed_method(tc, pollset_methods[i], &n);
+    }
+    if (!n) {
+        ABTS_NOT_IMPL(tc, "no epoll, kqueue nor afd, or no value reused");
+    }
+}
+
+/* A listening socket with a connection pending (readable), at the address
+ * of a client *cl connected to it
+ */
+static void listen_pending(abts_case *tc, apr_socket_t *ls, apr_socket_t **cl)
+{
+    apr_sockaddr_t *sa;
+    apr_status_t rv;
+
+    rv = apr_sockaddr_info_get(&sa, "127.0.0.1", APR_INET, 0, 0, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_socket_bind(ls, sa);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_socket_listen(ls, 1);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_socket_addr_get(&sa, APR_LOCAL, ls);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_socket_create(cl, APR_INET, SOCK_STREAM, APR_PROTO_TCP, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_socket_connect(*cl, sa);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+}
+
+/* A level-triggered socket returned (not polled until the next poll) is
+ * closed without being removed, and a new socket added in another
+ * apr_socket_t reuses its value.  Only the new one is returned once
+ * signalled.  For the methods that drop closed descriptors by
+ * themselves (epoll, kqueue, afd).  With afd, a socket returned then closed
+ * is removed (APR_SUCCESS), and not returned anymore even if a socket not
+ * added reuses its value.
+ */
+static void closed_returned_method(abts_case *tc, apr_pollset_method_e m,
+                                   int *n)
+{
+    apr_status_t rv;
+    apr_pollset_t *pollset;
+    apr_pollfd_t pfd, pfd2;
+    apr_socket_t *rd, *wr, *ls, *cl;
+    apr_os_sock_t os;
+    apr_int32_t num = 0, i;
+    apr_size_t len = 1;
+    const apr_pollfd_t *descriptors;
+    const char *name;
+    int closed = 0, added = 0;
+
+    rv = apr_pollset_create_ex(&pollset, 2, p, APR_POLLSET_NODEFAULT, m);
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+    name = apr_pollset_method_name(pollset);
+    if (strcmp(name, "epoll") != 0 && strcmp(name, "kqueue") != 0
+        && strcmp(name, "afd") != 0) {
+        apr_pollset_destroy(pollset);
+        return;
+    }
+
+    /* Returned, closed, its value reused by a socket added */
+    make_socket_pair(tc, &rd, &wr);
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.desc_type = APR_POLL_SOCKET;
+    pfd.desc.s = rd;
+    pfd.reqevents = APR_POLLIN;
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_socket_send(wr, "x", &len);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poll(pollset, apr_time_from_sec(1), &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, num);
+    apr_os_sock_get(&os, rd);
+    apr_socket_close(rd);
+    reuse_socket(tc, os, &ls);
+    apr_socket_close(wr);
+    if (!ls) {
+        apr_pollset_destroy(pollset);
+        return;
+    }
+    ++*n;
+    listen_pending(tc, ls, &cl);
+    pfd2 = pfd;
+    pfd2.desc.s = ls;
+    rv = apr_pollset_add(pollset, &pfd2);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poll(pollset, apr_time_from_sec(1), &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    for (i = 0; rv == APR_SUCCESS && i < num; i++) {
+        if (descriptors[i].desc.s == rd) {
+            closed++;
+        }
+        else if (descriptors[i].desc.s == ls) {
+            added++;
+        }
+    }
+    ABTS_INT_EQUAL(tc, 0, closed);
+    ABTS_INT_EQUAL(tc, 1, added);
+    rv = apr_pollset_remove(pollset, &pfd2);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    apr_socket_close(cl);
+    apr_socket_close(ls);
+
+    if (strcmp(name, "afd") != 0) {
+        apr_pollset_destroy(pollset);
+        return;
+    }
+
+    /* Returned, closed then removed, its value reused by a socket not
+     * added
+     */
+    make_socket_pair(tc, &rd, &wr);
+    pfd.desc.s = rd;
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_socket_send(wr, "x", &len);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poll(pollset, apr_time_from_sec(1), &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, num);
+    apr_os_sock_get(&os, rd);
+    apr_socket_close(rd);
+    rv = apr_pollset_remove(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    reuse_socket(tc, os, &ls);
+    apr_socket_close(wr);
+    cl = NULL;
+    if (ls) {
+        listen_pending(tc, ls, &cl);
+    }
+    rv = apr_pollset_poll(pollset, apr_time_from_msec(100), &num,
+                          &descriptors);
+    ABTS_ASSERT(tc, "not returned once removed",
+                rv == APR_TIMEUP || (rv == APR_SUCCESS && num == 0));
+    if (ls) {
+        apr_socket_close(cl);
+        apr_socket_close(ls);
+    }
+    apr_pollset_destroy(pollset);
+}
+
+static void pollset_closed_returned(abts_case *tc, void *data)
+{
+    int i, n = 0;
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        closed_returned_method(tc, pollset_methods[i], &n);
+    }
+    if (!n) {
+        ABTS_NOT_IMPL(tc, "no epoll, kqueue nor afd, or no value reused");
+    }
+}
+
+/* A NOCOPY pollset returns the caller's descriptor as it is when returned,
+ * its client_data changed since the add.  This is for the methods that keep
+ * it (epoll, kqueue, afd).
+ */
+static void nocopy_method(abts_case *tc, apr_pollset_method_e m, int *n)
+{
+    static char old_data[] = "old", new_data[] = "new";
+    apr_status_t rv;
+    apr_pollset_t *pollset;
+    apr_pollfd_t pfd;
+    apr_socket_t *rd, *wr;
+    apr_int32_t num = 0;
+    apr_size_t len = 1;
+    const apr_pollfd_t *descriptors;
+    const char *name;
+
+    rv = apr_pollset_create_ex(&pollset, 1, p,
+                               APR_POLLSET_NOCOPY | APR_POLLSET_NODEFAULT, m);
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+    name = apr_pollset_method_name(pollset);
+    if (strcmp(name, "epoll") != 0 && strcmp(name, "kqueue") != 0
+        && strcmp(name, "afd") != 0) {
+        apr_pollset_destroy(pollset);
+        return;
+    }
+    ++*n;
+
+    make_socket_pair(tc, &rd, &wr);
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.desc_type = APR_POLL_SOCKET;
+    pfd.desc.s = rd;
+    pfd.reqevents = APR_POLLIN;
+    pfd.client_data = old_data;
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    pfd.client_data = new_data;
+    rv = apr_socket_send(wr, "x", &len);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poll(pollset, apr_time_from_sec(1), &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, num);
+    if (rv == APR_SUCCESS && num == 1) {
+        ABTS_PTR_EQUAL(tc, new_data, descriptors[0].client_data);
+        ABTS_INT_EQUAL(tc, APR_POLLIN, descriptors[0].rtnevents & APR_POLLIN);
+    }
+
+    rv = apr_pollset_remove(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    apr_pollset_destroy(pollset);
+    apr_socket_close(rd);
+    apr_socket_close(wr);
+}
+
+static void pollset_nocopy(abts_case *tc, void *data)
+{
+    int i, n = 0;
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        nocopy_method(tc, pollset_methods[i], &n);
+    }
+    if (!n) {
+        ABTS_NOT_IMPL(tc, "no epoll, kqueue nor afd");
+    }
+}
+
+/* A socket polled for APR_POLLIN whose peer resets the connection (closed
+ * with a zero linger timeout) is returned with APR_POLLIN, plus APR_POLLHUP
+ * and APR_POLLERR for the methods that report them (Linux's epoll, afd).
+ * illumos' epoll reports APR_POLLIN only.
+ */
+static void reset_method(abts_case *tc, apr_pollset_method_e m, int *n)
+{
+    apr_status_t rv;
+    apr_pollset_t *pollset;
+    apr_pollfd_t pfd;
+    apr_socket_t *rd, *wr;
+    apr_os_sock_t os;
+    apr_int32_t num = 0;
+    apr_int16_t expected = APR_POLLIN | APR_POLLHUP | APR_POLLERR;
+    const apr_pollfd_t *descriptors;
+    const char *name;
+    struct linger li;
+
+    rv = apr_pollset_create_ex(&pollset, 1, p, APR_POLLSET_NODEFAULT, m);
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+    ++*n;
+    name = apr_pollset_method_name(pollset);
+
+    make_socket_pair(tc, &rd, &wr);
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.desc_type = APR_POLL_SOCKET;
+    pfd.desc.s = rd;
+    pfd.reqevents = APR_POLLIN;
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poll(pollset, 0, &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_TIMEUP, rv);
+
+    li.l_onoff = 1;
+    li.l_linger = 0;
+    apr_os_sock_get(&os, wr);
+    ABTS_INT_EQUAL(tc, 0, setsockopt(os, SOL_SOCKET, SO_LINGER,
+                                     (const char *)&li, sizeof(li)));
+    apr_socket_close(wr);
+    rv = apr_pollset_poll(pollset, apr_time_from_sec(1), &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, num);
+    if (rv == APR_SUCCESS && num == 1) {
+#ifdef __linux__
+        if (strcmp(name, "epoll") == 0 || strcmp(name, "afd") == 0) {
+#else
+        if (strcmp(name, "afd") == 0) {
+#endif
+            ABTS_INT_EQUAL(tc, expected, descriptors[0].rtnevents & expected);
+        }
+        else {
+            ABTS_ASSERT(tc, "reset returned", descriptors[0].rtnevents != 0);
+        }
+    }
+
+    apr_pollset_destroy(pollset);
+    apr_socket_close(rd);
+}
+
+static void pollset_reset(abts_case *tc, void *data)
+{
+    int i, n = 0;
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        reset_method(tc, pollset_methods[i], &n);
+    }
+    if (!n) {
+        ABTS_NOT_IMPL(tc, "no pollset method");
     }
 }
 
@@ -1799,7 +2315,7 @@ static void pollset_threadsafe_remove_close(abts_case *tc, void *data)
  */
 static const apr_pollset_method_e pollcb_contract_methods[] = {
     APR_POLLSET_EPOLL, APR_POLLSET_KQUEUE, APR_POLLSET_PORT, APR_POLLSET_POLL,
-    APR_POLLSET_SELECT
+    APR_POLLSET_SELECT, APR_POLLSET_AFD
 };
 #define NUM_POLLCB_CONTRACT_METHODS \
     (sizeof(pollcb_contract_methods) / sizeof(pollcb_contract_methods[0]))
@@ -3283,13 +3799,14 @@ static void pollcb_remove_rearmed_in_cb(abts_case *tc, void *data)
 
 /* Thread T removes descriptor D while D's callback runs.  The callback
  * removes and closes D, and another thread adds a new socket U, trying to
- * give it D's descriptor value: U stays in the pollcb once T's remove
- * returned (only a re-add by D's callback itself is removed again).  The
- * reuse of D's value matters for the methods keyed by fd (the slots of
- * apr_arch_poll_slots.h), not for poll and select (keyed by the socket
- * pointer).  It is tried, not guaranteed: Windows doesn't reuse SOCKET
- * handles lowest first, so the collision may not be produced there, which
- * is logged, U being checked anyway.
+ * give it D's descriptor value.  U stays in the pollcb once T's remove
+ * returned, since only a re-add by D's callback itself is removed again.
+ * The reuse of D's value matters for the methods keyed by fd (the slots of
+ * apr_arch_poll_slots.h) and for AFD, whose elements are hashed by SOCKET
+ * value, not for poll and select, keyed by the socket pointer.  It is tried,
+ * not guaranteed.  Windows doesn't reuse SOCKET handles lowest first, so
+ * the collision may not be produced there.  That is logged, and U checked
+ * anyway.
  */
 struct pollcb_reused_fd {
     apr_pollcb_t *pollcb;
@@ -4762,7 +5279,8 @@ static void justsleep(abts_case *tc, void *data)
         APR_POLLSET_KQUEUE,
         APR_POLLSET_PORT,
         APR_POLLSET_EPOLL,
-        APR_POLLSET_POLL};
+        APR_POLLSET_POLL,
+        APR_POLLSET_AFD};
 
     nsds = 1;
     t1 = apr_time_monotonic();
@@ -4810,6 +5328,46 @@ static void justsleep(abts_case *tc, void *data)
     }
 }
 
+#ifdef WIN32
+/* The tests using default_pollset_impl run again with the AFD method */
+static void use_afd(abts_case *tc, void *data)
+{
+    default_pollset_impl = APR_POLLSET_AFD;
+}
+
+static void use_default(abts_case *tc, void *data)
+{
+    default_pollset_impl = APR_POLLSET_DEFAULT;
+}
+#endif
+
+/* The tests of a pollset and a pollcb of default_pollset_impl, with the
+ * sockets created
+ */
+static void run_impl_tests(abts_suite *suite)
+{
+    abts_run_test(suite, setup_pollset, NULL);
+    abts_run_test(suite, multi_event_pollset, NULL);
+    abts_run_test(suite, add_sockets_pollset, NULL);
+    abts_run_test(suite, nomessage_pollset, NULL);
+    abts_run_test(suite, send0_pollset, NULL);
+    abts_run_test(suite, recv0_pollset, NULL);
+    abts_run_test(suite, send_middle_pollset, NULL);
+    abts_run_test(suite, clear_middle_pollset, NULL);
+    abts_run_test(suite, send_last_pollset, NULL);
+    abts_run_test(suite, clear_last_pollset, NULL);
+    abts_run_test(suite, pollset_remove, NULL);
+    abts_run_test(suite, close_all_sockets, NULL);
+    abts_run_test(suite, create_all_sockets, NULL);
+    abts_run_test(suite, setup_pollcb, NULL);
+    abts_run_test(suite, trigger_pollcb, NULL);
+    abts_run_test(suite, timeout_pollcb, NULL);
+    abts_run_test(suite, timeout_pollin_pollcb, NULL);
+    abts_run_test(suite, pollcb_methods, NULL);
+    abts_run_test(suite, pollset_wakeup, NULL);
+    abts_run_test(suite, pollcb_wakeup, NULL);
+}
+
 abts_suite *testpoll(abts_suite *suite)
 {
     apr_size_t i;
@@ -4831,30 +5389,16 @@ abts_suite *testpoll(abts_suite *suite)
     abts_run_test(suite, recv_large_pollarray, NULL);
 #endif
 
-    abts_run_test(suite, setup_pollset, NULL);
-    abts_run_test(suite, multi_event_pollset, NULL);
-    abts_run_test(suite, add_sockets_pollset, NULL);
-    abts_run_test(suite, nomessage_pollset, NULL);
-    abts_run_test(suite, send0_pollset, NULL);
-    abts_run_test(suite, recv0_pollset, NULL);
-    abts_run_test(suite, send_middle_pollset, NULL);
-    abts_run_test(suite, clear_middle_pollset, NULL);
-    abts_run_test(suite, send_last_pollset, NULL);
-    abts_run_test(suite, clear_last_pollset, NULL);
-    abts_run_test(suite, pollset_remove, NULL);
-    abts_run_test(suite, close_all_sockets, NULL);
-    abts_run_test(suite, create_all_sockets, NULL);
-    abts_run_test(suite, setup_pollcb, NULL);
-    abts_run_test(suite, trigger_pollcb, NULL);
-    abts_run_test(suite, timeout_pollcb, NULL);
-    abts_run_test(suite, timeout_pollin_pollcb, NULL);
-    abts_run_test(suite, pollcb_methods, NULL);
-    abts_run_test(suite, pollset_wakeup, NULL);
-    abts_run_test(suite, pollcb_wakeup, NULL);
+    run_impl_tests(suite);
     abts_run_test(suite, pollcb_oneshot, NULL);
     abts_run_test(suite, pollset_oneshot, NULL);
     abts_run_test(suite, pollset_edge, NULL);
     abts_run_test(suite, pollset_oneshot_readd, NULL);
+    abts_run_test(suite, pollset_remove_polled, NULL);
+    abts_run_test(suite, pollset_reused_closed, NULL);
+    abts_run_test(suite, pollset_closed_returned, NULL);
+    abts_run_test(suite, pollset_nocopy, NULL);
+    abts_run_test(suite, pollset_reset, NULL);
     abts_run_test(suite, pollset_edge_oneshot, NULL);
     abts_run_test(suite, pollset_exclusive, NULL);
 #if APR_HAS_THREADS
@@ -4914,6 +5458,13 @@ abts_suite *testpoll(abts_suite *suite)
     abts_run_test(suite, pollcb_rdhup, NULL);
     abts_run_test(suite, poll_rdhup, NULL);
     abts_run_test(suite, close_all_sockets, NULL);
+#ifdef WIN32
+    abts_run_test(suite, use_afd, NULL);
+    abts_run_test(suite, create_all_sockets, NULL);
+    run_impl_tests(suite);
+    abts_run_test(suite, close_all_sockets, NULL);
+    abts_run_test(suite, use_default, NULL);
+#endif
     abts_run_test(suite, pollset_default, NULL);
     abts_run_test(suite, pollcb_default, NULL);
     abts_run_test(suite, justsleep, NULL);

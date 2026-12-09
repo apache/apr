@@ -38,10 +38,13 @@ static apr_pollset_method_e pollset_default_method = APR_POLLSET_POLL;
 static apr_pollset_method_e pollset_default_method = POLLSET_DEFAULT_METHOD;
 #endif
 
-/* Whether the pollset has the wakeup pipe (or socket) */
+/* Whether the pollset has the wakeup pipe or socket.  It has none with the
+ * provider's own wakeup.
+ */
 static int pollset_has_wakeup(apr_pollset_t *pollset)
 {
-    return poll_has_wakeup(pollset->provider->method, pollset->flags, 0);
+    return (!pollset->provider->wakeup
+            && poll_has_wakeup(pollset->provider->method, pollset->flags, 0));
 }
 
 static apr_status_t pollset_cleanup(void *p)
@@ -76,6 +79,9 @@ extern const apr_pollset_provider_t *apr_pollset_provider_aio_msgq;
 #if defined(HAVE_POLL)
 extern const apr_pollset_provider_t *apr_pollset_provider_poll;
 #endif
+#ifdef WIN32
+extern const apr_pollset_provider_t *apr_pollset_provider_afd;
+#endif
 extern const apr_pollset_provider_t *apr_pollset_provider_select;
 
 const apr_pollset_provider_t *apr_pollset_provider(apr_pollset_method_e method)
@@ -109,6 +115,11 @@ const apr_pollset_provider_t *apr_pollset_provider(apr_pollset_method_e method)
         break;
         case APR_POLLSET_SELECT:
             provider = apr_pollset_provider_select;
+        break;
+        case APR_POLLSET_AFD:
+#ifdef WIN32
+            provider = apr_pollset_provider_afd;
+#endif
         break;
         case APR_POLLSET_DEFAULT:
         break;
@@ -271,6 +282,9 @@ APR_DECLARE(apr_status_t) apr_pollset_wakeup(apr_pollset_t *pollset)
     if (!(pollset->flags & APR_POLLSET_WAKEABLE))
         return APR_EINIT;
 
+    if (pollset->provider->wakeup) {
+        return (*pollset->provider->wakeup)(pollset);
+    }
     return pollset_send_wakeup(pollset);
 }
 
