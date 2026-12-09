@@ -243,7 +243,7 @@ static void nonblock_pipe(abts_case *tc, void *data)
 
     rv = apr_file_pipe_timeout_get(readp, &delay);
     APR_ASSERT_SUCCESS(tc, "Couldn't set pipe timeout", rv);
-    ABTS_INT_EQUAL(tc, delay, 0);
+    ABTS_LLONG_EQUAL(tc, delay, 0);
 
     nbytes = sizeof buf;
     rv = apr_file_read(readp, buf, &nbytes);
