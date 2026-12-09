@@ -152,6 +152,17 @@ static void kqueue_set_cleanup(kqueue_set_t *set)
     close(set->kqueue_fd);
 }
 
+/* Delete the filter of fd added by a failed kqueue_set_add(), which must
+ * not stay registered with the udata of an add that failed
+ */
+static void kqueue_set_undo_add(int kq, apr_os_sock_t fd, int filter)
+{
+    struct kevent change;
+
+    EV_SET(&change, fd, filter, EV_DELETE, 0, 0, NULL);
+    (void)kevent(kq, &change, 1, NULL, 0, NULL);
+}
+
 /* Add the filters of fd for reqevents with udata, or add it again.  Another
  * add changes its events and re-arms a one-shot or edge-triggered
  * descriptor, as EPOLL_CTL_MOD does with epoll.  So both filters are deleted
@@ -202,22 +213,37 @@ static apr_status_t kqueue_set_add(kqueue_set_t *set, apr_os_sock_t fd,
 #ifdef EV_RECEIPT
     if (flags & EV_RECEIPT) {
         struct kevent receipts[4];
+        apr_status_t rv = APR_SUCCESS;
         int i, ret = kevent(kq, changes, n, receipts, n, NULL);
         if (ret < 0) {
             return apr_get_netos_error();
         }
         /* One receipt per change, in order, its flags being EV_ERROR only */
-        for (i = 0; i < ret; i++) {
+        for (i = 0; i < ret && rv == APR_SUCCESS; i++) {
             if ((receipts[i].flags & EV_ERROR) && receipts[i].data
                 && !(i < first_add && receipts[i].data == ENOENT)) {
-                return (apr_status_t)receipts[i].data;
+                rv = (apr_status_t)receipts[i].data;
             }
         }
-        return APR_SUCCESS;
+        if (rv != APR_SUCCESS) {
+            for (i = first_add; i < ret; i++) {
+                if (!((receipts[i].flags & EV_ERROR) && receipts[i].data)) {
+                    kqueue_set_undo_add(kq, fd, changes[i].filter);
+                }
+            }
+        }
+        return rv;
     }
 #endif
     if (kevent(kq, changes, n, NULL, 0, NULL) < 0) {
-        return apr_get_netos_error();
+        apr_status_t rv = apr_get_netos_error();
+        int i;
+
+        /* Which adds were made before the failing change is unknown */
+        for (i = first_add; i < n; i++) {
+            kqueue_set_undo_add(kq, fd, changes[i].filter);
+        }
+        return rv;
     }
     return APR_SUCCESS;
 }

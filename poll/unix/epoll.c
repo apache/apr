@@ -193,59 +193,63 @@ static void epoll_set_cleanup(epoll_set_t *set)
     close(set->epoll_fd);
 }
 
-/* Modify the registration of fd to ev, or delete and add it again if it is
- * exclusive, which EPOLL_CTL_MOD refuses (EINVAL)
+/* Replace the registration of fd by ev.  EPOLL_CTL_MOD can neither modify
+ * an exclusive registration nor make one exclusive.
+ */
+static int epoll_set_replace(epoll_set_t *set, int fd, struct epoll_event *ev)
+{
+    struct epoll_event del = { 0 }; /* needed by kernels < 2.6.9 */
+
+    (void)epoll_ctl(set->epoll_fd, EPOLL_CTL_DEL, fd, &del);
+    return epoll_ctl(set->epoll_fd, EPOLL_CTL_ADD, fd, ev);
+}
+
+/* Modify the registration of fd to ev.  The events are valid (see
+ * get_epoll_event()), so EINVAL means an exclusive registration, replaced
+ * then.
  */
 static int epoll_set_mod(epoll_set_t *set, int fd, struct epoll_event *ev)
 {
     int ret = epoll_ctl(set->epoll_fd, EPOLL_CTL_MOD, fd, ev);
 
     if (ret != 0 && errno == EINVAL) {
-        struct epoll_event del = { 0 };
-
-        epoll_ctl(set->epoll_fd, EPOLL_CTL_DEL, fd, &del);
-        ret = epoll_ctl(set->epoll_fd, EPOLL_CTL_ADD, fd, ev);
+        ret = epoll_set_replace(set, fd, ev);
     }
     return ret;
 }
 
-/* Add the descriptor fd requesting reqevents with data, or add it again.
- * Another add changes its events and re-arms a one-shot or edge-triggered
- * descriptor.  These stay registered once added, so try to re-arm them
- * first, in one syscall.  Exclusive ones are deleted when removed and can't
- * be modified, so add them first, and delete and add them again if still
- * registered.
+/* Add the descriptor fd requesting reqevents with data, or replace its
+ * events if it is registered already.
  */
 static apr_status_t epoll_set_add(epoll_set_t *set, int fd,
                                   apr_int16_t reqevents, epoll_data_t data)
 {
+    int ret, excl = EPOLL_SET_EXCL(reqevents);
     struct epoll_event ev = { 0 };
-    int ret;
 
-    ev.events = get_epoll_event(reqevents);
     ev.data = data;
-    if (EPOLL_SET_EXCL(reqevents)) {
+    ev.events = get_epoll_event(reqevents);
+
+    if (excl || !(reqevents & (APR_POLLONESHOT | APR_POLLET))) {
+        /* The remove deletes a level-triggered or exclusive descriptor, so
+         * add it.  If it is registered already, added again or left
+         * registered by an earlier one-shot or edge-triggered add, modify
+         * it, or replace it to make it exclusive, which EPOLL_CTL_MOD can't.
+         */
         ret = epoll_ctl(set->epoll_fd, EPOLL_CTL_ADD, fd, &ev);
         if (ret != 0 && errno == EEXIST) {
-            struct epoll_event del = { 0 };
-
-            epoll_ctl(set->epoll_fd, EPOLL_CTL_DEL, fd, &del);
-            ret = epoll_ctl(set->epoll_fd, EPOLL_CTL_ADD, fd, &ev);
-        }
-    }
-    else if (reqevents & (APR_POLLONESHOT | APR_POLLET)) {
-        ret = epoll_set_mod(set, fd, &ev);
-        if (ret != 0 && errno == ENOENT) {
-            ret = epoll_ctl(set->epoll_fd, EPOLL_CTL_ADD, fd, &ev);
+            ret = excl ? epoll_set_replace(set, fd, &ev)
+                       : epoll_set_mod(set, fd, &ev);
         }
     }
     else {
-        ret = epoll_ctl(set->epoll_fd, EPOLL_CTL_ADD, fd, &ev);
-        if (ret != 0 && errno == EEXIST) {
-            /* Removed while one-shot or edge-triggered, it's still
-             * registered, disarmed.  Or added again.
-             */
-            ret = epoll_set_mod(set, fd, &ev);
+        /* The remove disarms a one-shot or edge-triggered descriptor but
+         * leaves it registered, so modify it, or add it if it is not
+         * registered yet.
+         */
+        ret = epoll_set_mod(set, fd, &ev);
+        if (ret != 0 && errno == ENOENT) {
+            ret = epoll_ctl(set->epoll_fd, EPOLL_CTL_ADD, fd, &ev);
         }
     }
 
@@ -261,19 +265,22 @@ static apr_status_t epoll_set_add(epoll_set_t *set, int fd,
 static apr_status_t epoll_set_remove(epoll_set_t *set, int fd,
                                      apr_int16_t reqevents, epoll_data_t data)
 {
-    struct epoll_event ev = { 0 }; /* ignored by EPOLL_CTL_DEL, but must be
-                                    * passed with kernel < 2.6.9
-                                    */
-    int ret;
+    int ret, excl = EPOLL_SET_EXCL(reqevents);
+    struct epoll_event ev = { 0 };
 
-    if ((reqevents & (APR_POLLONESHOT | APR_POLLET))
-        && !EPOLL_SET_EXCL(reqevents)) {
-        ev.events = (reqevents & APR_POLLONESHOT) ? EPOLLONESHOT : EPOLLET;
-        ev.data = data;
-        ret = epoll_ctl(set->epoll_fd, EPOLL_CTL_MOD, fd, &ev);
+    if (excl || !(reqevents & (APR_POLLONESHOT | APR_POLLET))) {
+        /* While epoll_event is ignored by EPOLL_CTL_DEL, it must
+         * be passed with kernel < 2.6.9.
+         */
+        ret = epoll_ctl(set->epoll_fd, EPOLL_CTL_DEL, fd, &ev);
     }
     else {
-        ret = epoll_ctl(set->epoll_fd, EPOLL_CTL_DEL, fd, &ev);
+        /* Disarm with EPOLLONESHOT, so that the events always reported
+         * (ERR/HUP) fire at most once, rather than once per edge.
+         */
+        ev.data = data;
+        ev.events = EPOLLONESHOT;
+        ret = epoll_ctl(set->epoll_fd, EPOLL_CTL_MOD, fd, &ev);
     }
 
     return (ret == 0) ? APR_SUCCESS : APR_NOTFOUND;

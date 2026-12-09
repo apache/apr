@@ -16,6 +16,7 @@
 
 #include "testutil.h"
 #include "apr_strings.h"
+#include "apr_atomic.h"
 #include "apr_errno.h"
 #include "apr_general.h"
 #include "apr_lib.h"
@@ -36,6 +37,11 @@
 #if defined(__linux__)
 #include "arch/unix/apr_private.h"
 #include <sched.h>
+#endif
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) \
+    || defined(__OpenBSD__) || defined(__DragonFly__)
+#include <sys/event.h> /* kqueue() for a descriptor with no write filter */
+#define TEST_KQUEUE_FD 1
 #endif
 #ifndef HAVE_EPOLL_WAIT_RELIABLE_TIMEOUT
 #define HAVE_EPOLL_WAIT_RELIABLE_TIMEOUT 0
@@ -1122,6 +1128,30 @@ static void close_readable(readable_t *r)
         apr_socket_close(r->swr);
     }
 }
+
+#if APR_HAS_THREADS
+/* Until the data sent arrived (apr_poll()) */
+static void wait_readable(abts_case *tc, readable_t *r)
+{
+    apr_pollfd_t pfd;
+    apr_int32_t nsds;
+    apr_status_t rv;
+
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.p = p;
+    if (r->frd) {
+        pfd.desc_type = APR_POLL_FILE;
+        pfd.desc.f = r->frd;
+    }
+    else {
+        pfd.desc_type = APR_POLL_SOCKET;
+        pfd.desc.s = r->srd;
+    }
+    pfd.reqevents = APR_POLLIN;
+    rv = apr_poll(&pfd, 1, &nsds, apr_time_from_sec(1));
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+}
+#endif
 
 /* The methods honoring APR_POLLONESHOT (the others refuse it) */
 static int oneshot_supported(apr_poll_method_e m)
@@ -2337,8 +2367,8 @@ static int contract_pollcb_create(abts_case *tc, apr_pollcb_t **pcb,
 }
 
 /* Wait for the n (at most 3) descriptors to be all readable (at most 5 s),
- * so that the next poll reports them together.  For sure with kqueue only
- * if added after, the add of a ready descriptor queueing its event.
+ * so that the next poll reports them together.  With kqueue, only if they
+ * are added once readable: the add of a ready descriptor queues its event.
  */
 static void wait_all_readable(abts_case *tc, const apr_pollfd_t *pfds, int n)
 {
@@ -3079,103 +3109,283 @@ static void pollcb_exclusive(abts_case *tc, void *data)
     cb_error_method(tc, APR_POLLET | APR_POLLEXCL, data);
 }
 
-/* A one-shot descriptor added again level-triggered is returned at each
- * poll while ready.  kqueue keeps the flags a filter was created with, so
- * its filters must be deleted and added again.
+/* The modes a descriptor can be added in: level-triggered, one-shot,
+ * edge-triggered and exclusive (a hint, level-triggered where ignored)
  */
-static void pollcb_oneshot_level_readd(abts_case *tc, void *data)
+static const apr_int16_t readd_modes[] = {
+    0, APR_POLLONESHOT, APR_POLLET, APR_POLLEXCL
+};
+#define NUM_READD_MODES (sizeof(readd_modes) / sizeof(readd_modes[0]))
+
+static int readd_mode_supported(apr_pollset_method_e m, apr_int16_t mode)
 {
-    apr_pollcb_t *pcb;
-    apr_pollfd_t pfd;
-    readable_t r;
-    apr_status_t rv;
-    int calls = 0;
+    apr_int16_t strict = mode & (APR_POLLONESHOT | APR_POLLET);
 
-    if (!contract_pollcb_create(tc, &pcb, 2, 0, data)) {
-        return;
-    }
-    make_readable(tc, &r, &pfd, 0);
-    pfd.reqevents = APR_POLLIN | APR_POLLONESHOT;
-    rv = apr_pollcb_add(pcb, &pfd);
-    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-    wait_all_readable(tc, &pfd, 1);
-    rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), count_pollcb_cb, &calls);
-    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-    ABTS_INT_EQUAL(tc, 1, calls);
-
-    pfd.reqevents = APR_POLLIN;
-    rv = apr_pollcb_add(pcb, &pfd);
-    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-    rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), count_pollcb_cb, &calls);
-    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-    rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), count_pollcb_cb, &calls);
-    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-    ABTS_INT_EQUAL(tc, 3, calls);
-
-    rv = apr_pollcb_remove(pcb, &pfd);
-    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-    close_readable(&r);
+    return (apr_poll_method_options(m) & strict) == strict;
 }
 
-/* An exclusive descriptor added again without APR_POLLEXCL, one-shot then
- * level-triggered, changes its events, as does an exclusive one added again
- * level-triggered directly.  epoll can't modify an exclusive registration,
- * which must be deleted and added again.
+/* A descriptor changes its mode by a remove then an add: whatever the mode
+ * it was added in, it is then polled in the new one, level-triggered and
+ * exclusive ones returned again while ready, one-shot and edge-triggered
+ * ones once.
  */
-static void pollcb_exclusive_readd(abts_case *tc, void *data)
+static void pollcb_readd_after_remove(abts_case *tc, void *data)
 {
     apr_pollset_method_e m = *(const apr_pollset_method_e *)data;
     apr_pollcb_t *pcb;
     apr_pollfd_t pfd;
     readable_t r;
     apr_status_t rv;
-    int calls = 0;
+    int i, j, calls;
 
-    if (!(apr_poll_method_options(m) & APR_POLLEXCL)) {
-        ABTS_NOT_IMPL(tc, apr_psprintf(p, "%s: no APR_POLLEXCL",
+    if (!contract_pollcb_create(tc, &pcb, 2, 0, data)) {
+        return;
+    }
+    make_readable(tc, &r, &pfd, 0); /* stays readable */
+    wait_all_readable(tc, &pfd, 1);
+
+    for (i = 0; i < (int)NUM_READD_MODES; i++) {
+        for (j = 0; j < (int)NUM_READD_MODES; j++) {
+            if (!readd_mode_supported(m, readd_modes[i])
+                || !readd_mode_supported(m, readd_modes[j])) {
+                continue;
+            }
+            pfd.reqevents = APR_POLLIN | readd_modes[i];
+            rv = apr_pollcb_add(pcb, &pfd);
+            ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+            calls = 0;
+            rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), count_pollcb_cb,
+                                 &calls);
+            ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+            ABTS_INT_EQUAL(tc, 1, calls);
+            /* APR_NOTFOUND possibly for a one-shot one returned */
+            rv = apr_pollcb_remove(pcb, &pfd);
+            ABTS_ASSERT(tc, "remove", rv == APR_SUCCESS || rv == APR_NOTFOUND);
+
+            pfd.reqevents = APR_POLLIN | readd_modes[j];
+            rv = apr_pollcb_add(pcb, &pfd);
+            ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+            calls = 0;
+            rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), count_pollcb_cb,
+                                 &calls);
+            ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+            ABTS_INT_EQUAL(tc, 1, calls);
+            rv = apr_pollcb_poll(pcb, apr_time_from_msec(10), count_pollcb_cb,
+                                 &calls);
+            if (readd_modes[j] & (APR_POLLONESHOT | APR_POLLET)) {
+                ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_TIMEUP(rv));
+                ABTS_INT_EQUAL(tc, 1, calls);
+            }
+            else {
+                ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+                ABTS_INT_EQUAL(tc, 2, calls);
+            }
+            rv = apr_pollcb_remove(pcb, &pfd);
+            ABTS_ASSERT(tc, "remove", rv == APR_SUCCESS || rv == APR_NOTFOUND);
+        }
+    }
+    close_readable(&r);
+}
+
+/* pollcb_readd_after_remove() for a pollset of method m */
+static void readd_after_remove_method(abts_case *tc, apr_pollset_method_e m,
+                                      int *n)
+{
+    apr_pollset_t *pollset;
+    apr_pollfd_t pfd;
+    readable_t r;
+    apr_status_t rv;
+    apr_int32_t num;
+    const apr_pollfd_t *descriptors;
+    int i, j;
+
+    rv = apr_pollset_create_ex(&pollset, 2, p, APR_POLLSET_NODEFAULT, m);
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+    ++*n;
+    make_readable(tc, &r, &pfd, 0); /* stays readable */
+    wait_all_readable(tc, &pfd, 1);
+
+    for (i = 0; i < (int)NUM_READD_MODES; i++) {
+        for (j = 0; j < (int)NUM_READD_MODES; j++) {
+            if (!readd_mode_supported(m, readd_modes[i])
+                || !readd_mode_supported(m, readd_modes[j])) {
+                continue;
+            }
+            pfd.reqevents = APR_POLLIN | readd_modes[i];
+            rv = apr_pollset_add(pollset, &pfd);
+            ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+            rv = apr_pollset_poll(pollset, apr_time_from_sec(1), &num,
+                                  &descriptors);
+            ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+            ABTS_INT_EQUAL(tc, 1, num);
+            /* APR_NOTFOUND possibly for a one-shot one returned */
+            rv = apr_pollset_remove(pollset, &pfd);
+            ABTS_ASSERT(tc, "remove", rv == APR_SUCCESS || rv == APR_NOTFOUND);
+
+            pfd.reqevents = APR_POLLIN | readd_modes[j];
+            rv = apr_pollset_add(pollset, &pfd);
+            ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+            rv = apr_pollset_poll(pollset, apr_time_from_sec(1), &num,
+                                  &descriptors);
+            ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+            ABTS_INT_EQUAL(tc, 1, num);
+            rv = apr_pollset_poll(pollset, apr_time_from_msec(10), &num,
+                                  &descriptors);
+            if (readd_modes[j] & (APR_POLLONESHOT | APR_POLLET)) {
+                ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_TIMEUP(rv));
+            }
+            else {
+                ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+                ABTS_INT_EQUAL(tc, 1, num);
+            }
+            rv = apr_pollset_remove(pollset, &pfd);
+            ABTS_ASSERT(tc, "remove", rv == APR_SUCCESS || rv == APR_NOTFOUND);
+        }
+    }
+    close_readable(&r);
+    apr_pollset_destroy(pollset);
+}
+
+static void pollset_readd_after_remove(abts_case *tc, void *data)
+{
+    int i, n = 0;
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        readd_after_remove_method(tc, pollset_methods[i], &n);
+    }
+    if (!n) {
+        ABTS_NOT_IMPL(tc, "no pollset method");
+    }
+}
+
+/* The calls and the returned events of the edge_events tests */
+struct edge_events {
+    int calls;
+    apr_int16_t rtnevents;
+};
+
+static apr_status_t edge_events_pollcb_cb(void *baton,
+                                          apr_pollfd_t *descriptor)
+{
+    struct edge_events *st = baton;
+
+    st->calls++;
+    st->rtnevents = descriptor->rtnevents;
+    return APR_SUCCESS;
+}
+
+/* An edge-triggered descriptor added again edge-triggered with other events,
+ * without a remove, is returned for the new events only, once.
+ */
+static void pollcb_edge_readd(abts_case *tc, void *data)
+{
+    apr_pollset_method_e m = *(const apr_pollset_method_e *)data;
+    struct edge_events st = { 0 };
+    apr_pollcb_t *pcb;
+    apr_pollfd_t pfd;
+    readable_t r;
+    apr_status_t rv;
+
+    if (!(apr_poll_method_options(m) & APR_POLLET)) {
+        ABTS_NOT_IMPL(tc, apr_psprintf(p, "%s: no APR_POLLET",
                                        apr_poll_method_name(m)));
         return;
     }
     if (!contract_pollcb_create(tc, &pcb, 2, 0, data)) {
         return;
     }
-    make_readable(tc, &r, &pfd, 0);
-    pfd.reqevents = APR_POLLIN | APR_POLLEXCL;
-    rv = apr_pollcb_add(pcb, &pfd);
-    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    make_readable(tc, &r, &pfd, 0); /* and writable */
     wait_all_readable(tc, &pfd, 1);
-
-    pfd.reqevents = APR_POLLIN | APR_POLLONESHOT;
+    pfd.reqevents = APR_POLLIN | APR_POLLET;
     rv = apr_pollcb_add(pcb, &pfd);
     ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-    rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), count_pollcb_cb, &calls);
+    rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), edge_events_pollcb_cb,
+                         &st);
     ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-    ABTS_INT_EQUAL(tc, 1, calls);
-    rv = apr_pollcb_poll(pcb, apr_time_from_msec(10), count_pollcb_cb,
-                         &calls);
+    ABTS_INT_EQUAL(tc, 1, st.calls);
+    ABTS_INT_EQUAL(tc, APR_POLLIN, st.rtnevents & (APR_POLLIN | APR_POLLOUT));
+
+    pfd.reqevents = APR_POLLOUT | APR_POLLET;
+    rv = apr_pollcb_add(pcb, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), edge_events_pollcb_cb,
+                         &st);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 2, st.calls);
+    ABTS_INT_EQUAL(tc, APR_POLLOUT, st.rtnevents & (APR_POLLIN | APR_POLLOUT));
+    rv = apr_pollcb_poll(pcb, apr_time_from_msec(10), edge_events_pollcb_cb,
+                         &st);
     ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_TIMEUP(rv));
-    ABTS_INT_EQUAL(tc, 1, calls);
-
-    pfd.reqevents = APR_POLLIN;
-    rv = apr_pollcb_add(pcb, &pfd);
-    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-    rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), count_pollcb_cb, &calls);
-    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-    ABTS_INT_EQUAL(tc, 2, calls);
-
-    pfd.reqevents = APR_POLLIN | APR_POLLEXCL;
-    rv = apr_pollcb_add(pcb, &pfd);
-    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-    pfd.reqevents = APR_POLLIN;
-    rv = apr_pollcb_add(pcb, &pfd);
-    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-    rv = apr_pollcb_poll(pcb, apr_time_from_sec(1), count_pollcb_cb, &calls);
-    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-    ABTS_INT_EQUAL(tc, 3, calls);
+    ABTS_INT_EQUAL(tc, 2, st.calls);
 
     rv = apr_pollcb_remove(pcb, &pfd);
     ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
     close_readable(&r);
+}
+
+/* pollcb_edge_readd() for a pollset of method m */
+static void edge_readd_method(abts_case *tc, apr_pollset_method_e m, int *n)
+{
+    apr_pollset_t *pollset;
+    apr_pollfd_t pfd;
+    readable_t r;
+    apr_status_t rv;
+    apr_int32_t num;
+    const apr_pollfd_t *descriptors;
+
+    if (!(apr_poll_method_options(m) & APR_POLLET)) {
+        return;
+    }
+    rv = apr_pollset_create_ex(&pollset, 2, p, APR_POLLSET_NODEFAULT, m);
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+    ++*n;
+    make_readable(tc, &r, &pfd, 0); /* and writable */
+    wait_all_readable(tc, &pfd, 1);
+    pfd.reqevents = APR_POLLIN | APR_POLLET;
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poll(pollset, apr_time_from_sec(1), &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, num);
+    if (rv == APR_SUCCESS && num == 1) {
+        ABTS_INT_EQUAL(tc, APR_POLLIN,
+                       descriptors[0].rtnevents & (APR_POLLIN | APR_POLLOUT));
+    }
+
+    pfd.reqevents = APR_POLLOUT | APR_POLLET;
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poll(pollset, apr_time_from_sec(1), &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, num);
+    if (rv == APR_SUCCESS && num == 1) {
+        ABTS_INT_EQUAL(tc, APR_POLLOUT,
+                       descriptors[0].rtnevents & (APR_POLLIN | APR_POLLOUT));
+    }
+    rv = apr_pollset_poll(pollset, apr_time_from_msec(10), &num,
+                          &descriptors);
+    ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_TIMEUP(rv));
+
+    rv = apr_pollset_remove(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    close_readable(&r);
+    apr_pollset_destroy(pollset);
+}
+
+static void pollset_edge_readd(abts_case *tc, void *data)
+{
+    int i, n = 0;
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        edge_readd_method(tc, pollset_methods[i], &n);
+    }
+    if (!n) {
+        ABTS_NOT_IMPL(tc, "APR_POLLET not supported");
+    }
 }
 
 #if APR_HAVE_UNISTD_H && !defined(WIN32)
@@ -5368,6 +5578,255 @@ static void run_impl_tests(abts_suite *suite)
     abts_run_test(suite, pollcb_wakeup, NULL);
 }
 
+#if APR_HAS_THREADS
+#define NUM_POLLERS 8
+
+/* A poller thread counting the descriptors returned, by their client_data
+ * (an apr_uint32_t), until done
+ */
+typedef struct {
+    apr_pollset_poller_t *poller;
+    apr_thread_t *thd;
+    volatile apr_uint32_t *done;
+    apr_status_t failed;
+} counting_poller_t;
+
+static void * APR_THREAD_FUNC counting_poll(apr_thread_t *thd, void *data)
+{
+    counting_poller_t *cp = data;
+    const apr_pollfd_t *descriptors;
+    apr_int32_t num, i;
+    apr_status_t rv;
+
+    while (!apr_atomic_read32(cp->done)) {
+        rv = apr_pollset_poller_poll(cp->poller, apr_time_from_msec(20), &num,
+                                     &descriptors);
+        if (rv == APR_SUCCESS) {
+            for (i = 0; i < num; i++) {
+                apr_atomic_inc32(descriptors[i].client_data);
+            }
+        }
+        else if (!APR_STATUS_IS_TIMEUP(rv) && !APR_STATUS_IS_EINTR(rv)) {
+            cp->failed = rv;
+        }
+    }
+    apr_thread_exit(thd, APR_SUCCESS);
+    return NULL;
+}
+
+/* Start NUM_POLLERS counting pollers on pollset, return 0 if it has none */
+static int start_pollers(abts_case *tc, apr_pollset_t *pollset,
+                         counting_poller_t *cps, volatile apr_uint32_t *done)
+{
+    apr_status_t rv;
+    int i;
+
+    *done = 0;
+    for (i = 0; i < NUM_POLLERS; i++) {
+        rv = apr_pollset_poller_create(&cps[i].poller, pollset, 4, p);
+        if (rv == APR_ENOTIMPL) {
+            return 0;
+        }
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        cps[i].done = done;
+        cps[i].failed = APR_SUCCESS;
+    }
+    for (i = 0; i < NUM_POLLERS; i++) {
+        rv = apr_thread_create(&cps[i].thd, NULL, counting_poll, &cps[i], p);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    }
+    apr_sleep(apr_time_from_msec(20)); /* let them poll */
+    return 1;
+}
+
+static void stop_pollers(abts_case *tc, counting_poller_t *cps,
+                         volatile apr_uint32_t *done)
+{
+    apr_status_t retval;
+    int i;
+
+    apr_atomic_set32(done, 1);
+    for (i = 0; i < NUM_POLLERS; i++) {
+        apr_thread_join(&retval, cps[i].thd);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, cps[i].failed);
+    }
+}
+
+/* Until *count is not zero or the deadline */
+static void wait_counted(volatile apr_uint32_t *count, apr_time_t deadline)
+{
+    while (!apr_atomic_read32(count) && apr_time_now() < deadline) {
+        apr_sleep(apr_time_from_msec(1));
+    }
+}
+
+#define NUM_REARMS 10000
+#define REARM_SPIN_MAX 30000
+
+/* A readable one-shot descriptor is removed and added again, each time with
+ * another apr_pollfd_t, while several pollers poll its pollset.  Each of its
+ * registrations is returned once at most, none with the apr_pollfd_t of a
+ * later one (e.g. a notification dequeued before the removal and handled
+ * after it), and the last one is returned.  A random spin after each add
+ * lets the pollers dequeue a notification at any point of the next removal
+ * and add.
+ */
+static void poller_readd_method(abts_case *tc, apr_pollset_method_e m,
+                                int *n)
+{
+    apr_status_t rv;
+    apr_pollset_t *pollset;
+    counting_poller_t cps[NUM_POLLERS];
+    volatile apr_uint32_t done;
+    apr_pollfd_t pfd, *pfds;
+    apr_uint32_t *counts;
+    readable_t r;
+    volatile int spin;
+    int i;
+
+    if (!oneshot_supported(m)) {
+        return;
+    }
+    rv = apr_pollset_create_ex(&pollset, 2, p,
+                               APR_POLLSET_THREADSAFE | APR_POLLSET_NOCOPY |
+                               APR_POLLSET_NODEFAULT, m);
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+    if (!start_pollers(tc, pollset, cps, &done)) {
+        apr_pollset_destroy(pollset);
+        return;
+    }
+    ++*n;
+
+    make_readable(tc, &r, &pfd, 0);
+    wait_readable(tc, &r);
+    pfd.reqevents = APR_POLLIN | APR_POLLONESHOT;
+    pfds = apr_pcalloc(p, NUM_REARMS * sizeof(*pfds));
+    counts = apr_pcalloc(p, NUM_REARMS * sizeof(*counts));
+    for (i = 0; i < NUM_REARMS; i++) {
+        pfds[i] = pfd;
+        pfds[i].client_data = &counts[i];
+        if (i) {
+            rv = apr_pollset_remove(pollset, &pfds[i - 1]);
+            ABTS_ASSERT(tc, "remove",
+                        rv == APR_SUCCESS || APR_STATUS_IS_NOTFOUND(rv));
+        }
+        rv = apr_pollset_add(pollset, &pfds[i]);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        for (spin = rand() % REARM_SPIN_MAX; spin > 0; spin--) {
+        }
+        if (i % 8 == 7) {
+            /* Let the pollers dequeue sometimes */
+            apr_thread_yield();
+        }
+    }
+    wait_counted(&counts[NUM_REARMS - 1],
+                 apr_time_now() + apr_time_from_sec(2));
+    apr_sleep(apr_time_from_msec(100));
+    stop_pollers(tc, cps, &done);
+
+    for (i = 0; i < NUM_REARMS; i++) {
+        ABTS_ASSERT(tc, "returned once at most", counts[i] <= 1);
+    }
+    ABTS_INT_EQUAL(tc, 1, counts[NUM_REARMS - 1]);
+
+    close_readable(&r);
+    apr_pollset_destroy(pollset);
+}
+
+static void pollset_poller_readd(abts_case *tc, void *data)
+{
+    int i, n = 0;
+
+    for (i = 0; i < NUM_POLLSET_METHODS; i++) {
+        poller_readd_method(tc, pollset_methods[i], &n);
+    }
+    if (!n) {
+        ABTS_NOT_IMPL(tc,
+                      "pollset pollers with APR_POLLONESHOT not supported");
+    }
+}
+#endif /* APR_HAS_THREADS */
+
+#ifdef TEST_KQUEUE_FD
+/* An add for APR_POLLIN and APR_POLLOUT of a kqueue fd, which has a read
+ * filter but no write filter, fails with kqueue.  The read filter it added
+ * must not stay: nothing is returned, by the pollset nor by the pollcb, and
+ * the pollset doesn't return the next descriptor added with the stale
+ * filter's events.
+ */
+static void kqueue_failed_add(abts_case *tc, void *data)
+{
+    apr_pollset_t *pollset;
+    apr_pollcb_t *pollcb;
+    apr_pollfd_t pfd, ppfd;
+    apr_file_t *kf, *prd, *pwr;
+    apr_os_file_t kfd;
+    const apr_pollfd_t *descriptors;
+    apr_int32_t num;
+    apr_status_t rv;
+    int calls = 0;
+
+    if (apr_pollset_create_ex(&pollset, 4, p, APR_POLLSET_NODEFAULT,
+                              APR_POLLSET_KQUEUE) != APR_SUCCESS) {
+        ABTS_NOT_IMPL(tc, "kqueue not supported");
+        return;
+    }
+    rv = apr_pollcb_create_ex(&pollcb, 4, p, APR_POLLSET_NODEFAULT,
+                              APR_POLLSET_KQUEUE);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    kfd = kqueue();
+    ABTS_ASSERT(tc, "kqueue()", kfd >= 0);
+    rv = apr_os_file_put(&kf, &kfd, 0, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    /* Readable as a kqueue with an event pending */
+    rv = apr_file_pipe_create(&prd, &pwr, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    {
+        struct kevent ev;
+        apr_os_file_t pfd_w;
+
+        apr_os_file_get(&pfd_w, pwr);
+        EV_SET(&ev, pfd_w, EVFILT_WRITE, EV_ADD, 0, 0, NULL);
+        ABTS_INT_EQUAL(tc, 0, kevent(kfd, &ev, 1, NULL, 0, NULL));
+    }
+
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.desc_type = APR_POLL_FILE;
+    pfd.desc.f = kf;
+    pfd.reqevents = APR_POLLIN | APR_POLLOUT;
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_ASSERT(tc, "pollset add fails", rv != APR_SUCCESS);
+    rv = apr_pollcb_add(pollcb, &pfd);
+    ABTS_ASSERT(tc, "pollcb add fails", rv != APR_SUCCESS);
+
+    rv = apr_pollcb_poll(pollcb, apr_time_from_msec(100), count_pollcb_cb,
+                         &calls);
+    ABTS_INT_EQUAL(tc, APR_TIMEUP, rv);
+    ABTS_INT_EQUAL(tc, 0, calls);
+
+    memset(&ppfd, 0, sizeof(ppfd));
+    ppfd.desc_type = APR_POLL_FILE;
+    ppfd.desc.f = prd; /* never readable */
+    ppfd.reqevents = APR_POLLIN;
+    rv = apr_pollset_add(pollset, &ppfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    num = -1;
+    rv = apr_pollset_poll(pollset, apr_time_from_msec(100), &num,
+                          &descriptors);
+    ABTS_INT_EQUAL(tc, APR_TIMEUP, rv);
+    ABTS_INT_EQUAL(tc, 0, num);
+
+    apr_pollset_remove(pollset, &ppfd);
+    apr_pollset_destroy(pollset);
+    apr_file_close(kf);
+    apr_file_close(prd);
+    apr_file_close(pwr);
+}
+#endif
+
 abts_suite *testpoll(abts_suite *suite)
 {
     apr_size_t i;
@@ -5433,8 +5892,8 @@ abts_suite *testpoll(abts_suite *suite)
         abts_run_test(suite, pollcb_poll_in_cb, m);
         abts_run_test(suite, pollcb_wakeup_cb_error, m);
         abts_run_test(suite, pollcb_exclusive, m);
-        abts_run_test(suite, pollcb_exclusive_readd, m);
-        abts_run_test(suite, pollcb_oneshot_level_readd, m);
+        abts_run_test(suite, pollcb_readd_after_remove, m);
+        abts_run_test(suite, pollcb_edge_readd, m);
 #if APR_HAVE_UNISTD_H && !defined(WIN32)
         abts_run_test(suite, pollcb_high_fds, m);
 #endif
@@ -5453,6 +5912,14 @@ abts_suite *testpoll(abts_suite *suite)
     abts_run_test(suite, pollset_poller, NULL);
     abts_run_test(suite, pollset_poller_disarmed, NULL);
     abts_run_test(suite, pollset_oneshot_remove_both, NULL);
+    abts_run_test(suite, pollset_readd_after_remove, NULL);
+    abts_run_test(suite, pollset_edge_readd, NULL);
+#ifdef TEST_KQUEUE_FD
+    abts_run_test(suite, kqueue_failed_add, NULL);
+#endif
+#if APR_HAS_THREADS
+    abts_run_test(suite, pollset_poller_readd, NULL);
+#endif
     abts_run_test(suite, methods_options, NULL);
     abts_run_test(suite, pollset_rdhup, NULL);
     abts_run_test(suite, pollcb_rdhup, NULL);
