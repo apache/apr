@@ -102,6 +102,46 @@ APR_DECLARE(apr_time_t) apr_time_now(void)
     return aprtime;
 }
 
+/* The performance counter's frequency (fixed at boot), 0 if not available
+ * (GetTickCount64() then)
+ */
+static LONGLONG qpc_freq = 0LL;
+
+void apr__time_init(void)
+{
+    LARGE_INTEGER freq;
+    LARGE_INTEGER now;
+
+    /* Always succeeds since Windows XP, but maybe not with some hypervisors */
+    if (QueryPerformanceFrequency(&freq) &&
+        freq.QuadPart > 0 &&
+        QueryPerformanceCounter(&now)) {
+        qpc_freq = freq.QuadPart;
+    }
+}
+
+APR_DECLARE(apr_interval_time_t) apr_time_monotonic(void)
+{
+    if (qpc_freq) {
+        LARGE_INTEGER now;
+
+        /* Ignore the error: we already checked that QueryPerformanceCounter()
+         * works. We cannot switch between QueryPerformanceCounter() and
+         * GetTickCount64() during runtime because it break monotonic guarantee.*/
+        (void)QueryPerformanceCounter(&now);
+
+        /* Whole seconds, then the remainder's microseconds, so that the
+         * multiplication can't overflow
+        */
+        return apr_time_make(now.QuadPart / qpc_freq,
+                             now.QuadPart % qpc_freq * APR_USEC_PER_SEC / qpc_freq);
+    }
+    else {
+        /* Fallback to GetTickCount64() otherwise. */
+        return apr_time_from_msec(GetTickCount64());
+    }
+}
+
 APR_DECLARE(apr_status_t) apr_time_exp_gmt(apr_time_exp_t *result,
                                            apr_time_t input)
 {

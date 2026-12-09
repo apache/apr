@@ -88,7 +88,7 @@ int test_thread_mutex(int num_threads)
 {
     apr_thread_t *t[MAX_THREADS];
     apr_status_t s[MAX_THREADS];
-    apr_time_t time_start, time_stop;
+    apr_interval_time_t time_start, time_stop;
     int i;
 
     mutex_counter = 0;
@@ -114,7 +114,7 @@ int test_thread_mutex(int num_threads)
     }
     printf("OK\n");
 
-    time_start = apr_time_now();
+    time_start = apr_time_monotonic();
     apr_thread_mutex_unlock(thread_lock);
 
     /* printf("%-60s", "    Waiting for threads to exit"); */
@@ -123,7 +123,7 @@ int test_thread_mutex(int num_threads)
     }
     /* printf("OK\n"); */
 
-    time_stop = apr_time_now();
+    time_stop = apr_time_monotonic();
     printf("microseconds: %" APR_INT64_T_FMT " usec\n",
            (time_stop - time_start));
     if (mutex_counter != max_counter * num_threads)
@@ -136,7 +136,7 @@ int test_thread_mutex_nested(int num_threads)
 {
     apr_thread_t *t[MAX_THREADS];
     apr_status_t s[MAX_THREADS];
-    apr_time_t time_start, time_stop;
+    apr_interval_time_t time_start, time_stop;
     int i;
 
     mutex_counter = 0;
@@ -162,7 +162,7 @@ int test_thread_mutex_nested(int num_threads)
     }
     printf("OK\n");
 
-    time_start = apr_time_now();
+    time_start = apr_time_monotonic();
     apr_thread_mutex_unlock(thread_lock);
 
     /* printf("%-60s", "    Waiting for threads to exit"); */
@@ -171,7 +171,7 @@ int test_thread_mutex_nested(int num_threads)
     }
     /* printf("OK\n"); */
 
-    time_stop = apr_time_now();
+    time_stop = apr_time_monotonic();
     printf("microseconds: %" APR_INT64_T_FMT " usec\n",
            (time_stop - time_start));
     if (mutex_counter != max_counter * num_threads)
@@ -184,8 +184,8 @@ static int test_thread_mutex_timed(int num_threads)
 {
     apr_thread_t *t[MAX_THREADS];
     apr_status_t s[MAX_THREADS];
-    apr_time_t time_start, time_stop;
-    apr_time_t timeout;
+    apr_interval_time_t time_start, time_stop;
+    apr_interval_time_t timeout;
     int i;
 
     mutex_counter = 0;
@@ -213,7 +213,7 @@ static int test_thread_mutex_timed(int num_threads)
     }
     printf("OK\n");
 
-    time_start = apr_time_now();
+    time_start = apr_time_monotonic();
     apr_thread_mutex_unlock(thread_lock);
 
     /* printf("%-60s", "    Waiting for threads to exit"); */
@@ -222,7 +222,7 @@ static int test_thread_mutex_timed(int num_threads)
     }
     /* printf("OK\n"); */
 
-    time_stop = apr_time_now();
+    time_stop = apr_time_monotonic();
     printf("microseconds: %" APR_INT64_T_FMT " usec\n",
            (time_stop - time_start));
     if (mutex_counter != max_counter * num_threads)
@@ -235,7 +235,7 @@ int test_thread_rwlock(int num_threads)
 {
     apr_thread_t *t[MAX_THREADS];
     apr_status_t s[MAX_THREADS];
-    apr_time_t time_start, time_stop;
+    apr_interval_time_t time_start, time_stop;
     int i;
 
     mutex_counter = 0;
@@ -261,7 +261,7 @@ int test_thread_rwlock(int num_threads)
     }
     printf("OK\n");
 
-    time_start = apr_time_now();
+    time_start = apr_time_monotonic();
     apr_thread_rwlock_unlock(thread_rwlock);
 
     /* printf("%-60s", "    Waiting for threads to exit"); */
@@ -270,7 +270,7 @@ int test_thread_rwlock(int num_threads)
     }
     /* printf("OK\n"); */
 
-    time_stop = apr_time_now();
+    time_stop = apr_time_monotonic();
     printf("microseconds: %" APR_INT64_T_FMT " usec\n",
            (time_stop - time_start));
     if (mutex_counter != max_counter * num_threads)

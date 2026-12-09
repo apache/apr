@@ -1445,7 +1445,7 @@ struct threadsafe_poller {
 static void * APR_THREAD_FUNC threadsafe_poll(apr_thread_t *thd, void *data)
 {
     struct threadsafe_poller *poller = data;
-    apr_time_t deadline = apr_time_now() + apr_time_from_sec(5);
+    apr_interval_time_t deadline = apr_time_monotonic() + apr_time_from_sec(5);
     const apr_pollfd_t *descriptors;
     apr_int32_t num, i;
     apr_status_t rv;
@@ -1453,7 +1453,7 @@ static void * APR_THREAD_FUNC threadsafe_poll(apr_thread_t *thd, void *data)
     /* Until the descriptor added meanwhile is returned (APR_EINTR when the
      * poll is interrupted for it to be polled), or the deadline.
      */
-    while (!poller->got && apr_time_now() < deadline) {
+    while (!poller->got && apr_time_monotonic() < deadline) {
         rv = apr_pollset_poll(poller->pollset, apr_time_from_msec(100),
                               &num, &descriptors);
         for (i = 0; rv == APR_SUCCESS && i < num; i++) {
@@ -2024,7 +2024,7 @@ static void justsleep(abts_case *tc, void *data)
     const apr_pollfd_t *hot_files;
     apr_pollset_t *pollset;
     apr_status_t rv;
-    apr_time_t t1, t2;
+    apr_interval_time_t t1, t2;
     int i;
     apr_pollset_method_e methods[] = {
         APR_POLLSET_DEFAULT,
@@ -2035,9 +2035,9 @@ static void justsleep(abts_case *tc, void *data)
         APR_POLLSET_POLL};
 
     nsds = 1;
-    t1 = apr_time_now();
+    t1 = apr_time_monotonic();
     rv = apr_poll(NULL, 0, &nsds, JUSTSLEEP_DELAY);
-    t2 = apr_time_now();
+    t2 = apr_time_monotonic();
     ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_TIMEUP(rv));
     ABTS_INT_EQUAL(tc, 0, nsds);
     ABTS_ASSERT(tc,
@@ -2050,9 +2050,9 @@ static void justsleep(abts_case *tc, void *data)
             ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
 
             nsds = 1;
-            t1 = apr_time_now();
+            t1 = apr_time_monotonic();
             rv = apr_pollset_poll(pollset, JUSTSLEEP_DELAY, &nsds, &hot_files);
-            t2 = apr_time_now();
+            t2 = apr_time_monotonic();
             ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_TIMEUP(rv));
             ABTS_INT_EQUAL(tc, 0, nsds);
             ABTS_ASSERT(tc,
@@ -2067,9 +2067,9 @@ static void justsleep(abts_case *tc, void *data)
         if (rv != APR_ENOTIMPL) {
             ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
 
-            t1 = apr_time_now();
+            t1 = apr_time_monotonic();
             rv = apr_pollcb_poll(pollcb, JUSTSLEEP_DELAY, NULL, NULL);
-            t2 = apr_time_now();
+            t2 = apr_time_monotonic();
             ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_TIMEUP(rv));
             ABTS_ASSERT(tc,
                         "apr_pollcb_poll() didn't sleep",

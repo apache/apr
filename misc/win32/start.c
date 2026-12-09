@@ -24,6 +24,7 @@
 #include "wchar.h"
 #include "apr_arch_file_io.h"    /* bring in unicode-ness */
 #include "apr_arch_threadproc.h" /* bring in apr_threadproc_init */
+#include "apr_arch_atime.h"       /* apr__time_init() */
 #include "assert.h"
 
 /* This symbol is _private_, although it must be exported.
@@ -184,6 +185,8 @@ APR_DECLARE(apr_status_t) apr_initialize(void)
     if (apr_get_oslevel(&osver) != APR_SUCCESS) {
         return APR_EEXIST;
     }
+
+    apr__time_init();
 
     tls_apr_thread = TlsAlloc();
     if ((status = apr_pool_initialize()) != APR_SUCCESS)

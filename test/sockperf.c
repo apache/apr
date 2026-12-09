@@ -81,7 +81,7 @@ static apr_status_t sendRecvBuffer(apr_time_t *t, const char *buf,
     apr_status_t rv;
     apr_size_t len = size, thistime = size;
     char *recvBuf;
-    apr_time_t testStart = apr_time_now(), testEnd;
+    apr_interval_time_t testStart = apr_time_monotonic(), testEnd;
     int i;
 
     if (! sockAddr) {
@@ -120,7 +120,7 @@ static apr_status_t sendRecvBuffer(apr_time_t *t, const char *buf,
     *t = 0;
 
     /* START! */
-    testStart = apr_time_now();
+    testStart = apr_time_monotonic();
     rv = apr_socket_create(&sock, APR_INET, SOCK_STREAM, APR_PROTO_TCP,
                            pool);
     if (rv != APR_SUCCESS) {
@@ -163,7 +163,7 @@ static apr_status_t sendRecvBuffer(apr_time_t *t, const char *buf,
 
     closeConnection(sock);
     apr_socket_close(sock);
-    testEnd = apr_time_now();
+    testEnd = apr_time_monotonic();
     /* STOP! */
 
     if (thistime) {

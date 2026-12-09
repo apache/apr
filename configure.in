@@ -907,6 +907,65 @@ case $host in
        ;;
 esac
 
+# apr_time_monotonic(): clock_gettime(CLOCK_BOOTTIME) (counting the time
+# suspended), else clock_gettime(CLOCK_MONOTONIC), else OS/2's timer, else
+# apr_time_now() (APR_HAS_MONOTONIC_TIME 0); checked to work (no run-time
+# fallback), only to link when cross-compiling
+AC_SEARCH_LIBS(clock_gettime, rt)
+AC_CACHE_CHECK([for clock_gettime(CLOCK_BOOTTIME)], [apr_cv_clock_boottime],
+[AC_TRY_RUN([
+#include <time.h>
+
+int main(int argc, const char *argv[])
+{
+    struct timespec ts;
+
+    return clock_gettime(CLOCK_BOOTTIME, &ts) != 0;
+}], [apr_cv_clock_boottime=yes], [apr_cv_clock_boottime=no],
+[AC_TRY_LINK([
+#include <time.h>
+], [
+    struct timespec ts;
+    return clock_gettime(CLOCK_BOOTTIME, &ts);
+], [apr_cv_clock_boottime=yes], [apr_cv_clock_boottime=no])])])
+if test "$apr_cv_clock_boottime" = "yes"; then
+    AC_DEFINE([HAVE_CLOCK_BOOTTIME], 1,
+              [Define if clock_gettime(CLOCK_BOOTTIME) is available])
+fi
+AC_CACHE_CHECK([for clock_gettime(CLOCK_MONOTONIC)], [apr_cv_clock_monotonic],
+[AC_TRY_RUN([
+#include <time.h>
+
+int main(int argc, const char *argv[])
+{
+    struct timespec ts;
+
+    return clock_gettime(CLOCK_MONOTONIC, &ts) != 0;
+}], [apr_cv_clock_monotonic=yes], [apr_cv_clock_monotonic=no],
+[AC_TRY_LINK([
+#include <time.h>
+], [
+    struct timespec ts;
+    return clock_gettime(CLOCK_MONOTONIC, &ts);
+], [apr_cv_clock_monotonic=yes], [apr_cv_clock_monotonic=no])])])
+if test "$apr_cv_clock_monotonic" = "yes"; then
+    AC_DEFINE([HAVE_CLOCK_MONOTONIC], 1,
+              [Define if clock_gettime(CLOCK_MONOTONIC) is available])
+    apr_has_monotonic_time="1"
+elif test "$apr_cv_clock_boottime" = "yes"; then
+    apr_has_monotonic_time="1"
+else
+    case $host in
+    *-os2*)
+        apr_has_monotonic_time="1"
+        ;;
+    *)
+        apr_has_monotonic_time="0"
+        ;;
+    esac
+fi
+AC_SUBST(apr_has_monotonic_time)
+
 dnl ----------------------------- Checking for Threads
 echo "${nl}Checking for Threads..."
 

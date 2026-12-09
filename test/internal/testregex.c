@@ -31,8 +31,8 @@ int main( int argc, char** argv) {
     int rc;
     int i;
     int iters;
-    apr_time_t now;
-    apr_time_t end;
+    apr_interval_time_t begin;
+    apr_interval_time_t end;
     apr_hash_t *h;
 
 
@@ -63,29 +63,29 @@ int main( int argc, char** argv) {
     else {
         fprintf(stderr,"No Match\n");
     }
-    now = apr_time_now();
+    begin = apr_time_monotonic();
     for (i=0;i<iters;i++) {
         regexec( &regex, argv[2], 0, NULL,0) ;
     }
-    end=apr_time_now();
-    puts(apr_psprintf( context, "Time to run %d regex's          %8lld\n",iters,end-now));
+    end=apr_time_monotonic();
+    puts(apr_psprintf( context, "Time to run %d regex's          %8lld\n",iters,end-begin));
     h = apr_hash_make( context);
     for (i=0;i<70;i++) {
             apr_hash_set(h,apr_psprintf(context, "%dkey",i),APR_HASH_KEY_STRING,"1");
     }
-    now = apr_time_now();
+    begin = apr_time_monotonic();
     for (i=0;i<iters;i++) {
         apr_hash_get( h, argv[2], APR_HASH_KEY_STRING);
     }
-    end=apr_time_now();
-    puts(apr_psprintf( context, "Time to run %d hash (no find)'s %8lld\n",iters,end-now));
+    end=apr_time_monotonic();
+    puts(apr_psprintf( context, "Time to run %d hash (no find)'s %8lld\n",iters,end-begin));
     apr_hash_set(h, argv[2],APR_HASH_KEY_STRING,"1");
-    now = apr_time_now();
+    begin = apr_time_monotonic();
     for (i=0;i<iters;i++) {
         apr_hash_get( h, argv[2], APR_HASH_KEY_STRING);
     }
-    end=apr_time_now();
-    puts(apr_psprintf( context, "Time to run %d hash (find)'s    %8lld\n",iters,end-now));
+    end=apr_time_monotonic();
+    puts(apr_psprintf( context, "Time to run %d hash (find)'s    %8lld\n",iters,end-begin));
 
     return 0;
 }

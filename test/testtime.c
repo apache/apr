@@ -293,6 +293,27 @@ static void test_2038(abts_case *tc, void *data)
                        apr_time_exp_get(&t, &xt));
 }
 
+/* apr_time_monotonic() doesn't go backwards across calls, and advances
+ * across an apr_sleep() by at least the time slept
+ */
+static void test_monotonic(abts_case *tc, void *data)
+{
+    apr_interval_time_t t0, t1, t2;
+    int i;
+
+    t0 = t1 = apr_time_monotonic();
+    for (i = 0; i < 1000; i++) {
+        t2 = apr_time_monotonic();
+        ABTS_ASSERT(tc, "monotonic time went backwards", t2 >= t1);
+        t1 = t2;
+    }
+
+    apr_sleep(apr_time_from_msec(20));
+    t2 = apr_time_monotonic();
+    ABTS_ASSERT(tc, "monotonic time didn't advance across a sleep",
+                t2 - t0 >= apr_time_from_msec(20));
+}
+
 abts_suite *testtime(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -310,6 +331,7 @@ abts_suite *testtime(abts_suite *suite)
     abts_run_test(suite, test_exp_tz, NULL);
     abts_run_test(suite, test_strftimeoffset, NULL);
     abts_run_test(suite, test_2038, NULL);
+    abts_run_test(suite, test_monotonic, NULL);
 
     return suite;
 }

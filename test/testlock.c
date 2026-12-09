@@ -342,7 +342,7 @@ static void test_timeoutcond(abts_case *tc, void *data)
 {
     apr_status_t s;
     apr_interval_time_t timeout;
-    apr_time_t begin, end;
+    apr_interval_time_t begin, end;
     int i;
 
     s = apr_thread_mutex_create(&timeout_mutex, APR_THREAD_MUTEX_DEFAULT, p);
@@ -358,9 +358,9 @@ static void test_timeoutcond(abts_case *tc, void *data)
     for (i = 0; i < MAX_RETRY; i++) {
         apr_thread_mutex_lock(timeout_mutex);
 
-        begin = apr_time_now();
+        begin = apr_time_monotonic();
         s = apr_thread_cond_timedwait(timeout_cond, timeout_mutex, timeout);
-        end = apr_time_now();
+        end = apr_time_monotonic();
         apr_thread_mutex_unlock(timeout_mutex);
 
         if (s != APR_SUCCESS && !APR_STATUS_IS_TIMEUP(s)) {
@@ -385,7 +385,7 @@ static void test_timeoutmutex(abts_case *tc, void *data)
 {
     apr_status_t s;
     apr_interval_time_t timeout;
-    apr_time_t begin, end;
+    apr_interval_time_t begin, end;
     apr_thread_t *th;
     apr_uint32_t flag = 0;
     int i;
@@ -405,9 +405,9 @@ static void test_timeoutmutex(abts_case *tc, void *data)
     timeout = apr_time_from_sec(5);
 
     for (i = 0; i < MAX_RETRY; i++) {
-        begin = apr_time_now();
+        begin = apr_time_monotonic();
         s = apr_thread_mutex_timedlock(timeout_mutex, timeout);
-        end = apr_time_now();
+        end = apr_time_monotonic();
 
         if (s != APR_SUCCESS && !APR_STATUS_IS_TIMEUP(s)) {
             continue;

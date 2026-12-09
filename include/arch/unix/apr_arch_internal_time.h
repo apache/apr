@@ -21,4 +21,7 @@
 
 void apr_unix_setup_time(void);
 
+/* Choose apr_time_monotonic()'s clock (apr_initialize()) */
+void apr__time_init(void);
+
 #endif  /* TIME_INTERNAL_H */

@@ -42,10 +42,10 @@ static APR_INLINE
 int msgwait(const char *msg, int count, int duration, int sleep_ms)
 {
     int recvd = 0, i;
-    apr_time_t start = apr_time_now();
+    apr_interval_time_t start = apr_time_monotonic();
     apr_interval_time_t sleep_duration = apr_time_from_sec(duration);
     apr_interval_time_t sleep_delay = apr_time_from_msec(sleep_ms);
-    while (apr_time_now() - start < sleep_duration) {
+    while (apr_time_monotonic() - start < sleep_duration) {
         for (i = 0; i < N_BOXES; i++) {
             if (apr_atomic_cas32(&boxes[i].msgavail, 0, 1) == 1) {
                 if (msg) {
