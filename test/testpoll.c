@@ -1233,7 +1233,7 @@ static void pollset_oneshot(abts_case *tc, void *data)
 #endif
     }
     if (!n) {
-        ABTS_NOT_IMPL(tc, "APR_POLLONESHOT not supported");
+        ABTS_NOT_IMPL(tc, "APR_POLLONESHOT not supported by any method's pollset here");
     }
 }
 
@@ -1953,7 +1953,7 @@ static void pollset_edge_oneshot(abts_case *tc, void *data)
 #endif
     }
     if (!n) {
-        ABTS_NOT_IMPL(tc, "APR_POLLET with APR_POLLONESHOT not supported");
+        ABTS_NOT_IMPL(tc, "APR_POLLET with APR_POLLONESHOT not supported by any method's pollset here");
     }
 }
 
@@ -1968,7 +1968,7 @@ static void pollset_edge(abts_case *tc, void *data)
 #endif
     }
     if (!n) {
-        ABTS_NOT_IMPL(tc, "APR_POLLET not supported");
+        ABTS_NOT_IMPL(tc, "APR_POLLET not supported by any method's pollset here");
     }
 }
 
@@ -2218,7 +2218,7 @@ static void pollset_exclusive(abts_case *tc, void *data)
         exclusive_method(tc, pollset_methods[i], APR_POLLSET_NOCOPY, &n);
     }
     if (!n) {
-        ABTS_NOT_IMPL(tc, "APR_POLLEXCL not supported");
+        ABTS_NOT_IMPL(tc, "APR_POLLEXCL not supported by any method's pollset here");
     }
 }
 
@@ -2386,7 +2386,7 @@ static void pollset_threadsafe(abts_case *tc, void *data)
 #endif
     }
     if (!n) {
-        ABTS_NOT_IMPL(tc, "APR_POLLSET_THREADSAFE not supported");
+        ABTS_NOT_IMPL(tc, "APR_POLLSET_THREADSAFE not supported by any method's pollset here");
     }
 }
 
@@ -2492,7 +2492,7 @@ static void pollset_threadsafe_remove_close(abts_case *tc, void *data)
         remove_close_method(tc, pollset_methods[i], &n);
     }
     if (!n) {
-        ABTS_NOT_IMPL(tc, "APR_POLLSET_THREADSAFE not supported");
+        ABTS_NOT_IMPL(tc, "APR_POLLSET_THREADSAFE not supported by any method's pollset here");
     }
 }
 #endif
@@ -3541,7 +3541,7 @@ static void pollset_edge_readd(abts_case *tc, void *data)
         edge_readd_method(tc, pollset_methods[i], &n);
     }
     if (!n) {
-        ABTS_NOT_IMPL(tc, "APR_POLLET not supported");
+        ABTS_NOT_IMPL(tc, "APR_POLLET not supported by any method's pollset here");
     }
 }
 
@@ -5070,7 +5070,7 @@ static void pollset_poller(abts_case *tc, void *data)
 #endif
     }
     if (!n) {
-        ABTS_NOT_IMPL(tc, "pollset pollers not supported");
+        ABTS_NOT_IMPL(tc, "pollset pollers not supported by any method here");
     }
 }
 
@@ -5140,7 +5140,7 @@ static void pollset_poller_disarmed(abts_case *tc, void *data)
         poller_disarmed_method(tc, pollset_methods[i], &n);
     }
     if (!n) {
-        ABTS_NOT_IMPL(tc, "one-shot pollset pollers not supported");
+        ABTS_NOT_IMPL(tc, "one-shot pollset pollers not supported by any method here");
     }
 }
 
@@ -5248,7 +5248,7 @@ static void pollset_oneshot_remove_both(abts_case *tc, void *data)
         oneshot_remove_both_method(tc, pollset_methods[i], &n);
     }
     if (!n) {
-        ABTS_NOT_IMPL(tc, "APR_POLLONESHOT not supported");
+        ABTS_NOT_IMPL(tc, "APR_POLLONESHOT not supported by any method's pollset here");
     }
 }
 
@@ -5390,7 +5390,7 @@ static void pollset_rdhup(abts_case *tc, void *data)
         rdhup_method(tc, pollset_methods[i], 0, 1, &n);
     }
     if (!n) {
-        ABTS_NOT_IMPL(tc, "APR_POLLRDHUP not supported");
+        ABTS_NOT_IMPL(tc, "APR_POLLRDHUP not supported by any method's pollset here");
     }
 }
 
@@ -5403,7 +5403,7 @@ static void pollcb_rdhup(abts_case *tc, void *data)
         rdhup_method(tc, pollset_methods[i], 1, 1, &n);
     }
     if (!n) {
-        ABTS_NOT_IMPL(tc, "APR_POLLRDHUP not supported with pollcb");
+        ABTS_NOT_IMPL(tc, "APR_POLLRDHUP not supported by any method's pollcb here");
     }
 }
 
@@ -5422,7 +5422,8 @@ static void poll_rdhup(abts_case *tc, void *data)
     int i;
 
     if (!(apr_poll_method_options(apr_poll_method_get()) & APR_POLLRDHUP)) {
-        ABTS_NOT_IMPL(tc, "APR_POLLRDHUP not supported by apr_poll()");
+        ABTS_NOT_IMPL(tc, apr_psprintf(p, "%s: no APR_POLLRDHUP for apr_poll()",
+                                       apr_poll_method_name(apr_poll_method_get())));
         return;
     }
     make_socket_pair(tc, &srv, &cli);
@@ -5617,7 +5618,7 @@ static void poll_implicit_wakeup(abts_case *tc, void *data)
         implicit_wakeup_method(tc, pollset_methods[i], 1, 1, &n);
     }
     if (!n) {
-        ABTS_NOT_IMPL(tc, "APR_POLLSET_THREADSAFE not supported");
+        ABTS_NOT_IMPL(tc, "APR_POLLSET_THREADSAFE not supported by any method here");
     }
 }
 #endif
@@ -5901,8 +5902,7 @@ static void pollset_poller_readd(abts_case *tc, void *data)
         poller_readd_method(tc, pollset_methods[i], &n);
     }
     if (!n) {
-        ABTS_NOT_IMPL(tc,
-                      "pollset pollers with APR_POLLONESHOT not supported");
+        ABTS_NOT_IMPL(tc, "pollset pollers with APR_POLLONESHOT not supported by any method here");
     }
 }
 #endif /* APR_HAS_THREADS */
