@@ -1952,9 +1952,10 @@ static void pollset_edge_oneshot(abts_case *tc, void *data)
         edge_oneshot_method(tc, pollset_methods[i], 1, &n);
 #endif
     }
-    if (!n) {
-        ABTS_NOT_IMPL(tc, "APR_POLLET with APR_POLLONESHOT not supported by any method's pollset here");
-    }
+    /* Nothing reported when no method here supports both APR_POLLET and
+     * APR_POLLONESHOT (each, never together): pollset_edge() or
+     * pollset_oneshot() says so already
+     */
 }
 
 static void pollset_edge(abts_case *tc, void *data)
