@@ -72,7 +72,8 @@ extern "C" {
                                       * thread-safe
                                       */
 #define APR_POLLSET_NOCOPY     0x002 /**< Descriptors passed to apr_pollset_add()
-                                      * are not copied
+                                      * need not be copied (see
+                                      * apr_pollset_add())
                                       */
 #define APR_POLLSET_WAKEABLE   0x004 /**< Poll operations are interruptable by
                                       * apr_pollset_wakeup() or apr_pollcb_wakeup()
@@ -230,7 +231,7 @@ APR_DECLARE(apr_status_t) apr_pollset_destroy(apr_pollset_t *pollset);
  *         allowed for implementations where option (1) is impossible
  *         or impractical.
  * @remark If the pollset has been created with APR_POLLSET_NOCOPY, the
- *         apr_pollfd_t structure referenced by descriptor will not be copied
+ *         apr_pollfd_t structure referenced by descriptor may not be copied
  *         and must have a lifetime at least as long as the pollset.
  * @remark Do not add the same socket or file descriptor to the same pollset
  *         multiple times, even if the requested events differ for the
@@ -329,8 +330,58 @@ APR_DECLARE(const char *) apr_pollset_method_name(apr_pollset_t *pollset);
  */
 APR_DECLARE(apr_poll_method_e) apr_pollset_method_get(apr_pollset_t *pollset);
 
+/** Opaque structure used for one thread's polls of a pollset */
+typedef struct apr_pollset_poller_t apr_pollset_poller_t;
+
 /**
- * Interrupt the blocked apr_pollset_poll() call.
+ * Create a poller of a pollset, for one thread to poll the pollset while
+ * others poll it too, each with its own poller.
+ * @param poller The poller created (output parameter)
+ * @param pollset The pollset to poll, created with APR_POLLSET_NOCOPY
+ * @param max The maximum number of descriptors a poll returns (at least 1)
+ * @param p The pool to allocate the poller from, used by the polling thread
+ *          only (e.g. its own)
+ * @return APR_SUCCESS, APR_EINVAL if max is less than 1, APR_ENOTIMPL if the
+ *         pollset's method doesn't support pollers or the pollset was not
+ *         created with APR_POLLSET_NOCOPY, or another error.
+ * @remark The poller and its results stay valid as long as both the pollset
+ *         and p.
+ * @remark Several threads polling the pollset concurrently, each with its
+ *         own poller, need an APR_POLLSET_THREADSAFE pollset; without it,
+ *         one poller at a time.
+ */
+APR_DECLARE(apr_status_t) apr_pollset_poller_create(apr_pollset_poller_t **poller,
+                                                    apr_pollset_t *pollset,
+                                                    apr_int32_t max,
+                                                    apr_pool_t *p);
+
+/**
+ * Block for activity on the descriptor(s) in a poller's pollset, as with
+ * apr_pollset_poll(), the signalled descriptors returned in the poller's
+ * array (at most its max).
+ * @param poller The poller to use
+ * @param timeout The amount of time in microseconds to wait, as for
+ *                apr_pollset_poll()
+ * @param num Number of signalled descriptors (output parameter)
+ * @param descriptors Array of signalled descriptors (output parameter)
+ * @return As apr_pollset_poll().
+ * @remark Each signalled APR_POLLONESHOT descriptor is returned to a single
+ *         poller.  apr_pollset_wakeup() interrupts at least one polling
+ *         thread, possibly several (epoll, kqueue, port): callers check what
+ *         the wakeup signals after any return.
+ * @remark Polling from several threads concurrently, or adding or removing
+ *         descriptors while polling, needs an APR_POLLSET_THREADSAFE
+ *         pollset; with the poll and select methods, a descriptor added
+ *         during the call is polled from the next one.
+ */
+APR_DECLARE(apr_status_t) apr_pollset_poller_poll(apr_pollset_poller_t *poller,
+                                                  apr_interval_time_t timeout,
+                                                  apr_int32_t *num,
+                                                  const apr_pollfd_t **descriptors);
+
+/**
+ * Interrupt a blocked apr_pollset_poll() or apr_pollset_poller_poll() call:
+ * at least one of the threads polling the pollset, possibly several.
  * @param pollset The pollset to use
  * @remark If the pollset was not created with APR_POLLSET_WAKEABLE the
  *         return value is APR_EINIT.

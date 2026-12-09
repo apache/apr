@@ -278,3 +278,43 @@ APR_DECLARE(apr_status_t) apr_pollset_poll(apr_pollset_t *pollset,
 {
     return (*pollset->provider->poll)(pollset, timeout, num, descriptors);
 }
+
+APR_DECLARE(apr_status_t) apr_pollset_poller_create(apr_pollset_poller_t **poller,
+                                                    apr_pollset_t *pollset,
+                                                    apr_int32_t max,
+                                                    apr_pool_t *p)
+{
+    apr_pollset_poller_t *pr;
+    apr_status_t rv;
+
+    *poller = NULL;
+    if (max <= 0) {
+        return APR_EINVAL;
+    }
+    if (!pollset->provider->poller_poll
+        || !(pollset->flags & APR_POLLSET_NOCOPY)) {
+        return APR_ENOTIMPL;
+    }
+    pr = apr_pcalloc(p, sizeof(*pr));
+    pr->pollset = pollset;
+    pr->max = max;
+    pr->results = apr_palloc(p, max * sizeof(*pr->results));
+    if (pollset->provider->poller_create) {
+        rv = (*pollset->provider->poller_create)(pr, p);
+        if (rv != APR_SUCCESS) {
+            return rv;
+        }
+    }
+    *poller = pr;
+    return APR_SUCCESS;
+}
+
+APR_DECLARE(apr_status_t) apr_pollset_poller_poll(apr_pollset_poller_t *poller,
+                                                  apr_interval_time_t timeout,
+                                                  apr_int32_t *num,
+                                                  const apr_pollfd_t **descriptors)
+{
+    *num = 0;
+    *descriptors = poller->results;
+    return (*poller->pollset->provider->poller_poll)(poller, timeout, num);
+}

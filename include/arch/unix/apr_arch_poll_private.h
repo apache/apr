@@ -111,8 +111,46 @@ struct pfd_elem_t {
 #ifdef HAVE_PORT_CREATE
    int on_query_ring;
    int rearmed; /* see poll_fired() */
+   int dead;    /* see release_elem() */
 #endif
 };
+
+/* The ring heads of pfd_elem_t */
+APR_RING_HEAD(pfd_ring_t, pfd_elem_t);
+
+/* The element of the descriptor d taken off the ring head, or NULL */
+static APR_INLINE pfd_elem_t *pfd_ring_take(struct pfd_ring_t *head,
+                                            const apr_pollfd_t *d)
+{
+    pfd_elem_t *ep;
+
+    for (ep = APR_RING_FIRST(head);
+         ep != APR_RING_SENTINEL(head, pfd_elem_t, link);
+         ep = APR_RING_NEXT(ep, link)) {
+        if (ep->pfd.desc.s == d->desc.s) {
+            APR_RING_REMOVE(ep, link);
+            return ep;
+        }
+    }
+    return NULL;
+}
+
+/* An element taken off the free ring head, else allocated from pool */
+static APR_INLINE pfd_elem_t *pfd_ring_get(struct pfd_ring_t *head,
+                                           apr_pool_t *pool)
+{
+    pfd_elem_t *ep;
+
+    if (!APR_RING_EMPTY(head, pfd_elem_t, link)) {
+        ep = APR_RING_FIRST(head);
+        APR_RING_REMOVE(ep, link);
+    }
+    else {
+        ep = apr_palloc(pool, sizeof(pfd_elem_t));
+        APR_RING_ELEM_INIT(ep, link);
+    }
+    return ep;
+}
 
 #endif
 
@@ -173,11 +211,23 @@ struct apr_pollcb_t {
     const apr_pollcb_provider_t *provider;
 };
 
+struct apr_pollset_poller_t {
+    apr_pollset_t *pollset;
+    apr_int32_t max;
+    apr_pollfd_t *results;      /* max */
+    void *buf;                  /* the method's (provider->poller_create()) */
+};
+
 struct apr_pollset_provider_t {
     apr_status_t (*create)(apr_pollset_t *, apr_uint32_t, apr_pool_t *, apr_uint32_t);
     apr_status_t (*add)(apr_pollset_t *, const apr_pollfd_t *);
     apr_status_t (*remove)(apr_pollset_t *, const apr_pollfd_t *);
     apr_status_t (*poll)(apr_pollset_t *, apr_interval_time_t, apr_int32_t *, const apr_pollfd_t **);
+    /* NOCOPY pollsets only, poller_poll NULL if not supported (APR_ENOTIMPL),
+     * poller_create NULL if the poller needs no buffer
+     */
+    apr_status_t (*poller_create)(apr_pollset_poller_t *, apr_pool_t *);
+    apr_status_t (*poller_poll)(apr_pollset_poller_t *, apr_interval_time_t, apr_int32_t *);
     apr_status_t (*cleanup)(apr_pollset_t *);
     const char *name;
     apr_poll_method_e method;
@@ -221,6 +271,78 @@ apr_status_t apr_poll_create_wakeup_socket(apr_pool_t *pool, apr_pollfd_t *pfd,
                                          apr_socket_t **wakeup_socket);
 apr_status_t apr_poll_close_wakeup_socket(apr_socket_t **wakeup_socket);
 void apr_poll_drain_wakeup_socket(volatile apr_uint32_t *wakeup_set, apr_socket_t **wakeup_socket);
+#endif
+
+/* Whether the descriptor d is the wakeup pipe (or socket) of a WAKEABLE
+ * pollset or pollcb, and drain it
+ */
+static APR_INLINE int pollset_is_wakeup(apr_pollset_t *pollset,
+                                        const apr_pollfd_t *d)
+{
+#if WAKEUP_USES_PIPE
+    return ((pollset->flags & APR_POLLSET_WAKEABLE)
+            && d->desc_type == APR_POLL_FILE
+            && d->desc.f == pollset->wakeup_pipe[0]);
+#else
+    return ((pollset->flags & APR_POLLSET_WAKEABLE)
+            && d->desc_type == APR_POLL_SOCKET
+            && d->desc.s == pollset->wakeup_socket[0]);
+#endif
+}
+
+static APR_INLINE void pollset_drain_wakeup(apr_pollset_t *pollset)
+{
+#if WAKEUP_USES_PIPE
+    apr_poll_drain_wakeup_pipe(&pollset->wakeup_set, pollset->wakeup_pipe);
+#else
+    apr_poll_drain_wakeup_socket(&pollset->wakeup_set, pollset->wakeup_socket);
+#endif
+}
+
+static APR_INLINE int pollcb_is_wakeup(apr_pollcb_t *pollcb,
+                                       const apr_pollfd_t *d)
+{
+#if WAKEUP_USES_PIPE
+    return ((pollcb->flags & APR_POLLSET_WAKEABLE)
+            && d->desc_type == APR_POLL_FILE
+            && d->desc.f == pollcb->wakeup_pipe[0]);
+#else
+    return ((pollcb->flags & APR_POLLSET_WAKEABLE)
+            && d->desc_type == APR_POLL_SOCKET
+            && d->desc.s == pollcb->wakeup_socket[0]);
+#endif
+}
+
+static APR_INLINE void pollcb_drain_wakeup(apr_pollcb_t *pollcb)
+{
+#if WAKEUP_USES_PIPE
+    apr_poll_drain_wakeup_pipe(&pollcb->wakeup_set, pollcb->wakeup_pipe);
+#else
+    apr_poll_drain_wakeup_socket(&pollcb->wakeup_set, pollcb->wakeup_socket);
+#endif
+}
+
+#ifndef WIN32
+/* The fd of the descriptor d (a socket's or a file's) */
+static APR_INLINE apr_os_sock_t poll_desc_fd(const apr_pollfd_t *d)
+{
+    return (d->desc_type == APR_POLL_SOCKET) ? d->desc.s->socketdes
+                                             : d->desc.f->filedes;
+}
+
+/* The struct timespec *ts of a timeout in microseconds, or NULL if negative
+ * (no timeout)
+ */
+static APR_INLINE struct timespec *poll_timespec(apr_interval_time_t timeout,
+                                                 struct timespec *ts)
+{
+    if (timeout < 0) {
+        return NULL;
+    }
+    ts->tv_sec = (time_t)apr_time_sec(timeout);
+    ts->tv_nsec = (long)apr_time_usec(timeout) * 1000;
+    return ts;
+}
 #endif
 
 #endif /* APR_ARCH_POLL_PRIVATE_H */
