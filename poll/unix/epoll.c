@@ -25,6 +25,35 @@
 
 #if defined(HAVE_EPOLL)
 
+#if defined(HAVE_EPOLL_PWAIT2)
+#include <time.h>
+#endif
+
+/* epoll_wait() with a timeout in microseconds (negative for no timeout):
+ * epoll_pwait2() is precise to the microsecond where available (configure),
+ * epoll_wait() takes milliseconds (the timeout rounded up then).
+ */
+static int do_epoll_wait(int epfd, struct epoll_event *events,
+                         int maxevents, apr_interval_time_t timeout)
+{
+#if defined(HAVE_EPOLL_PWAIT2)
+    struct timespec ts, *tsp = NULL;
+
+    if (timeout >= 0) {
+        ts.tv_sec = (time_t)apr_time_sec(timeout);
+        ts.tv_nsec = (long)apr_time_usec(timeout) * 1000;
+        tsp = &ts;
+    }
+    return epoll_pwait2(epfd, events, maxevents, tsp, NULL);
+#else
+    if (timeout > 0) {
+        /* convert microseconds to milliseconds (round up) */
+        timeout = (timeout + 999) / 1000;
+    }
+    return epoll_wait(epfd, events, maxevents, (int)timeout);
+#endif
+}
+
 static unsigned get_epoll_event(apr_int16_t event)
 {
     unsigned rv = 0;
@@ -264,12 +293,8 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
 
     *num = 0;
 
-    if (timeout > 0) {
-        timeout = (timeout + 999) / 1000;
-    }
-
-    ret = epoll_wait(pollset->p->epoll_fd, pollset->p->pollset, pollset->nalloc,
-                     timeout);
+    ret = do_epoll_wait(pollset->p->epoll_fd, pollset->p->pollset,
+                          pollset->nalloc, timeout);
     if (ret < 0) {
         rv = apr_get_netos_error();
     }
@@ -445,12 +470,8 @@ static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
     int ret, i;
     apr_status_t rv = APR_SUCCESS;
 
-    if (timeout > 0) {
-        timeout = (timeout + 999) / 1000;
-    }
-
-    ret = epoll_wait(pollcb->fd, pollcb->pollset.epoll, pollcb->nalloc,
-                     timeout);
+    ret = do_epoll_wait(pollcb->fd, pollcb->pollset.epoll, pollcb->nalloc,
+                          timeout);
     if (ret < 0) {
         rv = apr_get_netos_error();
     }

@@ -29,6 +29,52 @@
 #include <alloca.h>
 #endif
 
+#if defined(HAVE_PPOLL)
+#include <time.h>
+#endif
+
+#ifdef WIN32
+typedef ULONG nfds_t; /* WSAPoll()'s */
+#endif
+
+/* poll() with a timeout in microseconds (negative for no timeout): ppoll() is
+ * precise to the microsecond where available, poll() and WSAPoll() take
+ * milliseconds (the timeout rounded up then). WSAPoll() requires at least one
+ * socket: an empty set sleeps for the timeout.
+ */
+static int do_poll(struct pollfd *fds, nfds_t nfds,
+                   apr_interval_time_t timeout)
+{
+#if defined(HAVE_PPOLL)
+    struct timespec ts, *tsp = NULL;
+
+    if (timeout >= 0) {
+        ts.tv_sec = (time_t)apr_time_sec(timeout);
+        ts.tv_nsec = (long)apr_time_usec(timeout) * 1000;
+        tsp = &ts;
+    }
+    return ppoll(fds, nfds, tsp, NULL);
+#else
+#ifdef WIN32
+    if (nfds == 0) {
+        if (timeout > 0) {
+            apr_sleep(timeout);
+        }
+        return 0;
+    }
+#endif
+    if (timeout > 0) {
+        /* convert microseconds to milliseconds (round up) */
+        timeout = (timeout + 999) / 1000;
+    }
+#ifdef WIN32
+    return WSAPoll(fds, nfds, (int)timeout);
+#else
+    return poll(fds, nfds, (int)timeout);
+#endif
+#endif
+}
+
 static apr_int16_t get_event(apr_int16_t event)
 {
     apr_int16_t rv = 0;
@@ -113,12 +159,7 @@ APR_DECLARE(apr_status_t) apr_poll(apr_pollfd_t *aprset, apr_int32_t num,
     }
     num_to_poll = i;
 
-    if (timeout > 0) {
-        /* convert microseconds to milliseconds (round up) */
-        timeout = (timeout + 999) / 1000;
-    }
-
-    i = poll(pollset, num_to_poll, timeout);
+    i = do_poll(pollset, num_to_poll, timeout);
     (*nsds) = i;
 
     if (i > 0) { /* poll() sets revents only if an event was signalled;
@@ -236,26 +277,7 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
 
     *num = 0;
 
-#ifdef WIN32
-    /* WSAPoll() requires at least one socket. */
-    if (pollset->nelts == 0) {
-        if (timeout > 0) {
-            apr_sleep(timeout);
-            return APR_TIMEUP;
-        }
-        return APR_SUCCESS;
-    }
-#endif
-
-    if (timeout > 0) {
-        timeout = (timeout + 999) / 1000;
-    }
-
-#ifdef WIN32
-    ret = WSAPoll(pollset->p->pollset, pollset->nelts, (int)timeout);
-#else
-    ret = poll(pollset->p->pollset, pollset->nelts, timeout);
-#endif
+    ret = do_poll(pollset->p->pollset, pollset->nelts, timeout);
     if (ret < 0) {
         return apr_get_netos_error();
     }
@@ -396,26 +418,7 @@ static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
     apr_status_t rv = APR_SUCCESS;
     apr_uint32_t i;
 
-#ifdef WIN32
-    /* WSAPoll() requires at least one socket. */
-    if (pollcb->nelts == 0) {
-        if (timeout > 0) {
-            apr_sleep(timeout);
-            return APR_TIMEUP;
-        }
-        return APR_SUCCESS;
-    }
-#endif
-
-    if (timeout > 0) {
-        timeout = (timeout + 999) / 1000;
-    }
-
-#ifdef WIN32
-    ret = WSAPoll(pollcb->pollset.ps, pollcb->nelts, (int)timeout);
-#else
-    ret = poll(pollcb->pollset.ps, pollcb->nelts, timeout);
-#endif
+    ret = do_poll(pollcb->pollset.ps, pollcb->nelts, timeout);
     if (ret < 0) {
         return apr_get_netos_error();
     }
