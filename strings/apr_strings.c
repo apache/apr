@@ -215,16 +215,6 @@ APR_DECLARE(char *) apr_pstrcatv(apr_pool_t *a, const struct iovec *vec,
     return res;
 }
 
-#if defined(HAVE_WEAK_SYMBOLS)
-void apr__memzero_explicit(void *buffer, apr_size_t size);
-
-__attribute__ ((weak))
-void apr__memzero_explicit(void *buffer, apr_size_t size)
-{
-    memset(buffer, 0, size);
-}
-#endif
-
 APR_DECLARE(apr_status_t) apr_memzero_explicit(void *buffer, apr_size_t size)
 {
 #if defined(WIN32)
@@ -235,8 +225,12 @@ APR_DECLARE(apr_status_t) apr_memzero_explicit(void *buffer, apr_size_t size)
     if (size) {
         return memset_s(buffer, (rsize_t)size, 0, (rsize_t)size);
     }
-#elif defined(HAVE_WEAK_SYMBOLS)
-    apr__memzero_explicit(buffer, size);
+#elif defined(__GNUC__)
+    /* The empty asm reads the buffer and clobbers the memory, as far as the
+     * compiler knows, so the memset() can't be elided (also with LTO).
+     */
+    memset(buffer, 0, size);
+    __asm__ __volatile__("" : : "r"(buffer) : "memory");
 #else
     apr_size_t i;
     volatile unsigned char *volatile ptr = buffer;

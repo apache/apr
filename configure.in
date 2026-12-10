@@ -655,22 +655,6 @@ if test "$ap_cv_atomic_builtins64" = "yes" -o "$ap_cv__atomic_builtins64" = "yes
     fi
 fi
 
-AC_CACHE_CHECK([whether the compiler handles weak symbols], [ap_cv_weak_symbols],
-[AC_TRY_RUN([
-__attribute__ ((weak))
-int weak_noop(void)
-{
-    return 0;
-}
-int main(int argc, char **argv)
-{
-    return weak_noop();
-}], [ap_cv_weak_symbols=yes], [ap_cv_weak_symbols=no], [ap_cv_weak_symbols=no])])
-
-if test "$ap_cv_weak_symbols" = "yes"; then
-    AC_DEFINE(HAVE_WEAK_SYMBOLS, 1, [Define if compiler handles weak symbols])
-fi
-
 case $host in
     powerpc-405-*)
         # The IBM ppc405cr processor has a bugged stwcx instruction.
