@@ -322,6 +322,9 @@ apr_status_t apr_socket_sendfile(apr_socket_t *sock, apr_file_t *file,
         arv = apr_socket_sendv(sock, hdtr->headers, hdtr->numheaders, &n);
         *len += n;
         if (arv != APR_SUCCESS) {
+            if (nopush_set) {
+                apr_socket_opt_set(sock, APR_TCP_NOPUSH, 0);
+            }
             return arv;
         }
 
@@ -491,23 +494,20 @@ apr_status_t apr_socket_sendfile(apr_socket_t *sock, apr_file_t *file,
                       flags);        /* undefined, set to 0 */
 
         if (rv == -1) {
-            if (errno == EAGAIN) {
-                if (sock->timeout > 0) {
-                    sock->options |= APR_INCOMPLETE_WRITE;
-                }
-                /* BSD's sendfile can return -1/EAGAIN even if it
-                 * sent bytes.  Sanitize the result so we get normal EAGAIN
-                 * semantics w.r.t. bytes sent.
-                 */
-                if (nbytes) {
-                    *len += nbytes;
-                    /* normal exit for a big file & non-blocking io */
-                    return APR_SUCCESS;
-                }
-                if (sock->timeout <= 0) {
-                    /* normal exit for a non-blocking io which would block */
-                    break;
-                }
+            if (errno == EAGAIN && sock->timeout > 0) {
+                sock->options |= APR_INCOMPLETE_WRITE;
+            }
+            /* OS X's sendfile can return -1/EAGAIN or -1/EINTR even if it
+             * sent bytes (nbytes): return them as a partial write rather
+             * than sending them again from the same offset.
+             */
+            if ((errno == EAGAIN || errno == EINTR) && nbytes) {
+                *len += nbytes;
+                return APR_SUCCESS;
+            }
+            if (errno == EAGAIN && sock->timeout <= 0) {
+                /* normal exit for a non-blocking io which would block */
+                break;
             }
         }
         else {       /* rv == 0 (or the kernel is broken) */
@@ -598,6 +598,7 @@ apr_status_t apr_socket_sendfile(apr_socket_t * sock, apr_file_t * file,
              * header or file bytes to send because bytes_to_send == 0
              * means send the whole file.
              */
+            nbytes = 0;
             rv = sendfile(file->filedes, /* file to be sent */
                           sock->socketdes, /* socket */
                           *offset,       /* where in the file to start */
@@ -607,23 +608,22 @@ apr_status_t apr_socket_sendfile(apr_socket_t * sock, apr_file_t * file,
                           flags);        /* undefined, set to 0 */
 
             if (rv == -1) {
-                if (errno == EAGAIN) {
-                    if (sock->timeout > 0) {
-                        sock->options |= APR_INCOMPLETE_WRITE;
-                    }
-                    /* FreeBSD's sendfile can return -1/EAGAIN even if it
-                     * sent bytes.  Sanitize the result so we get normal EAGAIN
-                     * semantics w.r.t. bytes sent.
-                     */
-                    if (nbytes) {
-                        *len += nbytes;
-                        /* normal exit for a big file & non-blocking io */
-                        return APR_SUCCESS;
-                    }
-                    if (sock->timeout <= 0) {
-                        /* normal exit for a non-blocking io which would block */
-                        break;
-                    }
+                if (errno == EAGAIN && sock->timeout > 0) {
+                    sock->options |= APR_INCOMPLETE_WRITE;
+                }
+                /* FreeBSD's sendfile can fail (EAGAIN, EINTR or another
+                 * error) after it sent bytes (nbytes): return them as a
+                 * partial write rather than sending them again from the same
+                 * offset, or losing their count; an error comes back with
+                 * the next call.
+                 */
+                if (nbytes) {
+                    *len += nbytes;
+                    return APR_SUCCESS;
+                }
+                if (errno == EAGAIN && sock->timeout <= 0) {
+                    /* normal exit for a non-blocking io which would block */
+                    break;
                 }
             }
             else {       /* rv == 0 (or the kernel is broken) */
