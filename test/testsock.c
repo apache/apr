@@ -592,6 +592,50 @@ static void test_wait(abts_case *tc, void *data)
     APR_ASSERT_SUCCESS(tc, "couldn't close server socket", rv);
 }
 
+/* apr_socket_wait() for writing returns (ready) as soon as a non-blocking
+ * connect() to a closed port is refused, as poll() reports it on Unix
+ * (Windows' select() in the except set only).
+ */
+static void test_wait_connect_failed(abts_case *tc, void *data)
+{
+    apr_status_t rv;
+    apr_socket_t *bound, *client;
+    apr_sockaddr_t *sa, *to;
+    apr_interval_time_t start_time, end_time;
+
+    rv = apr_sockaddr_info_get(&sa, "127.0.0.1", APR_INET, 0, 0, p);
+    APR_ASSERT_SUCCESS(tc, "getting the local address", rv);
+    rv = apr_socket_create(&bound, APR_INET, SOCK_STREAM, APR_PROTO_TCP, p);
+    APR_ASSERT_SUCCESS(tc, "creating a socket for a free port", rv);
+    rv = apr_socket_bind(bound, sa);
+    APR_ASSERT_SUCCESS(tc, "binding it", rv);
+    rv = apr_socket_addr_get(&to, APR_LOCAL, bound);
+    APR_ASSERT_SUCCESS(tc, "getting its address", rv);
+    apr_socket_close(bound); /* a closed port, refused everywhere */
+
+    rv = apr_socket_create(&client, APR_INET, SOCK_STREAM, APR_PROTO_TCP, p);
+    APR_ASSERT_SUCCESS(tc, "creating the client socket", rv);
+    rv = apr_socket_timeout_set(client, 0);
+    APR_ASSERT_SUCCESS(tc, "setting the client socket non-blocking", rv);
+    rv = apr_socket_connect(client, to);
+    if (!APR_STATUS_IS_EINPROGRESS(rv)) {
+        /* refused at once, nothing to wait for */
+        apr_socket_close(client);
+        return;
+    }
+
+    rv = apr_socket_timeout_set(client, apr_time_from_sec(10));
+    APR_ASSERT_SUCCESS(tc, "setting the client socket timeout", rv);
+    start_time = apr_time_monotonic();
+    rv = apr_socket_wait(client, APR_WAIT_WRITE);
+    end_time = apr_time_monotonic();
+    APR_ASSERT_SUCCESS(tc, "apr_socket_wait() returns when the connect is refused", rv);
+    ABTS_ASSERT(tc, "apr_socket_wait() returned before its time out",
+                end_time - start_time < apr_time_from_sec(10));
+
+    apr_socket_close(client);
+}
+
 /* Make sure that setting a connected socket non-blocking works
  * when the listening socket was non-blocking.
  * If APR thinks that non-blocking is inherited but it really
@@ -785,6 +829,7 @@ abts_suite *testsock(abts_suite *suite)
     abts_run_test(suite, test_print_addr, NULL);
     abts_run_test(suite, test_get_addr, NULL);
     abts_run_test(suite, test_wait, NULL);
+    abts_run_test(suite, test_wait_connect_failed, NULL);
     abts_run_test(suite, test_nonblock_inheritance, NULL);
     abts_run_test(suite, test_freebind, NULL);
     abts_run_test(suite, test_zone, NULL);

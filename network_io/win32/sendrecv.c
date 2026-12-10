@@ -435,7 +435,7 @@ APR_DECLARE(apr_status_t) apr_socket_sendfile(apr_socket_t *sock,
 
 APR_DECLARE(apr_status_t) apr_socket_wait(apr_socket_t *sock, apr_wait_type_t direction)
 {
-    fd_set fdset, *rptr, *wptr;
+    fd_set fdset, exceptset, *rptr, *wptr, *eptr;
     int rc;
     struct timeval tv, *tvptr;
 
@@ -450,6 +450,13 @@ APR_DECLARE(apr_status_t) apr_socket_wait(apr_socket_t *sock, apr_wait_type_t di
         rptr = NULL;
         wptr = &fdset;
     }
+    /* A failed non-blocking connect() is reported in the except set only,
+     * not in the write set: it's ready then too (the error follows), as
+     * poll() reports it elsewhere.
+     */
+    FD_ZERO(&exceptset);
+    FD_SET(sock->socketdes, &exceptset);
+    eptr = (direction == APR_WAIT_WRITE) ? &exceptset : NULL;
 
     if (sock->timeout < 0) {
         tvptr = NULL;
@@ -460,7 +467,7 @@ APR_DECLARE(apr_status_t) apr_socket_wait(apr_socket_t *sock, apr_wait_type_t di
         tv.tv_usec = (int)apr_time_usec(sock->timeout);
         tvptr = &tv;
     }
-    rc = select(/* ignored */ FD_SETSIZE+1, rptr, wptr, NULL, tvptr);
+    rc = select(/* ignored */ FD_SETSIZE+1, rptr, wptr, eptr, tvptr);
     if (rc == SOCKET_ERROR) {
         return apr_get_netos_error();
     }
