@@ -51,7 +51,8 @@ Changes for APR 1.8.0
      pointer on Windows.  [Ivan Zhakov]
 
   *) apr_file_write: On Windows, unlock a file opened with
-     APR_FOPEN_APPEND when the seek to its end fails.  [Yann Ylavic]
+     APR_FOPEN_APPEND when the seek to its end fails.
+     [GitHub user 296995966]
 
   *) Fix the name of the late-loaded "Iphlpapi" DLL on Windows, so that
      interface names can be used for IPv6 zones.  [Simon Atansyan]
