@@ -16,6 +16,7 @@
 
 #include "apr_arch_networkio.h"
 #include "apr_network_io.h"
+#include "apr_poll.h"
 #include "apr_general.h"
 #include "apr_lib.h"
 #include "apr_portable.h"
@@ -334,42 +335,33 @@ APR_DECLARE(apr_status_t) apr_socket_accept(apr_socket_t **new,
 
 static apr_status_t wait_for_connect(apr_socket_t *sock)
 {
-    int rc;
-    struct timeval tv, *tvptr;
-    fd_set wfdset, efdset;
+    apr_pollfd_t pfd;
+    apr_int32_t num;
+    apr_status_t rv;
 
-    /* wait for the connect to complete or timeout */
-    FD_ZERO(&wfdset);
-    FD_SET(sock->socketdes, &wfdset);
-    FD_ZERO(&efdset);
-    FD_SET(sock->socketdes, &efdset);
-
-    if (sock->timeout < 0) {
-        tvptr = NULL;
-    }
-    else {
-        /* casts for winsock/timeval definition */
-        tv.tv_sec =  (long)apr_time_sec(sock->timeout);
-        tv.tv_usec = (int)apr_time_usec(sock->timeout);
-        tvptr = &tv;
-    }
-    rc = select(FD_SETSIZE+1, NULL, &wfdset, &efdset, tvptr);
-    if (rc == SOCKET_ERROR) {
-        return apr_get_netos_error();
-    }
-    else if (!rc) {
+    /* Wait for the connect to complete, fail or time out: apr_poll() returns
+     * APR_POLLERR with APR_POLLOUT for a failed connect().
+     */
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.desc_type = APR_POLL_SOCKET;
+    pfd.desc.s = sock;
+    pfd.reqevents = APR_POLLOUT;
+    rv = apr_poll(&pfd, 1, &num, sock->timeout);
+    if (APR_STATUS_IS_TIMEUP(rv)) {
         return APR_FROM_OS_ERROR(WSAETIMEDOUT);
     }
-    /* Evaluate the efdset */
-    if (FD_ISSET(sock->socketdes, &efdset)) {
-        /* The connect failed. */
-        int rclen = sizeof(rc);
-        if (getsockopt(sock->socketdes, SOL_SOCKET, SO_ERROR, (char*) &rc, &rclen)) {
+    if (rv != APR_SUCCESS) {
+        return rv;
+    }
+    if (pfd.rtnevents & APR_POLLERR) {
+        /* The connect failed */
+        int err = 0, len = sizeof(err);
+
+        if (getsockopt(sock->socketdes, SOL_SOCKET, SO_ERROR, (char *)&err, &len)) {
             return apr_get_netos_error();
         }
-        return APR_FROM_OS_ERROR(rc);
+        return APR_FROM_OS_ERROR(err);
     }
-
     return APR_SUCCESS;
 }
 

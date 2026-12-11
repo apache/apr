@@ -191,6 +191,45 @@ static void test_pipe_writefull(abts_case *tc, void *data)
     ABTS_ASSERT(tc, "child terminated normally", why == APR_PROC_EXIT);
 }
 
+static void wait_pipe(abts_case *tc, void *data)
+{
+    apr_status_t rv;
+    apr_interval_time_t delay = 200000;
+    apr_interval_time_t start_time;
+    apr_interval_time_t end_time;
+    apr_size_t nbytes;
+
+    rv = apr_file_pipe_create_ex(&readp, &writep, APR_WRITE_BLOCK, p);
+    APR_ASSERT_SUCCESS(tc, "Couldn't create pipe", rv);
+
+    rv = apr_file_pipe_timeout_set(readp, delay);
+    APR_ASSERT_SUCCESS(tc, "Couldn't set pipe timeout", rv);
+
+    start_time = apr_time_monotonic();
+    rv = apr_file_pipe_wait(readp, APR_WAIT_READ);
+
+    if (rv == APR_ENOTIMPL) {
+        ABTS_NOT_IMPL(tc, "apr_file_pipe_wait() not implemented");
+        return;
+    }
+    ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_TIMEUP(rv));
+
+    end_time = apr_time_monotonic();
+    /* The wait is timed on another clock than apr_time_monotonic()'s on
+     * some platforms (Windows: interrupt time against QPC), so it may end
+     * a bit before delay by this clock.
+     */
+    ABTS_ASSERT(tc, "apr_file_pipe_wait() waited for the time out",
+                end_time - start_time >= delay - apr_time_from_msec(20));
+
+    nbytes = 4;
+    rv = apr_file_write(writep, "data", &nbytes);
+    APR_ASSERT_SUCCESS(tc, "Couldn't write to pipe", rv);
+
+    rv = apr_file_pipe_wait(readp, APR_WAIT_READ);
+    APR_ASSERT_SUCCESS(tc, "Wait for pipe failed", rv);
+}
+
 abts_suite *testpipe(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -203,6 +242,8 @@ abts_suite *testpipe(abts_suite *suite)
     abts_run_test(suite, close_pipe, NULL);
     abts_run_test(suite, read_write_notimeout, NULL);
     abts_run_test(suite, test_pipe_writefull, NULL);
+    abts_run_test(suite, close_pipe, NULL);
+    abts_run_test(suite, wait_pipe, NULL);
     abts_run_test(suite, close_pipe, NULL);
 
     return suite;

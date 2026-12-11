@@ -15,6 +15,7 @@
  */
 
 #include "apr_arch_networkio.h"
+#include "apr_poll.h"
 #include "apr_errno.h"
 #include "apr_general.h"
 #include "apr_network_io.h"
@@ -458,3 +459,22 @@ APR_DECLARE(apr_status_t) apr_socket_sendfile(apr_socket_t *sock,
 
 #endif
 
+APR_DECLARE(apr_status_t) apr_socket_wait(apr_socket_t *sock, apr_wait_type_t direction)
+{
+    apr_pollfd_t pfd;
+    apr_int32_t num;
+    apr_status_t rv;
+
+    /* apr_poll() also returns a failed non-blocking connect() for
+     * APR_POLLOUT, which Windows reports in select()'s except set only.
+     */
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.desc_type = APR_POLL_SOCKET;
+    pfd.desc.s = sock;
+    pfd.reqevents = (direction == APR_WAIT_READ) ? APR_POLLIN : APR_POLLOUT;
+    rv = apr_poll(&pfd, 1, &num, sock->timeout);
+    if (APR_STATUS_IS_TIMEUP(rv)) {
+        return APR_FROM_OS_ERROR(WSAETIMEDOUT);
+    }
+    return rv;
+}

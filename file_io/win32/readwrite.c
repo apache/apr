@@ -739,3 +739,9 @@ APR_DECLARE(apr_status_t) apr_file_sync(apr_file_t *thefile){
 APR_DECLARE(apr_status_t) apr_file_datasync(apr_file_t *thefile){
     return apr_file_sync(thefile);
 }
+
+APR_DECLARE(apr_status_t) apr_file_pipe_wait(apr_file_t *thepipe,
+                                             apr_wait_type_t direction)
+{
+    return APR_ENOTIMPL;
+}

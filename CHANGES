@@ -1,6 +1,12 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) Add apr_socket_wait() and apr_file_pipe_wait(), with apr_wait_type_t,
+     to wait for a socket or a pipe to be ready for reading or writing,
+     also on Windows (where waiting for a pipe is not implemented), and
+     returning when a non-blocking connect() fails there too.
+     [Brian Havard, Yann Ylavic]
+
   *) apr_poll, apr_pollset, apr_pollcb: Don't report out-of-band (TCP
      urgent) data unless APR_POLLPRI is asked for.  On Windows it woke up
      a socket polled for APR_POLLIN or APR_POLLOUT with nothing to read or
