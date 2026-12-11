@@ -1,6 +1,12 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) Fix the name of the late-loaded "Iphlpapi" DLL on Windows, so that
+     interface names can be used for IPv6 zones.  [Simon Atansyan]
+
+  *) Make the late linking of Windows functions thread-safe.
+     [Ivan Zhakov]
+
   *) apr_allocator: Keep no more free memory than apr_allocator_max_free_set()
      allows.  Lowering the limit, or setting one on an allocator already
      holding free memory, let it keep up to what it held plus the whole new
