@@ -266,8 +266,8 @@ Changes for APR 2.0.0
 
   *) Support libxml2 as an alternative XML parser to expat [Nick Kew]
 
-  *) Hide apr_wait_for_io_or_timeout() from public view and add instead
-     apr_socket_wait() and apr_file_pipe_wait(). [Brian Havard]
+  *) Hide apr_wait_for_io_or_timeout() from public view, apr_socket_wait()
+     and apr_file_pipe_wait() replace it. [Brian Havard]
 
   *) Support connecttimeout, readtimeout and writetimeout MySQL options
      PR 48251 [Marko Kevac <marko kevac.org>]
