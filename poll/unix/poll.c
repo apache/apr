@@ -92,14 +92,27 @@ static int do_poll(struct pollfd *fds, nfds_t nfds,
 #endif
 }
 
+/* WinSock's POLLIN is POLLRDNORM | POLLRDBAND, so it includes the
+ * out-of-band data, and WSAPoll() rejects POLLPRI.  On Windows, APR_POLLIN
+ * asks for POLLRDNORM only and APR_POLLPRI for POLLRDBAND, so out-of-band
+ * data wakes up only a socket that asks for it, as poll() does elsewhere.
+ */
+#ifdef WIN32
+#define OS_POLLIN  POLLRDNORM
+#define OS_POLLPRI POLLRDBAND
+#else
+#define OS_POLLIN  POLLIN
+#define OS_POLLPRI POLLPRI
+#endif
+
 static apr_int16_t get_event(apr_int16_t event)
 {
     apr_int16_t rv = 0;
 
     if (event & APR_POLLIN)
-        rv |= POLLIN;
+        rv |= OS_POLLIN;
     if (event & APR_POLLPRI)
-        rv |= POLLPRI;
+        rv |= OS_POLLPRI;
     if (event & APR_POLLOUT)
         rv |= POLLOUT;
 #ifdef POLLRDHUP
@@ -115,9 +128,9 @@ static apr_int16_t get_revent(apr_int16_t event)
 {
     apr_int16_t rv = 0;
 
-    if (event & POLLIN)
+    if (event & OS_POLLIN)
         rv |= APR_POLLIN;
-    if (event & POLLPRI)
+    if (event & OS_POLLPRI)
         rv |= APR_POLLPRI;
     if (event & POLLOUT)
         rv |= APR_POLLOUT;

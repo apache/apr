@@ -1,6 +1,12 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_poll, apr_pollset, apr_pollcb: Don't report out-of-band (TCP
+     urgent) data unless APR_POLLPRI is asked for.  On Windows it woke up
+     a socket polled for APR_POLLIN or APR_POLLOUT with nothing to read or
+     write, so that a caller polled again at once, forever.  PR 70399.
+     [Yann Ylavic]
+
   *) Add apr_memzero_explicit(), to clear a buffer without the compiler
      optimizing it out.  [Yann Ylavic]
 
