@@ -15,6 +15,7 @@
  */
 
 #include "apr_arch_networkio.h"
+#include "apr_poll.h"
 #include "apr_errno.h"
 #include "apr_general.h"
 #include "apr_network_io.h"
@@ -435,46 +436,21 @@ APR_DECLARE(apr_status_t) apr_socket_sendfile(apr_socket_t *sock,
 
 APR_DECLARE(apr_status_t) apr_socket_wait(apr_socket_t *sock, apr_wait_type_t direction)
 {
-    fd_set fdset, exceptset, *rptr, *wptr, *eptr;
-    int rc;
-    struct timeval tv, *tvptr;
+    apr_pollfd_t pfd;
+    apr_int32_t num;
+    apr_status_t rv;
 
-    FD_ZERO(&fdset);
-    FD_SET(sock->socketdes, &fdset);
-
-    if (direction == APR_WAIT_READ) {
-        rptr = &fdset;
-        wptr = NULL;
-    }
-    else { /* APR_WAIT_WRITE */
-        rptr = NULL;
-        wptr = &fdset;
-    }
-    /* A failed non-blocking connect() is reported in the except set only,
-     * not in the write set: it's ready then too (the error follows), as
-     * poll() reports it elsewhere.
+    /* apr_poll() also returns a failed non-blocking connect() for
+     * APR_POLLOUT, which Windows reports in select()'s except set only.
      */
-    FD_ZERO(&exceptset);
-    FD_SET(sock->socketdes, &exceptset);
-    eptr = (direction == APR_WAIT_WRITE) ? &exceptset : NULL;
-
-    if (sock->timeout < 0) {
-        tvptr = NULL;
-    }
-    else {
-        /* casts for winsock/timeval definition */
-        tv.tv_sec =  (long)apr_time_sec(sock->timeout);
-        tv.tv_usec = (int)apr_time_usec(sock->timeout);
-        tvptr = &tv;
-    }
-    rc = select(/* ignored */ FD_SETSIZE+1, rptr, wptr, eptr, tvptr);
-    if (rc == SOCKET_ERROR) {
-        return apr_get_netos_error();
-    }
-    else if (!rc) {
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.desc_type = APR_POLL_SOCKET;
+    pfd.desc.s = sock;
+    pfd.reqevents = (direction == APR_WAIT_READ) ? APR_POLLIN : APR_POLLOUT;
+    rv = apr_poll(&pfd, 1, &num, sock->timeout);
+    if (APR_STATUS_IS_TIMEUP(rv)) {
         return APR_FROM_OS_ERROR(WSAETIMEDOUT);
     }
-
-    return APR_SUCCESS;
+    return rv;
 }
 

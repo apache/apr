@@ -23,6 +23,7 @@
 #include "apr_lib.h"
 #include "apr_strings.h"
 #include "apr_poll.h"
+#include "apr_portable.h"
 #define APR_WANT_BYTEFUNC
 #include "apr_want.h"
 
@@ -636,6 +637,67 @@ static void test_wait_connect_failed(abts_case *tc, void *data)
     apr_socket_close(client);
 }
 
+#ifdef WIN32
+/* apr_socket_wait() for writing doesn't return while the socket can't write,
+ * even with out-of-band data waiting (TCP urgent data, not inline), which
+ * Windows reports in select()'s except set.
+ */
+static void test_wait_urgent(abts_case *tc, void *data)
+{
+    apr_status_t rv;
+    apr_socket_t *ls, *client, *server;
+    apr_sockaddr_t *sa;
+    apr_os_sock_t fd;
+    apr_size_t len, total = 0;
+    char buf[8192];
+
+    rv = apr_sockaddr_info_get(&sa, "127.0.0.1", APR_INET, 0, 0, p);
+    APR_ASSERT_SUCCESS(tc, "getting the local address", rv);
+    rv = apr_socket_create(&ls, APR_INET, SOCK_STREAM, APR_PROTO_TCP, p);
+    APR_ASSERT_SUCCESS(tc, "creating the listening socket", rv);
+    rv = apr_socket_bind(ls, sa);
+    APR_ASSERT_SUCCESS(tc, "binding it", rv);
+    rv = apr_socket_listen(ls, 1);
+    APR_ASSERT_SUCCESS(tc, "listening", rv);
+    rv = apr_socket_addr_get(&sa, APR_LOCAL, ls);
+    APR_ASSERT_SUCCESS(tc, "getting its address", rv);
+    rv = apr_socket_create(&client, APR_INET, SOCK_STREAM, APR_PROTO_TCP, p);
+    APR_ASSERT_SUCCESS(tc, "creating the client socket", rv);
+    rv = apr_socket_connect(client, sa);
+    APR_ASSERT_SUCCESS(tc, "connecting", rv);
+    rv = apr_socket_accept(&server, ls, p);
+    APR_ASSERT_SUCCESS(tc, "accepting", rv);
+    apr_socket_close(ls);
+
+    /* The client sends an urgent byte and never reads */
+    apr_socket_opt_set(server, APR_SO_SNDBUF, 4096);
+    apr_socket_opt_set(client, APR_SO_RCVBUF, 4096);
+    rv = apr_os_sock_get(&fd, client);
+    APR_ASSERT_SUCCESS(tc, "getting the client's socket", rv);
+    ABTS_INT_EQUAL(tc, 1, (int)send(fd, "!", 1, MSG_OOB));
+    apr_sleep(apr_time_from_msec(100));
+
+    /* The server writes until it can't */
+    memset(buf, 'x', sizeof(buf));
+    apr_socket_timeout_set(server, 0);
+    do {
+        len = sizeof(buf);
+        rv = apr_socket_send(server, buf, &len);
+        total += len;
+    } while (rv == APR_SUCCESS && total < 64 * 1024 * 1024);
+    ABTS_ASSERT(tc, "filling the send buffer", APR_STATUS_IS_EAGAIN(rv));
+
+    rv = apr_socket_timeout_set(server, apr_time_from_msec(200));
+    APR_ASSERT_SUCCESS(tc, "setting the server socket timeout", rv);
+    rv = apr_socket_wait(server, APR_WAIT_WRITE);
+    ABTS_ASSERT(tc, apr_psprintf(p, "apr_socket_wait() for writing timed out (%d)", rv),
+                APR_STATUS_IS_TIMEUP(rv));
+
+    apr_socket_close(server);
+    apr_socket_close(client);
+}
+#endif
+
 /* Make sure that setting a connected socket non-blocking works
  * when the listening socket was non-blocking.
  * If APR thinks that non-blocking is inherited but it really
@@ -830,6 +892,9 @@ abts_suite *testsock(abts_suite *suite)
     abts_run_test(suite, test_get_addr, NULL);
     abts_run_test(suite, test_wait, NULL);
     abts_run_test(suite, test_wait_connect_failed, NULL);
+#ifdef WIN32
+    abts_run_test(suite, test_wait_urgent, NULL);
+#endif
     abts_run_test(suite, test_nonblock_inheritance, NULL);
     abts_run_test(suite, test_freebind, NULL);
     abts_run_test(suite, test_zone, NULL);
