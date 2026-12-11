@@ -1,6 +1,12 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_sleep: On Windows and OS/2, don't sleep less than the requested
+     time (the milliseconds are rounded up).  [Yann Ylavic]
+
+  *) Fix the "attribute "format" is unknown" warnings with Oracle
+     Developer Studio.  PR 69298.  [Eric Covener]
+
   *) apr_socket_sendv: Don't sum the lengths of the iovec before writing,
      only to tell an incomplete write.  [Yann Ylavic]
 

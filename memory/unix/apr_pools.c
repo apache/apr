@@ -734,9 +734,9 @@ APR_DECLARE(apr_status_t) apr_pool_initialize(void)
 #if APR_ALLOCATOR_USES_MMAP && defined(_SC_PAGESIZE)
     boundary_size = sysconf(_SC_PAGESIZE);
     boundary_index = 12;
-    while ( (1 << boundary_index) < boundary_size)
+    while ( (1u << boundary_index) < boundary_size)
         boundary_index++;
-    boundary_size = (1 << boundary_index);
+    boundary_size = (1u << boundary_index);
 #endif
 
     if ((rv = apr_allocator_create(&global_allocator)) != APR_SUCCESS) {
@@ -1736,9 +1736,9 @@ APR_DECLARE(apr_status_t) apr_pool_initialize(void)
 #if APR_ALLOCATOR_USES_MMAP && defined(_SC_PAGESIZE)
     boundary_size = sysconf(_SC_PAGESIZE);
     boundary_index = 12;
-    while ( (1 << boundary_index) < boundary_size)
+    while ( (1u << boundary_index) < boundary_size)
         boundary_index++;
-    boundary_size = (1 << boundary_index);
+    boundary_size = (1u << boundary_index);
 #endif
 
     /* Since the debug code works a bit differently then the
