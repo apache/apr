@@ -48,8 +48,8 @@ typedef struct apr_memnode_t apr_memnode_t;
  *       The next field has to be used with caution and sensibly set when the
  *       memnode is passed back to apr_allocator_free().  See apr_allocator_free()
  *       for details.
- *       The ref and first_avail fields will be properly restored by
- *       apr_allocator_free().
+ *       The caller need not restore ref, free_index or first_avail before
+ *       giving the node back.
  * @invariant A node is the first bytes of (index + 1) * BOUNDARY_SIZE bytes
  *            (see apr_pools.c), and endp points just past them.
  * @invariant No byte of a node is in another node. A node is in one free
@@ -124,10 +124,29 @@ APR_DECLARE(apr_memnode_t *) apr_allocator_alloc(apr_allocator_t *allocator,
 
 /**
  * Free a list of blocks of mem, giving them back to the allocator.
- * The list is typically terminated by a memnode with its next field
- * set to NULL.
  * @param allocator The allocator to give the mem back to
- * @param memnode The memory node to return
+ * @param memnode The first node of the list to give back. The nodes are
+ *        linked by their next fields, and the list ends with a node whose
+ *        next is NULL.
+ * @pre allocator has been created, and is not destroyed before the call
+ *      returns.
+ * @pre Each node in the list was allocated from allocator and is still held
+ *      by the caller: it is in no free list and no pool's ring (see
+ *      apr_memnode_t), and it appears in the list once. Once the call is
+ *      made, nothing else uses the nodes or gives them back.
+ * @pre Each node's index and endp are as allocation left them; its ref,
+ *      free_index and first_avail, and its bytes, may hold anything.
+ * @pre If allocator has no mutex, then during the call no other thread uses
+ *      it, or a pool that has it, or creates a pool with it.
+ * @pre If allocator has a mutex, the calling thread does not hold it.
+ * @post Each node is either kept in one of allocator's free lists, from
+ *       which apr_allocator_alloc() may return it again, or its memory is
+ *       given back to the system. If no threshold is set
+ *       (APR_ALLOCATOR_MAX_FREE_UNLIMITED, the default) every node is kept;
+ *       otherwise no node is kept that would raise the total size kept
+ *       above the threshold set with apr_allocator_max_free_set().
+ * @post The caller may no longer read or write the nodes or their bytes.
+ * @post Nothing else the caller may use is changed, other than errno.
  */
 APR_DECLARE(void) apr_allocator_free(apr_allocator_t *allocator,
                                      apr_memnode_t *memnode)
