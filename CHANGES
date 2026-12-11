@@ -1,6 +1,16 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_socket_sendv: Don't sum the lengths of the iovec before writing,
+     only to tell an incomplete write.  [Yann Ylavic]
+
+  *) apr_socket_sendfile: On Unix, keep APR_TCP_NOPUSH set when the caller
+     had set it, and unset it after a failed write of the headers on Linux,
+     count the bytes sent before an error rather than sending them again
+     (on macOS, before EAGAIN or EINTR), return the right error codes, and
+     don't spin on a non-blocking socket which would block on FreeBSD and
+     macOS.  [Yann Ylavic]
+
   *) apr_dir_read: Do not request short file names on Windows 7
      and later.  [Ivan Zhakov]
 
