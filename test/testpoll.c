@@ -2179,6 +2179,160 @@ static void connect_failed(abts_case *tc, void *data)
     }
 }
 
+/* Poll pfd once with apr_poll() if pollset is NULL, else with the pollset,
+ * and return the status.  The returned events go in *rtnevents, 0 if none.
+ */
+static apr_status_t poll_once(apr_pollset_t *pollset, apr_pollfd_t *pfd,
+                              apr_interval_time_t timeout,
+                              apr_int16_t *rtnevents)
+{
+    const apr_pollfd_t *descs = NULL;
+    apr_int32_t num = 0;
+    apr_status_t rv;
+
+    *rtnevents = 0;
+    if (!pollset) {
+        rv = apr_poll(pfd, 1, &num, timeout);
+        if (rv == APR_SUCCESS && num == 1) {
+            *rtnevents = pfd->rtnevents;
+        }
+        return rv;
+    }
+    rv = apr_pollset_add(pollset, pfd);
+    if (rv != APR_SUCCESS) {
+        return rv;
+    }
+    rv = apr_pollset_poll(pollset, timeout, &num, &descs);
+    if (rv == APR_SUCCESS && num == 1) {
+        *rtnevents = descs[0].rtnevents;
+    }
+    apr_pollset_remove(pollset, pfd);
+    return rv;
+}
+
+/* Write to s until it would block, since its peer doesn't read */
+static void fill_send_buffer(abts_case *tc, apr_socket_t *s)
+{
+    char buf[8192];
+    apr_size_t len, total = 0;
+    apr_status_t rv;
+
+    memset(buf, 'x', sizeof(buf));
+    do {
+        len = sizeof(buf);
+        rv = apr_socket_send(s, buf, &len);
+        total += len;
+    } while (rv == APR_SUCCESS && total < 64 * 1024 * 1024);
+    ABTS_ASSERT(tc, apr_psprintf(p, "fill the send buffer (%" APR_SIZE_T_FMT " bytes, %d)",
+                                 total, rv),
+                APR_STATUS_IS_EAGAIN(rv));
+}
+
+/* Out-of-band data waiting on a socket (TCP urgent data, not inline) must
+ * not wake up a poll for APR_POLLIN, nor a poll for APR_POLLOUT while the
+ * socket can't write.  Otherwise a caller that reads or writes finds nothing
+ * to do and polls again at once.  This is checked with apr_poll() and every
+ * method.  APR_POLLPRI must return the out-of-band data, with the methods
+ * honoring it.
+ */
+static void urgent_data(abts_case *tc, void *data)
+{
+    apr_socket_t *rd, *wr;
+    apr_os_sock_t fd;
+    apr_pollfd_t pfd;
+    apr_int16_t rtnevents;
+    apr_status_t rv;
+    int i;
+
+    make_socket_pair(tc, &rd, &wr);
+    apr_socket_opt_set(rd, APR_SO_SNDBUF, 4096);
+    apr_socket_opt_set(wr, APR_SO_RCVBUF, 4096);
+    rv = apr_os_sock_get(&fd, wr);
+    APR_ASSERT_SUCCESS(tc, "get the writer's fd", rv);
+    ABTS_INT_EQUAL(tc, 1, (int)send(fd, "!", 1, MSG_OOB));
+
+    apr_socket_timeout_set(rd, 0);
+    apr_sleep(apr_time_from_msec(100)); /* let the urgent data arrive */
+
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.desc_type = APR_POLL_SOCKET;
+    pfd.desc.s = rd;
+
+    for (i = -1; i < (int)NUM_POLLSET_METHODS; i++) {
+        apr_pollset_method_e m = APR_POLLSET_DEFAULT;
+        apr_pollset_t *pollset = NULL;
+        const char *name = "apr_poll()";
+
+        if (i >= 0) {
+            m = pollset_methods[i];
+            if (apr_pollset_create_ex(&pollset, 1, p, APR_POLLSET_NODEFAULT, m) != APR_SUCCESS) {
+                continue;
+            }
+            name = apr_poll_method_name(m);
+        }
+
+        pfd.reqevents = APR_POLLIN;
+        rv = poll_once(pollset, &pfd, apr_time_from_msec(100), &rtnevents);
+        ABTS_ASSERT(tc, apr_psprintf(p, "%s: APR_POLLIN not woken up (%d, 0x%x)",
+                                     name, rv, rtnevents),
+                    APR_STATUS_IS_TIMEUP(rv));
+
+        /* rd can't write now.  The kernel may still make room meanwhile
+         * (FreeBSD sizes its buffers automatically), and then only
+         * APR_POLLOUT may be returned.
+         */
+        fill_send_buffer(tc, rd);
+        pfd.reqevents = APR_POLLOUT;
+        rv = poll_once(pollset, &pfd, apr_time_from_msec(100), &rtnevents);
+        ABTS_ASSERT(tc, apr_psprintf(p, "%s: APR_POLLOUT not woken up by the urgent data (%d, 0x%x)",
+                                     name, rv, rtnevents),
+                    APR_STATUS_IS_TIMEUP(rv)
+                    || (rv == APR_SUCCESS && rtnevents == APR_POLLOUT));
+
+        /* Every method honoring APR_POLLPRI must return the out-of-band data
+         * for it, and apr_poll() always does.
+         */
+        if (!pollset || (apr_poll_method_options(m) & APR_POLLPRI)) {
+            pfd.reqevents = APR_POLLIN | APR_POLLPRI;
+            rv = poll_once(pollset, &pfd, apr_time_from_msec(100), &rtnevents);
+            ABTS_ASSERT(tc, apr_psprintf(p, "%s: APR_POLLPRI only (%d, 0x%x)",
+                                         name, rv, rtnevents),
+                        rv == APR_SUCCESS && rtnevents == APR_POLLPRI);
+        }
+
+        if (pollset) {
+            apr_pollset_destroy(pollset);
+        }
+    }
+
+    apr_socket_close(rd);
+    apr_socket_close(wr);
+}
+
+/* apr_poll() on a socket asking only for an event that is only returned
+ * (APR_POLLHUP) waits for its timeout, also with select() on Windows, which
+ * refuses to wait with no socket in any set.
+ */
+static void apr_poll_returned_only(abts_case *tc, void *data)
+{
+    apr_socket_t *rd, *wr;
+    apr_pollfd_t pfd;
+    apr_int32_t num = 0;
+    apr_status_t rv;
+
+    make_socket_pair(tc, &rd, &wr);
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.desc_type = APR_POLL_SOCKET;
+    pfd.desc.s = rd;
+    pfd.reqevents = APR_POLLHUP;
+    rv = apr_poll(&pfd, 1, &num, apr_time_from_msec(100));
+    ABTS_ASSERT(tc, apr_psprintf(p, "apr_poll() for APR_POLLHUP only timed out (%d, %d)", rv, num),
+                APR_STATUS_IS_TIMEUP(rv));
+
+    apr_socket_close(rd);
+    apr_socket_close(wr);
+}
+
 #ifdef WIN32
 /* apr_poll() refuses more than FD_SETSIZE sockets */
 static void apr_poll_too_many(abts_case *tc, void *data)
@@ -6081,6 +6235,8 @@ abts_suite *testpoll(abts_suite *suite)
 #endif
     abts_run_test(suite, methods_options, NULL);
     abts_run_test(suite, connect_failed, NULL);
+    abts_run_test(suite, urgent_data, NULL);
+    abts_run_test(suite, apr_poll_returned_only, NULL);
 #ifdef WIN32
     abts_run_test(suite, apr_poll_too_many, NULL);
 #endif

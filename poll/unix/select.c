@@ -33,76 +33,85 @@
 #include "apr_thread_cond.h"
 #include "apr_arch_poll_copy.h"
 
-/* The events selecting a descriptor in the except set.  On Windows, a failed
- * non-blocking connect() is reported in the except set only, not in the
- * write set, so an APR_POLLOUT socket is selected there too.
- */
 #ifdef WIN32
-#define SELECT_EXCEPT_EVENTS \
-    (APR_POLLOUT | APR_POLLPRI | APR_POLLERR | APR_POLLHUP | APR_POLLNVAL)
-#else
-#define SELECT_EXCEPT_EVENTS \
-    (APR_POLLPRI | APR_POLLERR | APR_POLLHUP | APR_POLLNVAL)
+#ifndef SO_CONNECT_TIME
+#define SO_CONNECT_TIME 0x700C /* mswsock.h */
 #endif
 
-/* The returned events of a descriptor found in the except set: APR_POLLERR,
- * or on Windows APR_POLLOUT | APR_POLLERR for a failed connect() (SO_ERROR
- * set), as poll() reports it elsewhere, and none for the out-of-band data
- * of a socket that asked for APR_POLLOUT only.
+/* Whether a socket is connected.  SO_CONNECT_TIME is (DWORD)-1 until it is,
+ * while getpeername() can't tell since it already succeeds during the
+ * connect().  A socket that isn't TCP counts as not connected.
+ */
+static int select_connected(apr_os_sock_t fd)
+{
+    DWORD secs = 0;
+    int len = sizeof(secs);
+
+    return (getsockopt(fd, SOL_SOCKET, SO_CONNECT_TIME, (char *)&secs, &len) == 0
+            && secs != (DWORD)-1);
+}
+#endif
+
+/* Whether a descriptor asking for reqevents goes in the except set.  The
+ * except set reports out-of-band data, so it's needed for APR_POLLPRI only:
+ * errors and hangups are reported in the read and write sets.  On Windows it
+ * also reports a failed non-blocking connect(), which the write set doesn't,
+ * so a socket asking for APR_POLLOUT goes there too.  Whether it's still
+ * connecting is checked only when the except set wakes it up (see
+ * select_except_revents()): a connected socket is then woken up by
+ * out-of-band data only, and no longer selected there unless it asked for
+ * APR_POLLPRI.
+ */
+static APR_INLINE int select_except_wanted(apr_int16_t reqevents)
+{
+#ifdef WIN32
+    return (reqevents & (APR_POLLPRI | APR_POLLOUT)) != 0;
+#else
+    return (reqevents & APR_POLLPRI) != 0;
+#endif
+}
+
+/* The events to return for a descriptor found in the except set.  On Windows,
+ * a socket asking for APR_POLLOUT that isn't connected has a failed connect(),
+ * returned as APR_POLLOUT | APR_POLLERR as poll() reports it elsewhere.
+ * Otherwise the descriptor has out-of-band data, returned as APR_POLLPRI if
+ * asked for and else ignored.
  */
 static apr_int16_t select_except_revents(apr_os_sock_t fd,
                                          apr_int16_t reqevents)
 {
 #ifdef WIN32
-    if (reqevents & APR_POLLOUT) {
-        int err = 0, len = sizeof(err);
-
-        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, (char *)&err, &len) == 0 && err != 0) {
-            return APR_POLLOUT | APR_POLLERR;
-        }
-        if (!(reqevents & (APR_POLLPRI | APR_POLLERR | APR_POLLHUP | APR_POLLNVAL))) {
-            return 0;
-        }
+    if ((reqevents & APR_POLLOUT) && !select_connected(fd)) {
+        return APR_POLLOUT | APR_POLLERR;
     }
 #else
     (void)fd;
-    (void)reqevents;
 #endif
-    return APR_POLLERR;
+    return reqevents & APR_POLLPRI;
 }
 
-#ifdef POLL_USES_SELECT
-
-APR_DECLARE(apr_status_t) apr_poll(apr_pollfd_t *aprset, int num,
-                                   apr_int32_t *nsds,
-                                   apr_interval_time_t timeout)
+static int do_select(int maxfd, fd_set *readset, fd_set *writeset,
+                     fd_set *exceptset, apr_interval_time_t timeout)
 {
-    fd_set readset, writeset, exceptset;
-    int rv, i;
-    int maxfd = -1;
     struct timeval tv, *tvptr;
 
 #ifdef WIN32
     /* On Win32, select() must be presented with at least one socket to
-     * poll on, or select() will return WSAEINVAL.  So sleep as select()
-     * does on Unix with no descriptors, forever for a negative timeout, else
-     * for the timeout before returning APR_TIMEUP.
+     * poll on, or select() will return WSAEINVAL.  There is none when a
+     * pollset is empty or its APR_POLLONESHOT descriptors are all disarmed,
+     * or when apr_poll() is given no descriptor, or only ones asking for
+     * none of APR_POLLIN, APR_POLLPRI and APR_POLLOUT.  Sleep for the
+     * timeout then, forever if negative, as select() does.  Such a pollset
+     * has no wakeup pipe nor lock, so no other thread may add to it.
      */
-    if (num == 0) {
-        (*nsds) = 0;
+    if (!readset->fd_count && !writeset->fd_count && !exceptset->fd_count) {
         if (timeout < 0) {
             Sleep(INFINITE);
         }
         else if (timeout > 0) {
             apr_sleep(timeout);
         }
-        return APR_TIMEUP;
-    }
-
-    /* FD_SET() silently ignores the sockets beyond FD_SETSIZE */
-    if (num > FD_SETSIZE) {
-        *nsds = 0;
-        return APR_EINVAL;
+        return 0;
     }
 #endif
 
@@ -115,6 +124,38 @@ APR_DECLARE(apr_status_t) apr_poll(apr_pollfd_t *aprset, int num,
         tvptr = &tv;
     }
 
+    return select(maxfd + 1, readset, writeset, exceptset, tvptr);
+}
+
+#ifdef POLL_USES_SELECT
+
+APR_DECLARE(apr_status_t) apr_poll(apr_pollfd_t *aprset, int num,
+                                   apr_int32_t *nsds,
+                                   apr_interval_time_t timeout)
+{
+    fd_set readset, writeset, exceptset;
+    int maxfd, rv, i;
+#ifdef WIN32
+    apr_interval_time_t deadline = poll_deadline(timeout);
+    fd_set ignored; /* sockets no longer selected in the except set */
+    int nignored = 0;
+#endif
+
+#ifdef WIN32
+    /* FD_SET() silently ignores the sockets beyond FD_SETSIZE */
+    if (num > FD_SETSIZE) {
+        *nsds = 0;
+        return APR_EINVAL;
+    }
+
+    FD_ZERO(&ignored);
+
+    /* Back here from the end, when ignored out-of-band data alone woke up
+     * the select()
+     */
+again:
+#endif
+    maxfd = -1;
     FD_ZERO(&readset);
     FD_ZERO(&writeset);
     FD_ZERO(&exceptset);
@@ -151,7 +192,11 @@ APR_DECLARE(apr_status_t) apr_poll(apr_pollfd_t *aprset, int num,
         if (aprset[i].reqevents & APR_POLLOUT) {
             FD_SET(fd, &writeset);
         }
-        if (aprset[i].reqevents & SELECT_EXCEPT_EVENTS) {
+        if (select_except_wanted(aprset[i].reqevents)
+#ifdef WIN32
+            && (!nignored || !FD_ISSET(fd, &ignored))
+#endif
+            ) {
             FD_SET(fd, &exceptset);
         }
         if ((int) fd > maxfd) {
@@ -159,7 +204,7 @@ APR_DECLARE(apr_status_t) apr_poll(apr_pollfd_t *aprset, int num,
         }
     }
 
-    rv = select(maxfd + 1, &readset, &writeset, &exceptset, tvptr);
+    rv = do_select(maxfd, &readset, &writeset, &exceptset, timeout);
 
     (*nsds) = rv;
     if ((*nsds) == 0) {
@@ -193,13 +238,31 @@ APR_DECLARE(apr_status_t) apr_poll(apr_pollfd_t *aprset, int num,
             aprset[i].rtnevents |= APR_POLLOUT;
         }
         if (FD_ISSET(fd, &exceptset)) {
-            aprset[i].rtnevents |= select_except_revents(fd, aprset[i].reqevents);
+            apr_int16_t revents = select_except_revents(fd, aprset[i].reqevents);
+
+#ifdef WIN32
+            if (!revents) {
+                FD_SET(fd, &ignored);
+                nignored++;
+            }
+#endif
+            aprset[i].rtnevents |= revents;
         }
         if (aprset[i].rtnevents) {
             (*nsds)++;
         }
     }
 
+#ifdef WIN32
+    /* Select again, for the time left, when the only descriptors ready were
+     * sockets woken up by out-of-band data they didn't ask for, then no
+     * longer selected in the except set.
+     */
+    if (!*nsds && nignored) {
+        timeout = poll_timeout_left(timeout, deadline);
+        goto again;
+    }
+#endif
     return APR_SUCCESS;
 }
 
@@ -368,7 +431,7 @@ static void select_set_arm(select_set_t *set, apr_os_sock_t fd,
     if (reqevents & APR_POLLOUT) {
         FD_SET(fd, &set->writeset);
     }
-    if (reqevents & SELECT_EXCEPT_EVENTS) {
+    if (select_except_wanted(reqevents)) {
         FD_SET(fd, &set->exceptset);
     }
     if ((int) fd > set->maxfd) {
@@ -497,42 +560,6 @@ static int select_set_compact(select_set_t *set, const apr_socket_t *s)
     return 1;
 }
 
-static int do_select(int maxfd, fd_set *readset, fd_set *writeset,
-                     fd_set *exceptset, apr_interval_time_t timeout)
-{
-    struct timeval tv, *tvptr;
-
-#ifdef WIN32
-    /* On Win32, select() must be presented with at least one socket to
-     * poll on, or select() will return WSAEINVAL.  There is none when the
-     * set is empty or its APR_POLLONESHOT descriptors are all disarmed.
-     * Sleep for the timeout then, forever if negative, as select() does.
-     * Such a set has no wakeup pipe nor lock, so no other thread may add
-     * to it.
-     */
-    if (!readset->fd_count && !writeset->fd_count && !exceptset->fd_count) {
-        if (timeout < 0) {
-            Sleep(INFINITE);
-        }
-        else if (timeout > 0) {
-            apr_sleep(timeout);
-        }
-        return 0;
-    }
-#endif
-
-    if (timeout < 0) {
-        tvptr = NULL;
-    }
-    else {
-        tv.tv_sec = (long) apr_time_sec(timeout);
-        tv.tv_usec = (long) apr_time_usec(timeout);
-        tvptr = &tv;
-    }
-
-    return select(maxfd + 1, readset, writeset, exceptset, tvptr);
-}
-
 /* Whether select() failed with rv for a descriptor removed from the locked
  * set and closed while selected.  The error is EBADF, or WSAENOTSOCK on
  * Windows.  The caller then selects the new set, without the descriptor.
@@ -575,6 +602,7 @@ typedef struct {
     apr_uint32_t nelts;
     apr_uint32_t i;
     apr_int16_t rtnevents;          /* the last select_set_next()'s */
+    apr_uint32_t nignored;          /* sockets woken up by ignored urgent data */
 } select_set_ready_t;
 
 #define SELECT_SET_DONE   (-1)
@@ -607,6 +635,7 @@ static apr_status_t select_set_poll(select_set_t *set,
         r->nelts = set->nelts;
         r->narms = set->narms;
         r->i = 0;
+        r->nignored = 0;
 #if APR_HAS_THREADS
         if (set->lock && copy) {
             r->query = set->poll_query;
@@ -688,10 +717,21 @@ static apr_int32_t select_set_next(select_set_t *set, select_set_ready_t *r)
             r->rtnevents |= APR_POLLOUT;
         }
         if (FD_ISSET(fd, &r->exceptset)) {
-            r->rtnevents |= select_except_revents(fd, set->query_set[k].reqevents);
+            apr_int16_t revents = select_except_revents(fd, set->query_set[k].reqevents);
+
+            if (!revents) {
+                /* The socket has out-of-band data it didn't ask for.  It was
+                 * put in the except set for its connect() (Windows) and has
+                 * connected since, so take it out: otherwise select() would
+                 * keep returning at once until the data is read.
+                 */
+                FD_CLR(fd, &set->exceptset);
+                r->nignored++;
+            }
+            r->rtnevents |= revents;
         }
         if (!r->rtnevents) {
-            continue; /* out-of-band data not asked for */
+            continue;
         }
         if (set->query_set[k].reqevents & APR_POLLONESHOT) {
             if (set->disarmed[k]) {
@@ -819,6 +859,14 @@ static apr_status_t impl_pollset_poll(apr_pollset_t *pollset,
         }
         select_set_unlock(set);
 
+        /* Ignored urgent data alone woke the poll up (Windows): poll again
+         * for the time left.
+         */
+        if (rv == APR_SUCCESS && !j && !woken && r.nignored) {
+            timeout = poll_timeout_left(timeout, deadline);
+            continue;
+        }
+
         /* Without APR_POLLSET_WAKEABLE, the wakeup alone comes from an add.
          * Poll again, with the added descriptor.
          */
@@ -873,6 +921,14 @@ static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
             rv = (j || !woken) ? APR_SUCCESS : APR_EINTR;
         }
         select_set_unlock(set);
+
+        /* Ignored urgent data alone woke the poll up (Windows): poll again
+         * for the time left.
+         */
+        if (rv == APR_SUCCESS && !j && !woken && r.nignored) {
+            timeout = poll_timeout_left(timeout, deadline);
+            continue;
+        }
 
         /* Without APR_POLLSET_WAKEABLE, the wakeup alone comes from an add.
          * Poll again, with the added descriptor.
@@ -1041,6 +1097,15 @@ static apr_status_t impl_pollcb_poll(apr_pollcb_t *pollcb,
                 continue;
             }
             pollcb_copy_collect(&cb->copy, set->arm_seq[k], k, r.rtnevents);
+        }
+
+        /* Ignored urgent data alone woke the poll up (Windows): poll again
+         * for the time left.
+         */
+        if (!woken && !cb->copy.nresults && r.nignored) {
+            select_set_unlock(set);
+            timeout = poll_timeout_left(timeout, deadline);
+            continue;
         }
 
         /* Without APR_POLLSET_WAKEABLE, the wakeup alone comes from an add.
