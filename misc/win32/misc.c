@@ -136,9 +136,8 @@ FARPROC apr_load_dll_func(apr_dlltoken_e fnLib, char* fnName, int ordinal)
             dll_handle = LoadLibraryW(dll->dll_name);
         }
 
-        cached_dll_handle = InterlockedCompareExchangePointer(&dll->dll_handle,
-                                                              dll_handle,
-                                                              INVALID_HANDLE_VALUE);
+        cached_dll_handle = InterlockedCompareExchangePointer((void *volatile *)&dll->dll_handle,
+                                                              dll_handle, INVALID_HANDLE_VALUE);
         if (cached_dll_handle == INVALID_HANDLE_VALUE) {
             cached_dll_handle = dll_handle;
         }
