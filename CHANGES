@@ -1,6 +1,15 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_dir_read: Do not request short file names on Windows 7
+     and later.  [Ivan Zhakov]
+
+  *) apr_socket_sendfile: Use WSAIoctl() to get TransmitFile function
+     pointer on Windows.  [Ivan Zhakov]
+
+  *) apr_file_write: On Windows, unlock a file opened with
+     APR_FOPEN_APPEND when the seek to its end fails.  [Yann Ylavic]
+
   *) Fix the name of the late-loaded "Iphlpapi" DLL on Windows, so that
      interface names can be used for IPv6 zones.  [Simon Atansyan]
 
