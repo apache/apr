@@ -1,6 +1,16 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) Add apr_memzero_explicit(), to clear a buffer without the compiler
+     optimizing it out.  [Yann Ylavic]
+
+  *) Add APR_EALREADY and APR_STATUS_IS_EALREADY(), mapped from the
+     system's EALREADY, for an operation already in progress.
+     [Yann Ylavic]
+
+  *) Add apr_hash_get_or_set(), to get a hash table entry or set it when
+     missing, in a single lookup.  [Yann Ylavic]
+
   *) apr_table: The lifetime checks of the table entries' pools are
      enabled by APR_TABLE_POOL_DEBUG rather than APR_POOL_DEBUG, so that
      an APR_POOL_DEBUG build no longer aborts on entries allocated in a
