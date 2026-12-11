@@ -1,6 +1,11 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_table: The lifetime checks of the table entries' pools are
+     enabled by APR_TABLE_POOL_DEBUG rather than APR_POOL_DEBUG, so that
+     an APR_POOL_DEBUG build no longer aborts on entries allocated in a
+     pool which is not an ancestor of the table's.  [Yann Ylavic]
+
   *) apr_sleep: On Windows and OS/2, don't sleep less than the requested
      time (the milliseconds are rounded up).  [Yann Ylavic]
 
