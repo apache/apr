@@ -605,8 +605,8 @@ static void timingsafe(abts_case *tc, void *data)
                            i2 = (k) ? i : j;
                 const char *s1 = rands[i1].str,
                            *s2 = rands[i2].str;
-                unsigned int n1 = rands[i1].len,
-                             n2 = rands[i2].len;
+                apr_size_t n1 = rands[i1].len,
+                           n2 = rands[i2].len;
 
                 ABTS_INT_EQUAL(tc, strcmp(s1, s2) == 0,
                                apr_streq_timingsafe(s1, s2));
