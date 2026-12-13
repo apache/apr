@@ -1,6 +1,14 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.7.7
 
+  *) apr_allocator: With --with-valgrind, running under Valgrind, mark as
+     usable exactly the bytes of a node after its header.  Giving a node
+     back marked the APR_MEMNODE_T_SIZE bytes that follow it as no-access,
+     and a kept node reused for a smaller request had the rest of it left
+     no-access, so that Memcheck could report valid accesses as invalid
+     (with --enable-allocator-uses-mmap, in every process of testall).
+     [Ben Laurie]
+
   *) apr_allocator: Keep no more free memory than apr_allocator_max_free_set()
      allows.  Lowering the limit, or setting one on an allocator already
      holding free memory, let it keep up to what it held plus the whole new
