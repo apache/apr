@@ -76,18 +76,52 @@ struct apr_memnode_t {
 #define APR_ALLOCATOR_MAX_FREE_UNLIMITED 0
 
 /**
- * Create a new allocator
- * @param allocator The allocator we have just created.
- *
+ * Create a new allocator, from which apr_allocator_alloc() may then
+ * allocate nodes.
+ * @param allocator Where the new allocator is put.
+ * @return APR_SUCCESS, or APR_ENOMEM if the memory for the allocator
+ *         cannot be allocated.
+ * @pre allocator points to a pointer the caller may write.
+ * @post If the result is APR_SUCCESS, *allocator is an allocator that has
+ *       been created, as apr_allocator_alloc() and apr_allocator_free()
+ *       require: its free lists hold no nodes, no threshold is set
+ *       (APR_ALLOCATOR_MAX_FREE_UNLIMITED, see apr_allocator_max_free_set()),
+ *       and it has no owner and no mutex.
+ * @post If the result is APR_SUCCESS, the allocator shares no byte with any
+ *       object, pool or allocator the caller may already use.
+ * @post If the result is not APR_SUCCESS, *allocator is NULL.
+ * @post Nothing else the caller may use is changed, other than errno.
+ * @remark The allocator, and the nodes it keeps, are given back to the
+ *         system only by apr_allocator_destroy(): call it, or make the
+ *         allocator's owner a pool that has it (apr_allocator_owner_set()),
+ *         whose destruction destroys it.
+ * @remark It uses nothing another thread may be using, so several threads
+ *         may call it at once.
  */
 APR_DECLARE(apr_status_t) apr_allocator_create(apr_allocator_t **allocator)
                           __attribute__((nonnull(1)));
 
 /**
- * Destroy an allocator
+ * Destroy an allocator: give the nodes in its free lists back to the
+ * system, and the allocator itself with them.
  * @param allocator The allocator to be destroyed
- * @remark Any memnodes not given back to the allocator prior to destroying
- *         will _not_ be free()d.
+ * @pre allocator has been created and not destroyed.
+ * @pre If allocator has an owner (see apr_allocator_owner_set()), this is
+ *      the call that apr_pool_destroy() of the owner makes: nothing else
+ *      may destroy an allocator that has an owner.
+ * @pre Every pool that has allocator, other than its owner, has been
+ *      destroyed.
+ * @pre Once the call is made, nothing uses allocator again: no thread
+ *      allocates from it, gives nodes back to it, reads or sets its owner,
+ *      mutex or threshold, creates a pool with it, or destroys it again.
+ * @post The memory of the allocator, and of every node in its free lists,
+ *       is given back to the system. The caller may no longer read or
+ *       write the allocator.
+ * @post Nodes allocated from allocator and not given back to it are not
+ *       touched: whoever holds them may still use their bytes, but may not
+ *       give them back, and their memory is not given back to the system.
+ * @post allocator's mutex, if it has one, is neither locked nor destroyed.
+ * @post Nothing else the caller may use is changed, other than errno.
  */
 APR_DECLARE(void) apr_allocator_destroy(apr_allocator_t *allocator)
                   __attribute__((nonnull(1)));
