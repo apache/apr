@@ -1,6 +1,14 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_allocator: With --with-valgrind, running under Valgrind, mark as
+     usable exactly the bytes of a node after its header.  Giving a node
+     back marked the APR_MEMNODE_T_SIZE bytes that follow it as no-access,
+     and a kept node reused for a smaller request had the rest of it left
+     no-access, so that Memcheck could report valid accesses as invalid
+     (with --enable-allocator-uses-mmap, in every process of testall).
+     [Ben Laurie]
+
   *) Add apr_socket_wait() and apr_file_pipe_wait(), with apr_wait_type_t,
      to wait for a socket or a pipe to be ready for reading or writing,
      also on Windows (where waiting for a pipe is not implemented), and
