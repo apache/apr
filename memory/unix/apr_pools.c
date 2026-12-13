@@ -478,7 +478,8 @@ have_node:
     node->next = NULL;
     node->first_avail = (char *)node + APR_MEMNODE_T_SIZE;
 
-    APR_VALGRIND_UNDEFINED(node->first_avail, size - APR_MEMNODE_T_SIZE);
+    APR_VALGRIND_UNDEFINED(node->first_avail,
+                           node->endp - node->first_avail);
 
     return node;
 }
@@ -504,7 +505,8 @@ void allocator_free(apr_allocator_t *allocator, apr_memnode_t *node)
         index = node->index;
 
         APR_VALGRIND_NOACCESS((char *)node + APR_MEMNODE_T_SIZE,
-                              (index + 1) << BOUNDARY_INDEX);
+                              ((index + 1) << BOUNDARY_INDEX)
+                              - APR_MEMNODE_T_SIZE);
 
         if (max_free_index != APR_ALLOCATOR_MAX_FREE_UNLIMITED
             && (kept_index >= max_free_index
