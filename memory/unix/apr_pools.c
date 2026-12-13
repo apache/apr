@@ -253,7 +253,8 @@ APR_DECLARE(void) apr_allocator_destroy(apr_allocator_t *allocator)
             *ref = node->next;
 #if APR_ALLOCATOR_USES_MMAP
             munmap((char *)node - GUARDPAGE_SIZE,
-                   2 * GUARDPAGE_SIZE + ((node->index+1) << BOUNDARY_INDEX));
+                   2 * GUARDPAGE_SIZE
+                   + (((apr_size_t)node->index + 1) << BOUNDARY_INDEX));
 #else
             free(node);
 #endif
@@ -503,7 +504,7 @@ void allocator_free(apr_allocator_t *allocator, apr_memnode_t *node)
         index = node->index;
 
         APR_VALGRIND_NOACCESS((char *)node + APR_MEMNODE_T_SIZE,
-                              (node->index+1) << BOUNDARY_INDEX);
+                              (index + 1) << BOUNDARY_INDEX);
 
         if (max_free_index != APR_ALLOCATOR_MAX_FREE_UNLIMITED
             && (kept_index >= max_free_index
@@ -542,7 +543,8 @@ void allocator_free(apr_allocator_t *allocator, apr_memnode_t *node)
         freelist = node->next;
 #if APR_ALLOCATOR_USES_MMAP
         munmap((char *)node - GUARDPAGE_SIZE,
-               2 * GUARDPAGE_SIZE + ((node->index+1) << BOUNDARY_INDEX));
+               2 * GUARDPAGE_SIZE
+               + (((apr_size_t)node->index + 1) << BOUNDARY_INDEX));
 #else
         free(node);
 #endif
