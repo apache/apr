@@ -29,7 +29,6 @@
  * unicode translation phase, we don't want the user confused by them, so
  * we will accept them but always return the canonical C:/ or //mach/share/
  *
- * OS2 appears immune from the nonsense :)
  */
 
 APR_DECLARE(apr_status_t) apr_filepath_root(const char **rootpath,
@@ -764,13 +763,6 @@ APR_DECLARE(apr_status_t) apr_filepath_merge(char **newpath,
                 == APR_SUCCESS) {
                 apr_size_t namelen = strlen(finfo.name);
 
-#if defined(OS2) /* only has case folding, never aliases that change the length */
-
-                if (memcmp(finfo.name, path + keptlen, seglen) != 0) {
-                    memcpy(path + keptlen, finfo.name, namelen);
-                }
-#else /* WIN32 || NETWARE; here there be aliases that gire and gimble and change length */
-
                 if ((namelen != seglen) ||
                     (memcmp(finfo.name, path + keptlen, seglen) != 0))
                 {
@@ -797,7 +789,6 @@ APR_DECLARE(apr_status_t) apr_filepath_merge(char **newpath,
                         seglen = namelen;
                     }
                 }
-#endif /* !OS2 (Whatever that alias was we're over it) */
 
                 /* That's it, the rest is path info.
                  * I don't know how we aught to handle this.  Should

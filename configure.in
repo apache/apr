@@ -264,13 +264,6 @@ if test "x$Xsed" = "x"; then
 fi
 
 case $host in
-*-os2*)
-    # Use a custom-made libtool replacement
-    AC_MSG_NOTICE([using aplibtool])
-    LIBTOOL="$apr_builddir/build/aplibtool"
-    LIBTOOL_SRC="$apr_srcdir/build/aplibtool.c"
-    $CC $CFLAGS $CPPFLAGS -o $LIBTOOL.exe $LIBTOOL_SRC
-    ;;
 *)
     if test "x$LTFLAGS" = "x"; then
         LTFLAGS='--silent'
@@ -680,17 +673,6 @@ case $host in
        eolstr="\\n"
        OBJECTS_PLATFORM='$(OBJECTS_aix)'
        ;;
-   *-os2*)
-       APR_ADDTO(CPPFLAGS,-DOS2)
-       APR_ADDTO(CFLAGS,-Zmt)
-       AC_CHECK_LIB(bsd, random)
-       OSDIR="os2"
-       enable_threads="system_threads"
-       eolstr="\\r\\n"
-       file_as_socket="0"
-       proc_mutex_is_global=1
-       OBJECTS_PLATFORM='$(OBJECTS_os2)'
-       ;;
    *apple-darwin*)
        ac_cv_func_fdatasync="no" # Mac OS X wrongly reports it has fdatasync()
        OSDIR="unix"
@@ -888,9 +870,9 @@ AC_CHECK_FUNCS([nanosleep])
 AC_SEARCH_LIBS(nanosleep, rt)
 
 # apr_time_monotonic(): clock_gettime(CLOCK_BOOTTIME) (counting the time
-# suspended), else clock_gettime(CLOCK_MONOTONIC), else OS/2's timer, else
-# apr_time_now() (APR_HAS_MONOTONIC_TIME 0); checked to work (no run-time
-# fallback), only to link when cross-compiling
+# suspended), else clock_gettime(CLOCK_MONOTONIC), else apr_time_now()
+# (APR_HAS_MONOTONIC_TIME 0); checked to work (no run-time fallback), only to
+# link when cross-compiling
 AC_SEARCH_LIBS(clock_gettime, rt)
 AC_CACHE_CHECK([for clock_gettime(CLOCK_BOOTTIME)], [apr_cv_clock_boottime],
 [AC_TRY_RUN([
@@ -935,14 +917,7 @@ if test "$apr_cv_clock_monotonic" = "yes"; then
 elif test "$apr_cv_clock_boottime" = "yes"; then
     apr_has_monotonic_time="1"
 else
-    case $host in
-    *-os2*)
-        apr_has_monotonic_time="1"
-        ;;
-    *)
-        apr_has_monotonic_time="0"
-        ;;
-    esac
+    apr_has_monotonic_time="1"
 fi
 AC_SUBST(apr_has_monotonic_time)
 
@@ -1341,7 +1316,7 @@ case $host in
 esac
 
 AC_CHECK_HEADERS([sys/types.h sys/mman.h sys/ipc.h sys/mutex.h \
-                  sys/shm.h sys/file.h sys/socket.h kernel/OS.h os2.h windows.h])
+                  sys/shm.h sys/file.h sys/socket.h kernel/OS.h windows.h])
 AC_CHECK_HEADERS([net/if.h],[],[],
 [
 #ifdef HAVE_SYS_SOCKET_H
@@ -1402,9 +1377,6 @@ APR_IFALLYES(header:sys/mman.h func:mmap func:munmap define:MAP_ANON,
              [havemmapanon="1"
               APR_DECIDE(USE_SHMEM_MMAP_ANON, 
                   [4.4BSD-style mmap() via MAP_ANON])])
-APR_IFALLYES(header:os2.h,
-             [haveos2shm="1"
-              APR_DECIDE(USE_SHMEM_OS2_ANON, [OS/2 DosAllocSharedMem()])])
 APR_IFALLYES(header:windows.h func:CreateFileMapping,
              [havewin32shm="1"
               APR_DECIDE(USE_SHMEM_WIN32_ANON,
@@ -1454,7 +1426,6 @@ AC_SUBST(havemmapanon)
 havemmaptmp="0"
 havemmapshm="0"
 haveshmget="0"
-haveos2shm="0"
 havewin32shm="0"
 APR_BEGIN_DECISION([namebased memory allocation method])
 APR_IFALLYES(header:sys/ipc.h header:sys/shm.h header:sys/file.h dnl
@@ -1470,9 +1441,6 @@ APR_IFALLYES(header:sys/mman.h func:mmap func:munmap func:shm_open dnl
              [havemmapshm="1"
               APR_DECIDE(USE_SHMEM_MMAP_SHM, 
                   [mmap() via POSIX.1 shm_open() on temporary file])])
-APR_IFALLYES(header:os2.h,
-             [haveos2shm="1"
-              APR_DECIDE(USE_SHMEM_OS2, [OS/2 DosAllocSharedMem()])])
 APR_IFALLYES(header:windows.h,
              [havewin32shm="1"
               APR_DECIDE(USE_SHMEM_WIN32, [Windows shared memory])])
@@ -1510,7 +1478,6 @@ AC_DEFINE_UNQUOTED($ac_decision)
 usemmaptmp="0"
 usemmapshm="0"
 useshmget="0"
-useos2shm="0"
 usewin32shm="0"
 
 case $ac_decision in
@@ -1523,16 +1490,13 @@ case $ac_decision in
     USE_SHMEM_SHMGET )
         useshmget="1"
         ;;
-    USE_SHMEM_OS2 )
-        useos2shm="1"
-        ;;
     USE_SHMEM_WIN32 )
         usewin32shm="1"
         ;;
 esac
 
 # Do we have any shared memory support?
-if test "$usemmaptmp$usemmapshm$usemmapzero$useshmget$usemmapanon$useos2shm$usewin32shm" = "00000000"; then
+if test "$usemmaptmp$usemmapshm$usemmapzero$useshmget$usemmapanon$usewin32shm" = "00000000"; then
   sharedmem="0"
 else
   sharedmem="1"
@@ -1541,12 +1505,10 @@ fi
 AC_SUBST(usemmaptmp)
 AC_SUBST(usemmapshm)
 AC_SUBST(useshmget)
-AC_SUBST(useos2shm)
 AC_SUBST(usewin32shm)
 AC_SUBST(havemmaptmp)
 AC_SUBST(havemmapshm)
 AC_SUBST(haveshmget)
-AC_SUBST(haveos2shm)
 AC_SUBST(havewin32shm)
 AC_SUBST(sharedmem)
 
@@ -2031,9 +1993,6 @@ case $host in
        size_t_fmt="lu"
        ssize_t_fmt="ld"
        ;;
-   *-os2*)
-       size_t_fmt="lu"
-       ;;
    *-solaris*)
        if test "$ac_cv_sizeof_long" = "8"; then
          pid_t_fmt='#define APR_PID_T_FMT "d"'
@@ -2360,7 +2319,7 @@ if test "$dsotype" = "any"; then
           if test "$ac_cv_sizeof_voidp$have_shl" = "41"; then
             dsotype=shl; APR_ADDTO(LIBS,-ldld)
           fi;;
-        *-mingw*|*-os2*)
+        *-mingw*)
           # several 'other's below probably belong up here.  If they always
           # use a platform implementation and shouldn't test the dlopen/dlfcn
           # features, then bring them up here.
@@ -2869,11 +2828,6 @@ fi
 
 if test "$rand" != "1"; then
     case $host in
-        # we have built in support for OS/2
-        *-os2*)
-            AC_MSG_RESULT([Using OS/2 builtin random])
-            rand="1"
-            ;;
         *)
             if test "$rand" != "1"; then
               if test "$ac_cv_lib_truerand_main" = "yes"; then

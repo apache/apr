@@ -27,7 +27,7 @@
 #include <direct.h>
 #endif
 
-#if defined(WIN32) || defined(OS2)
+#if defined(WIN32)
 #define ABS_ROOT "C:/"
 #else
 #define ABS_ROOT "/"
@@ -283,7 +283,7 @@ static void root_from_slash(abts_case *tc, void *data)
 
     rv = apr_filepath_root(&root, &path, APR_FILEPATH_TRUENAME, p);
 
-#if defined(WIN32) || defined(OS2)
+#if defined(WIN32)
     ABTS_INT_EQUAL(tc, APR_EINCOMPLETE, rv);
     ABTS_STR_EQUAL(tc, "//", root);
 #else
@@ -300,7 +300,7 @@ static void root_from_cwd_and_back(abts_case *tc, void *data)
     const char *path = "//";
     char *origpath;
     char *testpath;
-#if defined(WIN32) || defined(OS2)
+#if defined(WIN32)
     int hadfailed;
 #endif
 
@@ -308,7 +308,7 @@ static void root_from_cwd_and_back(abts_case *tc, void *data)
     path = origpath;
     rv = apr_filepath_root(&root, &path, APR_FILEPATH_TRUENAME, p);
 
-#if defined(WIN32) || defined(OS2)
+#if defined(WIN32)
     hadfailed = tc->failed;
     /* It appears some mingw/cygwin and more modern builds can return
      * a lowercase drive designation, but we canonicalize to uppercase
@@ -329,7 +329,7 @@ static void root_from_cwd_and_back(abts_case *tc, void *data)
                           | APR_FILEPATH_NOTABOVEROOT
                           | APR_FILEPATH_NOTRELATIVE, p);
     ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
-#if defined(WIN32) || defined(OS2)
+#if defined(WIN32)
     hadfailed = tc->failed;
 #endif
     /* The API doesn't promise equality!!!
@@ -338,7 +338,7 @@ static void root_from_cwd_and_back(abts_case *tc, void *data)
      * but translate this back to success.
      */
     ABTS_STR_EQUAL(tc, origpath, testpath);
-#if defined(WIN32) || defined(OS2)
+#if defined(WIN32)
     if (!hadfailed) tc->failed = 0;
 #endif
 }

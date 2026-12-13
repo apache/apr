@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-#if defined(WIN32) || defined(OS2)
+#if defined(WIN32)
 #define NEED_ENHANCED_ESCAPES
 #endif
 
@@ -70,13 +70,13 @@ int main(int argc, char *argv[])
 
         /* escape_shell_cmd */
 #ifdef NEED_ENHANCED_ESCAPES
-        /* Win32/OS2 have many of the same vulnerable characters
+        /* Win32 have many of the same vulnerable characters
          * as Unix sh, plus the carriage return and percent char.
          * The proper escaping of these characters varies from unix
-         * since Win32/OS2 use carets or doubled-double quotes,
+         * since Win32 use carets or doubled-double quotes,
          * and neither lf nor cr can be escaped.  We escape unix
          * specific as well, to assure that cross-compiled unix
-         * applications behave similiarly when invoked on win32/os2.
+         * applications behave similiarly when invoked on win32.
          *
          * Rem please keep in-sync with apr's list in win32/filesys.c
          */

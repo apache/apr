@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-#define INCL_DOSEXCEPTIONS      /* for OS2 */
 #include "apr_arch_threadproc.h"
 #include "apr_private.h"
 #include "apr_pools.h"
@@ -34,17 +33,6 @@
 
 APR_DECLARE(apr_status_t) apr_proc_kill(apr_proc_t *proc, int signum)
 {
-#ifdef OS2
-    /* SIGTERM's don't work too well in OS/2 (only affects other EMX
-     * programs). CGIs may not be, esp. REXX scripts, so use a native
-     * call instead
-     */
-    if (signum == SIGTERM) {
-        return APR_FROM_OS_ERROR(DosSendSignalException(proc->pid,
-                                                     XCPT_SIGNAL_BREAK));
-    }
-#endif /* OS2 */
-
     if (kill(proc->pid, signum) == -1) {
         return errno;
     }
@@ -269,7 +257,7 @@ const char *apr_signal_description_get(int signum)
 
 #endif /* SYS_SIGLIST_DECLARED || HAVE_DECL_SYS_SIGLIST */
 
-#if APR_HAS_THREADS && (HAVE_SIGSUSPEND || APR_HAVE_SIGWAIT) && !defined(OS2)
+#if APR_HAS_THREADS && (HAVE_SIGSUSPEND || APR_HAVE_SIGWAIT)
 
 static void remove_sync_sigs(sigset_t *sig_mask)
 {

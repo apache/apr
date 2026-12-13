@@ -849,8 +849,6 @@ APR_DECLARE(apr_status_t) apr_getnameinfo(char **hostname,
     *hostname = NULL;
 #if defined(WIN32)
     return apr_get_netos_error();
-#elif defined(OS2)
-    return h_errno;
 #else
     return h_errno + APR_OS_START_SYSERR;
 #endif

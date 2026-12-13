@@ -51,8 +51,8 @@ static void test_escape(abts_case *tc, void *data)
             apr_psprintf(pool, "size mismatch (%" APR_SIZE_T_FMT "!=%" APR_SIZE_T_FMT ")", len, strlen(dest) + 1),
             (len == strlen(dest) + 1));
 
-#if !(defined(OS2) || defined(WIN32))
-    /* Now try with newline, which is converted to a space on OS/2 and Windows.
+#if defined(WIN32)
+    /* Now try with newline, which is converted to a space on Windows.
      */
     src = "Hello World &;`'\"|*?~<>^()[]{}$\\\n";
     target = "Hello World \\&\\;\\`\\'\\\"\\|\\*\\?\\~\\<\\>\\^\\(\\)\\[\\]\\{\\}\\$\\\\\\\n";

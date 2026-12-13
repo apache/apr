@@ -425,7 +425,7 @@ static char *apr_caret_escape_args(apr_pool_t *p, const char *str)
     for (; *s; ++s) {
 
         /*
-         * Newlines to Win32/OS2 CreateProcess() are ill advised.
+         * Newlines to Win32 CreateProcess() are ill advised.
          * Convert them to spaces since they are effectively white
          * space to most applications
          */

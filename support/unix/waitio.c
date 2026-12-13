@@ -20,9 +20,7 @@
 #include "apr_errno.h"
 #include "apr_support.h"
 
-/* The only case where we don't use wait_for_io_or_timeout is on
- * OS/2, so this check should be sufficient and simpler */
-#if !defined(OS2) && APR_FILES_AS_SOCKETS
+#if APR_FILES_AS_SOCKETS
 #define USE_WAIT_FOR_IO
 #endif
 

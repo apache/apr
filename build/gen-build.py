@@ -26,14 +26,13 @@ import re
 #import ezt
 
 #
-# legal platforms: aix, os2, os390, unix, win32
-# 'make' users: aix, os2, os390, unix, win32 (mingw)
+# legal platforms: aix, os390, unix, win32
+# 'make' users: aix, os390, unix, win32 (mingw)
 #
-PLATFORMS = [ 'aix', 'os2', 'os390', 'unix', 'win32' ]
+PLATFORMS = [ 'aix', 'os390', 'unix', 'win32' ]
 MAKE_PLATFORMS = [
   ('unix', None),
   ('aix', 'unix'),
-  ('os2', 'unix'),
   ('os390', 'unix'),
   ('win32', 'unix'),
   ]

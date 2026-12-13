@@ -2733,7 +2733,7 @@ static void run_cleanups(cleanup_t **cref)
     }
 }
 
-#if !defined(WIN32) && !defined(OS2)
+#if !defined(WIN32)
 
 static void run_child_cleanups(cleanup_t **cref)
 {
@@ -2759,7 +2759,7 @@ APR_DECLARE(void) apr_pool_cleanup_for_exec(void)
     cleanup_pool_for_exec(global_pool);
 }
 
-#else /* !defined(WIN32) && !defined(OS2) */
+#else /* !defined(WIN32) */
 
 APR_DECLARE(void) apr_pool_cleanup_for_exec(void)
 {
@@ -2776,7 +2776,7 @@ APR_DECLARE(void) apr_pool_cleanup_for_exec(void)
     return;
 }
 
-#endif /* !defined(WIN32) && !defined(OS2) */
+#endif /* !defined(WIN32) */
 
 APR_DECLARE_NONSTD(apr_status_t) apr_pool_cleanup_null(void *data)
 {

@@ -241,12 +241,6 @@
 #include <sys/wait.h>
 #endif
 
-#ifdef OS2
-#define INCL_DOS
-#define INCL_DOSERRORS
-#include <os2.h>
-#endif
-
 /* header files for PATH_MAX, _POSIX_PATH_MAX */
 #if APR_HAVE_LIMITS_H
 #include <limits.h>

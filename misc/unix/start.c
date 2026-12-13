@@ -47,10 +47,8 @@ APR_DECLARE(apr_status_t) apr_initialize(void)
         return APR_SUCCESS;
     }
 
-#if !defined(OS2)
     apr_proc_mutex_unix_setup_lock();
     apr_unix_setup_time();
-#endif
     apr__time_init();
 
     if ((status = apr_pool_initialize()) != APR_SUCCESS)

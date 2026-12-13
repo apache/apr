@@ -68,36 +68,13 @@ APR_DECLARE(apr_time_t) apr_time_now(void)
     return tv.tv_sec * (apr_time_t)APR_USEC_PER_SEC + (apr_time_t)tv.tv_usec;
 }
 
-#if defined(OS2)
-/* The timer's frequency (ticks per second), 0 if not available
- * (apr_time_now() then)
- */
-static ULONG timer_freq;
-#endif
-
 void apr__time_init(void)
 {
-#if defined(OS2)
-    if (DosTmrQueryFreq(&timer_freq)) {
-        timer_freq = 0;
-    }
-#endif
 }
 
 APR_DECLARE(apr_interval_time_t) apr_time_monotonic(void)
 {
-#if defined(OS2)
-    QWORD ticks = {0, 0};
-    apr_uint64_t t;
-
-    if (!timer_freq) {
-        return (apr_interval_time_t)apr_time_now(); /* no timer */
-    }
-    (void)DosTmrQueryTime(&ticks);
-    t = ((apr_uint64_t)ticks.ulHi << 32) | ticks.ulLo;
-    return apr_time_make(t / timer_freq,
-                         t % timer_freq * APR_USEC_PER_SEC / timer_freq);
-#elif defined(HAVE_CLOCK_BOOTTIME) || defined(HAVE_CLOCK_MONOTONIC)
+#if defined(HAVE_CLOCK_BOOTTIME) || defined(HAVE_CLOCK_MONOTONIC)
     struct timespec ts = {0, 0};
 
     /* Checked by configure: it can't fail.  CLOCK_BOOTTIME counts the time
@@ -273,9 +250,7 @@ APR_DECLARE(apr_status_t) apr_os_exp_time_put(apr_time_exp_t *aprtime,
 
 APR_DECLARE(void) apr_sleep(apr_interval_time_t t)
 {
-#ifdef OS2
-    DosSleep((t + 999) / 1000);
-#elif defined(HAVE_NANOSLEEP)
+#if defined(HAVE_NANOSLEEP)
     struct timespec ts;
     ts.tv_sec = t / APR_USEC_PER_SEC;
     ts.tv_nsec = (t % APR_USEC_PER_SEC) * 1000;
@@ -287,45 +262,6 @@ APR_DECLARE(void) apr_sleep(apr_interval_time_t t)
     select(0, NULL, NULL, NULL, &tv);
 #endif
 }
-
-#ifdef OS2
-APR_DECLARE(apr_status_t) apr_os2_time_to_apr_time(apr_time_t *result,
-                                                   FDATE os2date,
-                                                   FTIME os2time)
-{
-  struct tm tmpdate;
-
-  memset(&tmpdate, 0, sizeof(tmpdate));
-  tmpdate.tm_hour  = os2time.hours;
-  tmpdate.tm_min   = os2time.minutes;
-  tmpdate.tm_sec   = os2time.twosecs * 2;
-
-  tmpdate.tm_mday  = os2date.day;
-  tmpdate.tm_mon   = os2date.month - 1;
-  tmpdate.tm_year  = os2date.year + 80;
-  tmpdate.tm_isdst = -1;
-
-  *result = mktime(&tmpdate) * APR_USEC_PER_SEC;
-  return APR_SUCCESS;
-}
-
-APR_DECLARE(apr_status_t) apr_apr_time_to_os2_time(FDATE *os2date,
-                                                   FTIME *os2time,
-                                                   apr_time_t aprtime)
-{
-    time_t ansitime = aprtime / APR_USEC_PER_SEC;
-    struct tm *lt;
-    lt = localtime(&ansitime);
-    os2time->hours    = lt->tm_hour;
-    os2time->minutes  = lt->tm_min;
-    os2time->twosecs  = lt->tm_sec / 2;
-
-    os2date->day      = lt->tm_mday;
-    os2date->month    = lt->tm_mon + 1;
-    os2date->year     = lt->tm_year - 80;
-    return APR_SUCCESS;
-}
-#endif
 
 APR_DECLARE(void) apr_unix_setup_time(void)
 {

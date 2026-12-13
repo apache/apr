@@ -15,9 +15,6 @@ typedef struct ap_file_t {
 #ifdef WIN32
     HANDLE file_handle;
     DWORD dwFileAttributes;
-#elif defined(OS2)
-    HFILE filedes;
-    HEV PipeSem
 #else
     int filedes;
     int ungetchar;
@@ -47,8 +44,6 @@ macros, for example:
 
 #ifdef WIN32
 #define filetype HANDLE
-#elif OS2
-#define filetype HFILE
 #else
 #define filetype int
 #endif
@@ -60,7 +55,7 @@ This gets rid of some of the complexity, by moving it off to the side, but
 it is still not safe for a programmers to access the filedes field directly 
 outside of APR, because the programmer has no way of knowing what the actual 
 type is.  So for example printing the filedes using printf would yield wildly 
-varying results on Windows and OS2 when compared to Unix.
+varying results on Windows when compared to Unix.
 
 Another option also presents itself.  Stick strictly to POSIX.  This means
 that all code can be shared on any POSIX compliant platform.  The problem

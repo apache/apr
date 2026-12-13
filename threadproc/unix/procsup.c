@@ -22,7 +22,7 @@ APR_DECLARE(apr_status_t) apr_proc_detach(int daemonize)
         return errno;
     }
 
-#if !defined(MPE) && !defined(OS2) && !defined(TPF)
+#if !defined(MPE) && && !defined(TPF)
     /* Don't detach for MPE because child processes can't survive the death of
      * the parent. */
     if (daemonize) {
@@ -52,8 +52,6 @@ APR_DECLARE(apr_status_t) apr_proc_detach(int daemonize)
     if (setpgrp(0, getpid()) == -1) {
         return errno;
     }
-#elif defined(OS2) || defined(TPF) || defined(MPE)
-    /* do nothing */
 #else
     if (setpgid(0, 0) == -1) {
         return errno;

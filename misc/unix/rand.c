@@ -264,14 +264,6 @@ APR_DECLARE(apr_status_t) apr_generate_random_bytes(unsigned char *buf,
 
     close(fd);
 
-#elif defined(OS2)
-
-    static UCHAR randbyte();
-    unsigned int idx;
-
-    for (idx=0; idx<length; idx++)
-	buf[idx] = randbyte();
-
 #elif defined(HAVE_TRUERAND) /* use truerand */
 
     extern int randbyte(void);	/* from the truerand library */
@@ -294,9 +286,5 @@ APR_DECLARE(apr_status_t) apr_generate_random_bytes(unsigned char *buf,
 
 #undef	STR
 #undef	XSTR
-
-#ifdef OS2
-#include "randbyte_os2.inc"
-#endif
 
 #endif /* APR_HAS_RANDOM */
