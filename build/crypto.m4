@@ -103,8 +103,9 @@ AC_DEFUN([APU_CHECK_CRYPTO_OPENSSL], [
     elif test "$withval" = "no"; then
       apu_have_openssl=0
     else
-      openssl_CPPFLAGS="-I$withval/include"
-      openssl_LDFLAGS="-L$withval/lib -L$withval/lib64"
+      APR_ADD_DIR_OPTION([openssl_CPPFLAGS], [-I], [$withval/include])
+      APR_ADD_DIR_OPTION([openssl_LDFLAGS], [-L], [$withval/lib])
+      APR_ADD_DIR_OPTION([openssl_LDFLAGS], [-L], [$withval/lib64])
 
       APR_ADDTO(CPPFLAGS, [$openssl_CPPFLAGS])
       APR_ADDTO(LDFLAGS, [$openssl_LDFLAGS])

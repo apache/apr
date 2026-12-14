@@ -300,6 +300,19 @@ AC_DEFUN([APR_REMOVEFROM], [
 ]) dnl
 
 dnl
+dnl APR_ADD_DIR_OPTION(variable, prefix, path)
+dnl
+dnl If <path> is a directory, append <prefix><path> to <variable>
+dnl
+AC_DEFUN([APR_ADD_DIR_OPTION], [
+  if test -d "$3/."; then
+    APR_ADDTO([$1], [$2$3])
+  else
+    test "x$silent" != "xyes" && echo "  not a directory: $3"
+  fi
+])
+
+dnl
 dnl APR_CHECK_DEFINE_FILES( symbol, header_file [header_file ...] )
 dnl
 AC_DEFUN([APR_CHECK_DEFINE_FILES], [
