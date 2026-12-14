@@ -162,7 +162,7 @@ changequote([, ])dnl
   test "x$silent" = "xyes" && apr_configure_args="$apr_configure_args --silent"
 
   dnl AC_CONFIG_SUBDIRS silences option warnings, emulate this for 2.62
-  apr_configure_args="--disable-option-checking $apr_configure_args" 
+  apr_configure_args="--disable-option-checking $apr_configure_args"
 
   dnl The eval makes quoting arguments work - specifically the second argument
   dnl where the quoting mechanisms used is "" rather than [].
@@ -462,7 +462,7 @@ dnl
 AC_DEFUN([APR_TRY_COMPILE_NO_WARNING],
 [apr_save_CFLAGS=$CFLAGS
  CFLAGS="$CFLAGS $CFLAGS_WARN"
- if test "$ac_cv_prog_gcc" = "yes"; then 
+ if test "$ac_cv_prog_gcc" = "yes"; then
    CFLAGS="$CFLAGS -Werror"
  fi
  AC_COMPILE_IFELSE(
@@ -476,9 +476,9 @@ AC_DEFUN([APR_TRY_COMPILE_NO_WARNING],
 dnl
 dnl APR_CHECK_STRERROR_R_RC
 dnl
-dnl  Decide which style of retcode is used by this system's 
+dnl  Decide which style of retcode is used by this system's
 dnl  strerror_r().  It either returns int (0 for success, -1
-dnl  for failure), or it returns a pointer to the error 
+dnl  for failure), or it returns a pointer to the error
 dnl  string.
 dnl
 dnl
@@ -542,7 +542,7 @@ struct dirent de; de.d_ino;
 fi
 ])
 if test "$apr_cv_dirent_inode" != "no"; then
-  AC_DEFINE_UNQUOTED(DIRENT_INODE, $apr_cv_dirent_inode, 
+  AC_DEFINE_UNQUOTED(DIRENT_INODE, $apr_cv_dirent_inode,
     [Define if struct dirent has an inode member])
 fi
 ])
@@ -550,7 +550,7 @@ fi
 dnl
 dnl APR_CHECK_DIRENT_TYPE
 dnl
-dnl  Decide if d_type is available in the dirent structure 
+dnl  Decide if d_type is available in the dirent structure
 dnl  on this platform.  Not part of the Single UNIX Spec.
 dnl  Note that this is worthless without DT_xxx macros, so
 dnl  look for one while we are at it.
@@ -566,8 +566,8 @@ struct dirent de; de.d_type = DT_REG;
 ], apr_cv_dirent_type=d_type)
 ])
 if test "$apr_cv_dirent_type" != "no"; then
-  AC_DEFINE_UNQUOTED(DIRENT_TYPE, $apr_cv_dirent_type, 
-    [Define if struct dirent has a d_type member]) 
+  AC_DEFINE_UNQUOTED(DIRENT_TYPE, $apr_cv_dirent_type,
+    [Define if struct dirent has a d_type member])
 fi
 ])
 
@@ -603,7 +603,7 @@ dnl  if FLAG-TO-SET is null, we automagically determine it's name
 dnl  by changing all "/" to "_" in the HEADER-FILE and dropping
 dnl  all "." and "-" chars. If the 3rd parameter is "yes" then instead of
 dnl  setting to 1 or 0, we set FLAG-TO-SET to yes or no.
-dnl  
+dnl
 AC_DEFUN([APR_FLAG_HEADERS], [
 AC_CHECK_HEADERS($1)
 for aprt_i in $1
@@ -649,7 +649,7 @@ dnl bar='${foo}/2'
 dnl baz='${bar}/3'
 dnl APR_EXPAND_VAR(fraz, $baz)
 dnl   $fraz is now "1/2/3"
-dnl 
+dnl
 AC_DEFUN([APR_EXPAND_VAR], [
 ap_last=
 ap_cur="$2"
@@ -682,7 +682,7 @@ fi
 ])
 
 dnl APR_HELP_STRING(LHS, RHS)
-dnl Autoconf 2.50 can not handle substr correctly.  It does have 
+dnl Autoconf 2.50 can not handle substr correctly.  It does have
 dnl AC_HELP_STRING, so let's try to call it if we can.
 dnl Note: this define must be on one line so that it can be properly returned
 dnl as the help string.  When using this macro with a multi-line RHS, ensure
@@ -701,7 +701,7 @@ AC_DEFUN([APR_LAYOUT], [
   # Catch layout names including a slash which will otherwise
   # confuse the heck out of the sed script.
   case $2 in
-  */*) 
+  */*)
     echo "** Error: $2 is not a valid layout name"
     exit 1 ;;
   esac
@@ -931,7 +931,7 @@ AC_SUBST(MKDEP)
 ])
 
 dnl
-dnl APR_CHECK_TYPES_FMT_COMPATIBLE(TYPE-1, TYPE-2, FMT-TAG, 
+dnl APR_CHECK_TYPES_FMT_COMPATIBLE(TYPE-1, TYPE-2, FMT-TAG,
 dnl                                [ACTION-IF-TRUE], [ACTION-IF-FALSE])
 dnl
 dnl Try to determine whether two types are the same and accept the given

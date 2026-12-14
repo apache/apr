@@ -91,7 +91,7 @@ AC_DEFUN([APU_CHECK_CRYPTO_OPENSSL], [
   old_cppflags="$CPPFLAGS"
   old_ldflags="$LDFLAGS"
 
-  AC_ARG_WITH([openssl], 
+  AC_ARG_WITH([openssl],
   [APR_HELP_STRING([--with-openssl=DIR], [specify location of OpenSSL])],
   [
     if test "$withval" = "yes"; then
@@ -127,7 +127,7 @@ AC_DEFUN([APU_CHECK_CRYPTO_OPENSSL], [
 
   AC_SUBST(apu_have_openssl)
 
-  dnl Since we have already done the AC_CHECK_LIB tests, if we have it, 
+  dnl Since we have already done the AC_CHECK_LIB tests, if we have it,
   dnl we know the library is there.
   if test "$apu_have_openssl" = "1"; then
     APR_ADDTO(LDADD_crypto_openssl, [$openssl_LDFLAGS -lcrypto])
@@ -144,7 +144,7 @@ AC_DEFUN([APU_CHECK_CRYPTO_OPENSSL], [
         [AC_DEFINE([CRYPTO_OPENSSL_CONST_BUFFERS], 1, [Define that OpenSSL uses const buffers])],
         [AC_MSG_RESULT([no])])
 
-  fi  
+  fi
   AC_SUBST(LDADD_crypto_openssl)
   AC_SUBST(apu_have_crypto)
 
@@ -160,7 +160,7 @@ AC_DEFUN([APU_CHECK_CRYPTO_NSS], [
   old_cppflags="$CPPFLAGS"
   old_ldflags="$LDFLAGS"
 
-  AC_ARG_WITH([nss], 
+  AC_ARG_WITH([nss],
   [APR_HELP_STRING([--with-nss=DIR], [specify location of NSS])],
   [
     if test "$withval" = "yes"; then
@@ -215,7 +215,7 @@ AC_DEFUN([APU_CHECK_CRYPTO_NSS], [
 
   AC_SUBST(apu_have_nss)
 
-  dnl Since we have already done the AC_CHECK_LIB tests, if we have it, 
+  dnl Since we have already done the AC_CHECK_LIB tests, if we have it,
   dnl we know the library is there.
   if test "$apu_have_nss" = "1"; then
     APR_ADDTO(LDADD_crypto_nss, [$nss_LDFLAGS -lnspr4 -lnss3])
@@ -238,7 +238,7 @@ AC_DEFUN([APU_CHECK_CRYPTO_COMMONCRYPTO], [
   old_cppflags="$CPPFLAGS"
   old_ldflags="$LDFLAGS"
 
-  AC_ARG_WITH([commoncrypto], 
+  AC_ARG_WITH([commoncrypto],
   [APR_HELP_STRING([--with-commoncrypto=DIR], [specify location of CommonCrypto])],
   [
     if test "$withval" = "yes"; then
@@ -271,7 +271,7 @@ AC_DEFUN([APU_CHECK_CRYPTO_COMMONCRYPTO], [
     apu_have_commoncrypto=0
   ])
 
-  dnl Since we have already done the AC_CHECK_LIB tests, if we have it, 
+  dnl Since we have already done the AC_CHECK_LIB tests, if we have it,
   dnl we know the library is there.
   if test "$apu_have_commoncrypto" = "1"; then
     apu_have_crypto=1
