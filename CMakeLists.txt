@@ -377,6 +377,7 @@ set(APR_SOURCES
   network_io/unix/inet_pton.c
   network_io/unix/multicast.c
   network_io/unix/sockaddr.c
+  network_io/unix/socket_pair.c
   network_io/unix/socket_util.c
   network_io/win32/sendrecv.c
   network_io/win32/socket_pipe.c

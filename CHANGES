@@ -1,6 +1,12 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 2.0.0
 
+  *) apr_socket_pair_create: New function to create a pair of connected
+     sockets of a family and a type.  An APR_UNIX pair is made with
+     socketpair() on Unix, and through a temporary path on Windows 10 1803
+     and later.  An APR_INET or APR_INET6 pair goes through the loopback,
+     on any system.  [Yann Ylavic]
+
   *) apr_socket_timeout_set: On Windows, a positive timeout under 1 ms no
      longer means no timeout.  [Yann Ylavic]
 
