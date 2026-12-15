@@ -33,15 +33,6 @@
 #define SOMAXCONN_HINT(b) (-(b))
 #endif
 
-#if APR_HAVE_SOCKADDR_UN
-#define GENERIC_INADDR_ANY_LEN  sizeof(struct sockaddr_un)
-#else
-#define GENERIC_INADDR_ANY_LEN  16
-#endif
-
-/* big enough for IPv4, IPv6 and UNIX */
-static const char generic_inaddr_any[GENERIC_INADDR_ANY_LEN] = {0};
-
 static apr_status_t socket_cleanup(void *sock)
 {
     apr_socket_t *thesocket = sock;
@@ -51,15 +42,7 @@ static apr_status_t socket_cleanup(void *sock)
             return apr_get_netos_error();
         }
         thesocket->socketdes = INVALID_SOCKET;
-#if APR_HAVE_SOCKADDR_UN
-        if (thesocket->bound && thesocket->local_addr->family == APR_UNIX
-            && !apr_is_option_set(thesocket, APR_SO_UNIX_KEEP_FILE)
-            && thesocket->local_addr->sa.unx.sun_path[0] != '\0') {
-            /* The socket's file, as Unix removes it */
-            apr_file_remove(thesocket->local_addr->sa.unx.sun_path,
-                            thesocket->pool);
-        }
-#endif
+        apr__socket_remove_file(thesocket);
     }
 #if APR_HAS_SENDFILE
     if (thesocket->overlapped) {
@@ -229,18 +212,7 @@ APR_DECLARE(apr_status_t) apr_socket_bind(apr_socket_t *sock,
         return apr_get_netos_error();
     }
     else {
-        /* The socket's own copy, the caller's may not live as long */
-        apr__sockaddr_copy_from(sock->local_addr, sa);
-#if APR_HAVE_SOCKADDR_UN
-        if (sock->local_addr->family == APR_UNIX) {
-            sock->bound = 1;
-            sock->local_port_unknown = 1;
-        }
-        else
-#endif
-        if (sock->local_addr->sa.sin.sin_port == 0) {
-            sock->local_port_unknown = 1; /* ephemeral port */
-        }
+        apr__socket_bind_done(sock, sa);
         return APR_SUCCESS;
     }
 }
@@ -297,46 +269,7 @@ APR_DECLARE(apr_status_t) apr_socket_accept(apr_socket_t **new,
     apr__sockaddr_unix_terminate((*new)->remote_addr);
     (*new)->remote_addr_unknown = 0;
 
-    /* The listener's address, copied into the accepted socket's (in its
-     * own pool, so that nothing is allocated from the listener's pool
-     * which is not freed until the process goes down)
-     */
-    apr__sockaddr_copy_from((*new)->local_addr, sock->local_addr);
-#if APR_HAVE_SOCKADDR_UN
-    if (sock->local_addr->sa.sin.sin_family == AF_UNIX) {
-        apr__sockaddr_copy_from((*new)->remote_addr, sock->local_addr);
-    }
-    else
-#endif
-    (*new)->remote_addr->port = ntohs((*new)->remote_addr->sa.sin.sin_port);
-    if (sock->local_port_unknown) {
-        /* not likely for a listening socket, but theoretically possible :) */
-        (*new)->local_port_unknown = 1;
-    }
-
-#if APR_TCP_NODELAY_INHERITED
-    if (apr_is_option_set(sock, APR_TCP_NODELAY) == 1) {
-        apr_set_option(*new, APR_TCP_NODELAY, 1);
-    }
-#endif /* TCP_NODELAY_INHERITED */
-#if APR_O_NONBLOCK_INHERITED
-    if (apr_is_option_set(sock, APR_SO_NONBLOCK) == 1) {
-        apr_set_option(*new, APR_SO_NONBLOCK, 1);
-    }
-#endif /* APR_O_NONBLOCK_INHERITED */
-
-    if (sock->local_interface_unknown ||
-        !memcmp(sock->local_addr->ipaddr_ptr,
-                generic_inaddr_any,
-                sock->local_addr->ipaddr_len)) {
-        /* If the interface address inside the listening socket's local_addr wasn't
-         * up-to-date, we don't know local interface of the connected socket either.
-         *
-         * If the listening socket was not bound to a specific interface, we
-         * don't know the local_addr of the connected socket.
-         */
-        (*new)->local_interface_unknown = 1;
-    }
+    apr__socket_accept_done(*new, sock);
 
     apr_pool_cleanup_register((*new)->pool, (void *)(*new),
                         socket_cleanup, apr_pool_cleanup_null);
@@ -409,40 +342,7 @@ APR_DECLARE(apr_status_t) apr_socket_connect(apr_socket_t *sock,
         }
     }
 
-    if (memcmp(sa->ipaddr_ptr, generic_inaddr_any, sa->ipaddr_len)) {
-        /* A real remote address was passed in.  If the unspecified
-         * address was used, the actual remote addr will have to be
-         * determined using getpeername() if required. */
-        sock->remote_addr_unknown = 0;
-
-        /* The socket's own copy, with the names it was connected by */
-        apr__sockaddr_copy_from(sock->remote_addr, sa);
-    }
-
-    if (sock->local_addr->sa.sin.sin_port == 0) {
-        /* connect() got us an ephemeral port */
-        sock->local_port_unknown = 1;
-    }
-#if APR_HAVE_SOCKADDR_UN
-    if (sock->local_addr->sa.sin.sin_family == AF_UNIX) {
-        /* Assign connect address as local (the socket's own copy), as a
-         * stand-in for an unbound socket's unnamed address; a bound one
-         * has its own path
-         */
-        if (!sock->bound) {
-            apr__sockaddr_copy_from(sock->local_addr, sa);
-        }
-    }
-    else
-#endif
-    if (!memcmp(sock->local_addr->ipaddr_ptr,
-                generic_inaddr_any,
-                sock->local_addr->ipaddr_len)) {
-        /* not bound to specific local interface; connect() had to assign
-         * one for the socket
-         */
-        sock->local_interface_unknown = 1;
-    }
+    apr__socket_connect_done(sock, sa);
 
     if (rv != APR_SUCCESS && rv != APR_FROM_OS_ERROR(WSAEISCONN)) {
         return rv;
