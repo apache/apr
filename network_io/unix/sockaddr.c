@@ -84,7 +84,7 @@ static apr_status_t get_local_addr(apr_socket_t *sock)
     }
     else {
         sock->local_port_unknown = sock->local_interface_unknown = 0;
-        /* XXX assumes sin_port and sin6_port at same offset */
+        /* sin_port and sin6_port are at the same offset (RFC 3493) */
         sock->local_addr->port = ntohs(sock->local_addr->sa.sin.sin_port);
         return APR_SUCCESS;
     }
@@ -99,7 +99,7 @@ static apr_status_t get_remote_addr(apr_socket_t *sock)
     }
     else {
         sock->remote_addr_unknown = 0;
-        /* XXX assumes sin_port and sin6_port at same offset */
+        /* sin_port and sin6_port are at the same offset (RFC 3493) */
         sock->remote_addr->port = ntohs(sock->remote_addr->sa.sin.sin_port);
         return APR_SUCCESS;
     }
@@ -172,7 +172,7 @@ void apr_sockaddr_vars_set(apr_sockaddr_t *addr, int family, apr_port_t port)
     addr->family = family;
     addr->sa.sin.sin_family = family;
     if (port) {
-        /* XXX IPv6: assumes sin_port and sin6_port at same offset */
+        /* sin_port and sin6_port are at the same offset (RFC 3493) */
         addr->sa.sin.sin_port = htons(port);
         addr->port = port;
     }
