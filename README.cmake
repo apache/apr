@@ -32,7 +32,7 @@ Prerequisites
 
 The following tools must be in PATH:
 
-* cmake, version 2.8 or later
+* cmake, version 3.12 or later
 * If using a command-line compiler: compiler and linker and related tools
   (Refer to the cmake documentation for more information.)
 
