@@ -623,7 +623,6 @@ endif()
 
 add_library(libaprapp-2 STATIC misc/win32/apr_app.c misc/win32/internal.c ${APR_PUBLIC_HEADERS_GENERATED})
 list(APPEND install_targets libaprapp-2)
-set_target_properties(libaprapp-2 PROPERTIES COMPILE_DEFINITIONS APR_APP)
 target_include_directories(libaprapp-2
   PRIVATE ${APR_INCLUDE_DIRECTORIES}
 )
