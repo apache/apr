@@ -349,6 +349,38 @@ extern "C" {
 
 #define APR_PROCATTR_USER_SET_REQUIRES_PASSWORD 1
 
+/* The thread-local storage keyword of the compiler: C++11's thread_local,
+ * MSVC's __declspec(thread) (whose C11 mode lacks _Thread_local before
+ * VS 2022 17.8), C11's _Thread_local, __thread for GNU C (clang too),
+ * Oracle Studio and HP aCC, else the keyword CMake found for the
+ * compiler that built APR, if any (e.g. IBM XL C's __thread, which needs
+ * -qtls and no macro tells).
+ */
+#if APR_HAS_THREADS
+#if defined(__cplusplus) && __cplusplus >= 201103L
+#define APR_HAS_THREAD_LOCAL      1
+#define APR_THREAD_LOCAL          thread_local
+#elif defined(WIN32) && defined(_MSC_VER)
+#define APR_HAS_THREAD_LOCAL      1
+#define APR_THREAD_LOCAL          __declspec(thread)
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#define APR_HAS_THREAD_LOCAL      1
+#define APR_THREAD_LOCAL          _Thread_local
+#elif defined(__GNUC__) \
+      || defined(__SUNPRO_C) || defined(__SUNPRO_CC) \
+      || defined(__HP_cc) || defined(__HP_aCC)
+#define APR_HAS_THREAD_LOCAL      1
+#define APR_THREAD_LOCAL          __thread
+#else
+#cmakedefine01 APR_HAS_THREAD_LOCAL
+#if APR_HAS_THREAD_LOCAL
+#define APR_THREAD_LOCAL          @APR_THREAD_LOCAL_KEYWORD@
+#endif
+#endif
+#else  /* !APR_HAS_THREADS */
+#define APR_HAS_THREAD_LOCAL      0
+#endif
+
 /* APR sets APR_FILES_AS_SOCKETS to 1 on systems where it is possible
  * to poll on files/pipes.
  */

@@ -160,6 +160,25 @@ endif()
 include(CheckIncludeFiles)
 check_include_files("winsock2.h;afunix.h" APR_HAVE_SOCKADDR_UN)
 
+# Thread-local storage keyword, for apr.h (as configure does): the first
+# that compiles and links, the non-standard ones first since they work in
+# any C or C++ mode
+include(CheckCSourceCompiles)
+set(APR_HAS_THREAD_LOCAL 0)
+foreach(kw "__thread" "__declspec(thread)" "_Thread_local")
+  string(MAKE_C_IDENTIFIER "${kw}" kw_id)
+  check_c_source_compiles("
+static ${kw} int tls_var;
+static int *tls_addr(void) { return &tls_var; }
+int main(void) { tls_var = 1; return *tls_addr() - 1; }"
+    APR_THREAD_LOCAL_${kw_id})
+  if(APR_THREAD_LOCAL_${kw_id})
+    set(APR_HAS_THREAD_LOCAL 1)
+    set(APR_THREAD_LOCAL_KEYWORD "${kw}")
+    break()
+  endif()
+endforeach()
+
 configure_file(include/apr.hwc
                ${PROJECT_BINARY_DIR}/apr.h)
 # "COPYONLY" just because anything else isn't implemented ;)

@@ -341,3 +341,33 @@ if test "$apr_cv_pthread_setname_np" = "yes"; then
 fi
 ])dnl
 
+
+dnl
+dnl APR_CHECK_THREAD_LOCAL
+dnl
+dnl Find the compiler's thread-local storage keyword, if any: the first
+dnl of __thread, __declspec(thread) and _Thread_local that compiles and
+dnl links (a target without thread-local storage fails at link time), the
+dnl non-standard ones first since they work in any C or C++ mode.
+dnl Sets thread_local to the keyword, or to nothing.
+dnl
+AC_DEFUN([APR_CHECK_THREAD_LOCAL], [
+AC_CACHE_CHECK([for a thread-local storage keyword],
+[apr_cv_thread_local], [
+apr_cv_thread_local=none
+for apr_kw in __thread "__declspec(thread)" _Thread_local; do
+    AC_LINK_IFELSE([AC_LANG_PROGRAM([[
+static $apr_kw int apr_tls_var;
+static int *apr_tls_addr(void) { return &apr_tls_var; }
+]], [[
+apr_tls_var = 1;
+return *apr_tls_addr() - 1;
+]])], [apr_cv_thread_local="$apr_kw"; break])
+done
+])
+if test "$apr_cv_thread_local" = "none"; then
+    thread_local=""
+else
+    thread_local="$apr_cv_thread_local"
+fi
+])dnl
