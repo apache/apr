@@ -3,6 +3,8 @@ name: Vcpkg (Windows)
 on:
   push:
     branches: [ "1.8.x" ]
+  pull_request:
+    branches: [ "1.8.x" ]
 
 jobs:
   build:
