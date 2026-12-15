@@ -1,6 +1,9 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 2.0.0
 
+  *) apr_general.h: Add APR_STATIC_ASSERT() for compile-time assertions.
+     [Yann Ylavic]
+
   *) apr_strings: Add apr_strqtok() function to tokenise quoted strings.
      [Graham Leggett]
 
