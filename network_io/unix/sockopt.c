@@ -322,6 +322,10 @@ apr_status_t apr_socket_opt_set(apr_socket_t *sock,
         return APR_ENOTIMPL;
 #endif
         break;
+    case APR_SO_UNIX_KEEP_FILE:
+        /* APR's own, for socket_cleanup() */
+        apr_set_option(sock, APR_SO_UNIX_KEEP_FILE, on);
+        break;
     default:
         return APR_EINVAL;
     }
