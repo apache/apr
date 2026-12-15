@@ -876,6 +876,75 @@ static void test_zone(abts_case *tc, void *data)
 #endif /* APR_HAVE_IPV6 */
 }
 
+/* A socket keeps its own copy of the address it's bound to, or connected
+ * to for AF_UNIX: the caller's may come from a pool gone meanwhile
+ */
+static void test_addr_own_copy(abts_case *tc, void *data)
+{
+    const char *name = socket_name;
+    apr_socket_t *sock;
+    apr_sockaddr_t *sa, *own;
+    apr_pool_t *sp;
+    apr_status_t rv;
+
+    if (socket_type == APR_UNIX) {
+        name = apr_pstrcat(p, socket_name, "-own", NULL);
+        apr_file_remove(name, p);
+    }
+
+    apr_pool_create(&sp, p);
+    rv = apr_sockaddr_info_get(&sa, name, socket_type, 0, 0, sp);
+    APR_ASSERT_SUCCESS(tc, "address to bind", rv);
+    rv = apr_socket_create(&sock, sa->family, SOCK_STREAM, 0, p);
+    APR_ASSERT_SUCCESS(tc, "socket to bind", rv);
+    rv = apr_socket_bind(sock, sa);
+    APR_ASSERT_SUCCESS(tc, "bind", rv);
+    apr_pool_destroy(sp);
+    rv = apr_socket_listen(sock, 1);
+    APR_ASSERT_SUCCESS(tc, "listen", rv);
+    rv = apr_socket_addr_get(&own, APR_LOCAL, sock);
+    APR_ASSERT_SUCCESS(tc, "bound address", rv);
+    ABTS_PTR_EQUAL(tc, p, own->pool);
+
+#if APR_HAVE_SOCKADDR_UN
+    if (socket_type == APR_UNIX) {
+        apr_socket_t *client;
+        const char *path;
+
+        apr_pool_create(&sp, p);
+        rv = apr_sockaddr_info_get(&sa, name, APR_UNIX, 0, 0, sp);
+        APR_ASSERT_SUCCESS(tc, "address to connect", rv);
+        rv = apr_socket_create(&client, APR_UNIX, SOCK_STREAM, 0, p);
+        APR_ASSERT_SUCCESS(tc, "socket to connect", rv);
+        rv = apr_socket_connect(client, sa);
+        APR_ASSERT_SUCCESS(tc, "connect", rv);
+        apr_pool_destroy(sp);
+        rv = apr_socket_addr_get(&own, APR_LOCAL, client);
+        APR_ASSERT_SUCCESS(tc, "connected address", rv);
+        ABTS_STR_EQUAL(tc, name, own->hostname);
+        path = own->hostname;
+        rv = apr_socket_addr_get(&own, APR_REMOTE, client);
+        APR_ASSERT_SUCCESS(tc, "remote address", rv);
+        ABTS_STR_EQUAL(tc, name, own->hostname);
+
+        /* Again (already connected) to the same path: the copy is reused */
+        apr_pool_create(&sp, p);
+        rv = apr_sockaddr_info_get(&sa, name, APR_UNIX, 0, 0, sp);
+        APR_ASSERT_SUCCESS(tc, "address to connect again", rv);
+        (void)apr_socket_connect(client, sa);
+        apr_pool_destroy(sp);
+        rv = apr_socket_addr_get(&own, APR_LOCAL, client);
+        APR_ASSERT_SUCCESS(tc, "connected address again", rv);
+        ABTS_PTR_EQUAL(tc, path, own->hostname);
+
+        APR_ASSERT_SUCCESS(tc, "close the client", apr_socket_close(client));
+    }
+#endif
+
+    /* For AF_UNIX, removes the file by the socket's own copy of the path */
+    APR_ASSERT_SUCCESS(tc, "close the listener", apr_socket_close(sock));
+}
+
 abts_suite *testsock(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -892,6 +961,7 @@ abts_suite *testsock(abts_suite *suite)
     abts_run_test(suite, test_get_addr, NULL);
     abts_run_test(suite, test_wait, NULL);
     abts_run_test(suite, test_wait_connect_failed, NULL);
+    abts_run_test(suite, test_addr_own_copy, NULL);
 #ifdef WIN32
     abts_run_test(suite, test_wait_urgent, NULL);
 #endif
@@ -908,6 +978,7 @@ abts_suite *testsock(abts_suite *suite)
     abts_run_test(suite, test_recv, NULL);
     abts_run_test(suite, test_timeout, NULL);
     abts_run_test(suite, test_wait, NULL);
+    abts_run_test(suite, test_addr_own_copy, NULL);
 #endif
     return suite;
 }

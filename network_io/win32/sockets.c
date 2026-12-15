@@ -15,6 +15,7 @@
  */
 
 #include "apr_arch_networkio.h"
+#include "apr_network_io_internal.h"
 #include "apr_network_io.h"
 #include "apr_poll.h"
 #include "apr_general.h"
@@ -206,7 +207,8 @@ APR_DECLARE(apr_status_t) apr_socket_bind(apr_socket_t *sock,
         return apr_get_netos_error();
     }
     else {
-        sock->local_addr = sa;
+        /* The socket's own copy, the caller's may not live as long */
+        apr__sockaddr_copy_from(sock->local_addr, sa);
         if (sock->local_addr->sa.sin.sin_port == 0) {
             sock->local_port_unknown = 1; /* ephemeral port */
         }
@@ -268,23 +270,11 @@ APR_DECLARE(apr_status_t) apr_socket_accept(apr_socket_t **new,
     memcpy (&(*new)->remote_addr->sa, &sa, salen);
     (*new)->remote_addr_unknown = 0;
 
-    *(*new)->local_addr = *sock->local_addr;
-
-    /* The above assignment just overwrote the pool entry. Setting the local_addr
-       pool for the accepted socket back to what it should be.  Otherwise all
-       allocations for this socket will come from a server pool that is not
-       freed until the process goes down.*/
-    (*new)->local_addr->pool = p;
-
-    /* fix up any pointers which are no longer valid */
-    if (sock->local_addr->sa.sin.sin_family == AF_INET) {
-        (*new)->local_addr->ipaddr_ptr = &(*new)->local_addr->sa.sin.sin_addr;
-    }
-#if APR_HAVE_IPV6
-    else if (sock->local_addr->sa.sin.sin_family == AF_INET6) {
-        (*new)->local_addr->ipaddr_ptr = &(*new)->local_addr->sa.sin6.sin6_addr;
-    }
-#endif
+    /* The listener's address, copied into the accepted socket's (in its
+     * own pool, so that nothing is allocated from the listener's pool
+     * which is not freed until the process goes down)
+     */
+    apr__sockaddr_copy_from((*new)->local_addr, sock->local_addr);
     (*new)->remote_addr->port = ntohs((*new)->remote_addr->sa.sin.sin_port);
     if (sock->local_port_unknown) {
         /* not likely for a listening socket, but theoretically possible :) */
@@ -392,11 +382,8 @@ APR_DECLARE(apr_status_t) apr_socket_connect(apr_socket_t *sock,
          * determined using getpeername() if required. */
         sock->remote_addr_unknown = 0;
 
-        /* Copy the address structure details in. */
-        sock->remote_addr->sa = sa->sa;
-        sock->remote_addr->salen = sa->salen;
-        /* Adjust ipaddr_ptr et al. */
-        apr_sockaddr_vars_set(sock->remote_addr, sa->family, sa->port);
+        /* The socket's own copy, with the names it was connected by */
+        apr__sockaddr_copy_from(sock->remote_addr, sa);
     }
 
     if (sock->local_addr->sa.sin.sin_port == 0) {

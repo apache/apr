@@ -761,6 +761,8 @@ APR_DECLARE(apr_status_t) apr_socket_atmark(apr_socket_t *sock,
  * @param sa The returned apr_sockaddr_t.
  * @param which Whether to retrieve the local or remote address
  * @param sock The socket to use
+ * @remark The remote address of a socket connected by apr_socket_connect()
+ *         has the hostname and servname of the address it was given.
  */
 APR_DECLARE(apr_status_t) apr_socket_addr_get(apr_sockaddr_t **sa,
                                               apr_interface_e which,
