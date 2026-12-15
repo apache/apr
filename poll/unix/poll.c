@@ -875,7 +875,15 @@ static apr_status_t impl_pollset_poller_poll(apr_pollset_poller_t *poller,
 #else
 #define POLL_OPTIONS_RDHUP 0
 #endif
-#define POLL_OPTIONS (APR_POLLIN | APR_POLLPRI | APR_POLLOUT \
+/* macOS' poll() never reports TCP urgent (out-of-band) data: it's built on
+ * kqueue's EVFILT_READ, which ignores it.  APR_POLLPRI is not honored there.
+ */
+#ifdef __APPLE__
+#define POLL_OPTIONS_PRI 0
+#else
+#define POLL_OPTIONS_PRI APR_POLLPRI
+#endif
+#define POLL_OPTIONS (APR_POLLIN | POLL_OPTIONS_PRI | APR_POLLOUT \
                       | APR_POLLONESHOT | POLL_OPTIONS_RDHUP)
 
 static const apr_pollset_provider_t impl = {
