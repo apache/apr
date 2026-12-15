@@ -96,6 +96,12 @@ APR_DECLARE(apr_status_t) apr_socket_timeout_set(apr_socket_t *sock, apr_interva
 }
 
 
+#if APR_HAVE_SOCKADDR_UN
+#define SOCKET_IS_UNIX(sock) ((sock)->local_addr->family == APR_UNIX)
+#else
+#define SOCKET_IS_UNIX(sock) 0
+#endif
+
 APR_DECLARE(apr_status_t) apr_socket_opt_set(apr_socket_t *sock,
                                              apr_int32_t opt, apr_int32_t on)
 {
@@ -146,8 +152,12 @@ APR_DECLARE(apr_status_t) apr_socket_opt_set(apr_socket_t *sock,
         break;
     case APR_SO_REUSEADDR:
         if (on != apr_is_option_set(sock, APR_SO_REUSEADDR)) {
-            if (setsockopt(sock->socketdes, SOL_SOCKET, SO_REUSEADDR,
-                           (void *)&one, sizeof(int)) == -1) {
+            /* Meaningless for AF_UNIX (as Unix ignores it), but Windows
+             * would then refuse the bind() with WSAEOPNOTSUPP
+             */
+            if (!SOCKET_IS_UNIX(sock)
+                && setsockopt(sock->socketdes, SOL_SOCKET, SO_REUSEADDR,
+                              (void *)&one, sizeof(int)) == -1) {
                 return apr_get_netos_error();
             }
             apr_set_option(sock, APR_SO_REUSEADDR, on);

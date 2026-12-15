@@ -309,14 +309,14 @@ extern "C" {
 #define APR_HAVE_INET_ADDR      1
 #define APR_HAVE_INET_NETWORK   0
 #cmakedefine01 APR_HAVE_IPV6
-#define APR_HAVE_SOCKADDR_UN    0
+#cmakedefine01 APR_HAVE_SOCKADDR_UN
 #define APR_HAVE_MEMMEM         0
 #define APR_HAVE_MEMMOVE        1
 #define APR_HAVE_SETRLIMIT      0
 #define APR_HAVE_SIGACTION      0
 #define APR_HAVE_SIGSUSPEND     0
 #define APR_HAVE_SIGWAIT        0
-#define APR_HAVE_SA_STORAGE     0
+#cmakedefine01 APR_HAVE_SA_STORAGE
 #define APR_HAVE_STRCASECMP     0
 #define APR_HAVE_STRDUP         1
 #define APR_HAVE_STRICMP        1

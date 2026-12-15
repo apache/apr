@@ -145,6 +145,21 @@ string(REGEX REPLACE ".*#define APR_MAJOR_VERSION[ \t]+([0-9]+).*" "\\1" APR_MAJ
 string(REGEX REPLACE ".*#define APR_MINOR_VERSION[ \t]+([0-9]+).*" "\\1" APR_MINOR_VERSION ${VERSION_STRINGS})
 string(REGEX REPLACE ".*#define APR_PATCH_VERSION[ \t]+([0-9]+).*" "\\1" APR_PATCH_VERSION ${VERSION_STRINGS})
 
+# struct sockaddr_storage, for apr_sockaddr_t's union (as configure does)
+include(CheckTypeSize)
+set(CMAKE_EXTRA_INCLUDE_FILES winsock2.h)
+check_type_size("struct sockaddr_storage" SIZEOF_SOCKADDR_STORAGE)
+unset(CMAKE_EXTRA_INCLUDE_FILES)
+if(HAVE_SIZEOF_SOCKADDR_STORAGE)
+  set(APR_HAVE_SA_STORAGE 1)
+else()
+  set(APR_HAVE_SA_STORAGE 0)
+endif()
+
+# AF_UNIX addresses (Windows 10 1803 and later), with the SDK's afunix.h
+include(CheckIncludeFiles)
+check_include_files("winsock2.h;afunix.h" APR_HAVE_SOCKADDR_UN)
+
 configure_file(include/apr.hwc
                ${PROJECT_BINARY_DIR}/apr.h)
 # "COPYONLY" just because anything else isn't implemented ;)

@@ -635,6 +635,27 @@ static apr_status_t find_addresses(apr_sockaddr_t **sa,
 
 #endif /* end of !HAVE_GETADDRINFO code */
 
+/* Whether a host name given with APR_UNSPEC is an AF_UNIX path: absolute,
+ * from the root ("/x").  On Windows also from a drive ("C:\x", "C:/x") or
+ * the root with either separator ("\x"), but never a UNC path (two leading
+ * separators, "\\server\share" or any mix), which would go through SMB to
+ * the server named.  No host name or IP literal is one of these.
+ */
+#ifdef WIN32
+#define SOCKADDR_IS_SEP(c) ((c) == '/' || (c) == '\\')
+#endif
+static APR_INLINE int sockaddr_is_path(const char *name)
+{
+#ifdef WIN32
+    if (apr_isalpha(name[0]) && name[1] == ':') {
+        return SOCKADDR_IS_SEP(name[2]);
+    }
+    return SOCKADDR_IS_SEP(name[0]) && !SOCKADDR_IS_SEP(name[1]);
+#else
+    return name[0] == '/';
+#endif
+}
+
 APR_DECLARE(apr_status_t) apr_sockaddr_info_get(apr_sockaddr_t **sa,
                                                 const char *hostname,
                                                 apr_int32_t family, apr_port_t port,
@@ -655,7 +676,7 @@ APR_DECLARE(apr_status_t) apr_sockaddr_info_get(apr_sockaddr_t **sa,
         }
 #endif
     }
-    if (family == APR_UNSPEC && hostname && *hostname == '/')
+    if (family == APR_UNSPEC && hostname && sockaddr_is_path(hostname))
         family = APR_UNIX;
     if (family == APR_UNIX) {
 #if APR_HAVE_SOCKADDR_UN

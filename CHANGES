@@ -1,6 +1,16 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 2.0.0
 
+  *) apr_socket_create, apr_sockaddr_info_get: Support AF_UNIX sockets
+     (APR_UNIX) on Windows 10 1803 and later, when built with an SDK that
+     has afunix.h.  With APR_UNSPEC, a host name is taken as an AF_UNIX
+     path there if absolute, from a drive or the root, but never a UNC
+     path, which would go through SMB.  [Yann Ylavic]
+
+  *) apr_sockaddr_t: On Windows, the union of addresses now includes
+     struct sockaddr_storage, as on Unix (APR_HAVE_SA_STORAGE), which
+     makes it larger.  [Yann Ylavic]
+
   *) apr_sockaddr_info_get: Refuse an AF_UNIX path too long for the
      system with APR_ENAMETOOLONG, rather than truncating it.  A bound
      AF_UNIX socket's close removes the path it is bound to.  [Yann Ylavic]

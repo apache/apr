@@ -19,14 +19,18 @@
 #include "apr_network_io.h"
 #include "apr_pools.h"
 
-int main(int argc, char *argv[])
+int main(int argc, const char * const *argv)
 {
     apr_pool_t *p;
     apr_socket_t *sock;
     apr_status_t rv;
     apr_sockaddr_t *remote_sa;
+    apr_int32_t family;
 
-    apr_initialize();
+    /* On Windows, the arguments in UTF-8 as APR's paths are (an AF_UNIX
+     * path may not be ASCII), rather than in the ANSI code page
+     */
+    apr_app_initialize(&argc, &argv, NULL);
     atexit(apr_terminate);
     apr_pool_create(&p, NULL);
 
@@ -34,8 +38,11 @@ int main(int argc, char *argv[])
         exit(-1);
     }
 
-    /* argv[3]: the port the parent's socket listens on */
-    rv = apr_sockaddr_info_get(&remote_sa, argv[2], APR_UNSPEC,
+    /* argv[3]: the port the parent's socket listens on, argv[4] (optional)
+     * "unix" for an AF_UNIX path
+     */
+    family = argc > 4 && strcmp(argv[4], "unix") == 0 ? APR_UNIX : APR_UNSPEC;
+    rv = apr_sockaddr_info_get(&remote_sa, argv[2], family,
                                (apr_port_t)atoi(argv[3]), 0, p);
     if (rv != APR_SUCCESS) {
         exit(-1);
