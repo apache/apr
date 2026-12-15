@@ -1,6 +1,11 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 2.0.0
 
+  *) apr_pollset, apr_pollcb: On Windows, the select and poll methods
+     wake up through an AF_UNIX socket pair rather than a loopback TCP
+     connection, where AF_UNIX is supported (see the APR_UNIX entry).
+     [Yann Ylavic]
+
   *) apr_socket_pair_create: New function to create a pair of connected
      sockets of a family and a type.  An APR_UNIX pair is made with
      socketpair() on Unix, and through a temporary path on Windows 10 1803

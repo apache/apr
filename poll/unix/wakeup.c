@@ -28,14 +28,28 @@
 
 #ifdef WIN32
 
+/* An AF_UNIX socket pair where available (Windows 10 1803 and later),
+ * else one through the loopback
+ */
 apr_status_t apr_poll_create_wakeup_socket(apr_pool_t *pool, apr_pollfd_t *pfd,
                                            apr_socket_t **wakeup_socket)
 {
     apr_status_t rv;
 
-    if ((rv = apr_socket_pipe_create(&wakeup_socket[0], &wakeup_socket[1],
-                                          pool)) != APR_SUCCESS)
-        return rv;
+#if APR_HAVE_SOCKADDR_UN
+    rv = apr_socket_pair_create(&wakeup_socket[0], &wakeup_socket[1],
+                                APR_UNIX, SOCK_STREAM, pool);
+    if (rv != APR_SUCCESS)
+#endif
+    {
+        rv = apr_socket_pair_create(&wakeup_socket[0], &wakeup_socket[1],
+                                    APR_INET, SOCK_STREAM, pool);
+        if (rv != APR_SUCCESS) {
+            return rv;
+        }
+    }
+    /* read end of the pair is non-blocking */
+    apr_socket_timeout_set(wakeup_socket[0], 0);
 
     pfd->reqevents = APR_POLLIN;
     pfd->desc_type = APR_POLL_SOCKET;
@@ -48,13 +62,13 @@ apr_status_t apr_poll_close_wakeup_socket(apr_socket_t **wakeup_socket)
     apr_status_t rv0 = APR_SUCCESS;
     apr_status_t rv1 = APR_SUCCESS;
 
-    /* Close both sides of the wakeup pipe */
+    /* Close both sides of the wakeup socket pair */
     if (wakeup_socket[0]) {
-        rv0 = apr_socket_pipe_close(wakeup_socket[0]);
+        rv0 = apr_socket_close(wakeup_socket[0]);
         wakeup_socket[0] = NULL;
     }
     if (wakeup_socket[1]) {
-        rv1 = apr_socket_pipe_close(wakeup_socket[1]);
+        rv1 = apr_socket_close(wakeup_socket[1]);
         wakeup_socket[1] = NULL;
     }
     return rv0 ? rv0 : rv1;
