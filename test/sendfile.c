@@ -205,7 +205,10 @@ static int client(apr_pool_t *p, client_socket_mode_t socket_mode,
 
     if (start_server) {
         spawn_server(p, &server);
-        connect_tries = 5; /* give it a chance to start up */
+        /* give it a chance to start up, about 5.5s at most: a slow build
+         * (sanitizers) on a busy machine may take a while
+         */
+        connect_tries = 10;
     }
 
     create_testfile(p, TESTFILE);
@@ -234,6 +237,9 @@ static int client(apr_pool_t *p, client_socket_mode_t socket_mode,
             }
             apr_sleep(connect_retry_interval);
             connect_retry_interval *= 2;
+            if (connect_retry_interval > apr_time_from_sec(1)) {
+                connect_retry_interval = apr_time_from_sec(1);
+            }
         }
         else {
             break;
