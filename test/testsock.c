@@ -945,6 +945,48 @@ static void test_addr_own_copy(abts_case *tc, void *data)
     APR_ASSERT_SUCCESS(tc, "close the listener", apr_socket_close(sock));
 }
 
+#if APR_HAVE_SOCKADDR_UN
+/* A client bound to its own path keeps it as its local address once
+ * connected: closing it removes its file, not the server's
+ */
+static void test_unix_bound_client(abts_case *tc, void *data)
+{
+    const char *srv = apr_pstrcat(p, socket_name, "-srv", NULL);
+    const char *cli = apr_pstrcat(p, socket_name, "-cli", NULL);
+    apr_socket_t *ls, *cs;
+    apr_sockaddr_t *sa, *ca;
+    apr_finfo_t finfo;
+    apr_status_t rv;
+
+    apr_file_remove(srv, p);
+    apr_file_remove(cli, p);
+    rv = apr_sockaddr_info_get(&sa, srv, APR_UNIX, 0, 0, p);
+    APR_ASSERT_SUCCESS(tc, "server address", rv);
+    rv = apr_sockaddr_info_get(&ca, cli, APR_UNIX, 0, 0, p);
+    APR_ASSERT_SUCCESS(tc, "client address", rv);
+
+    rv = apr_socket_create(&ls, APR_UNIX, SOCK_STREAM, 0, p);
+    APR_ASSERT_SUCCESS(tc, "server socket", rv);
+    APR_ASSERT_SUCCESS(tc, "server bind", apr_socket_bind(ls, sa));
+    APR_ASSERT_SUCCESS(tc, "server listen", apr_socket_listen(ls, 1));
+
+    rv = apr_socket_create(&cs, APR_UNIX, SOCK_STREAM, 0, p);
+    APR_ASSERT_SUCCESS(tc, "client socket", rv);
+    APR_ASSERT_SUCCESS(tc, "client bind", apr_socket_bind(cs, ca));
+    APR_ASSERT_SUCCESS(tc, "client connect", apr_socket_connect(cs, sa));
+    APR_ASSERT_SUCCESS(tc, "client close", apr_socket_close(cs));
+
+    rv = apr_stat(&finfo, srv, APR_FINFO_TYPE, p);
+    ABTS_ASSERT(tc, "the server's file stays",
+                rv == APR_SUCCESS || APR_STATUS_IS_INCOMPLETE(rv));
+    rv = apr_stat(&finfo, cli, APR_FINFO_TYPE, p);
+    ABTS_ASSERT(tc, "the client's file is removed", APR_STATUS_IS_ENOENT(rv));
+
+    APR_ASSERT_SUCCESS(tc, "server close", apr_socket_close(ls));
+    apr_file_remove(cli, p);
+}
+#endif
+
 abts_suite *testsock(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -979,6 +1021,7 @@ abts_suite *testsock(abts_suite *suite)
     abts_run_test(suite, test_timeout, NULL);
     abts_run_test(suite, test_wait, NULL);
     abts_run_test(suite, test_addr_own_copy, NULL);
+    abts_run_test(suite, test_unix_bound_client, NULL);
 #endif
     return suite;
 }
