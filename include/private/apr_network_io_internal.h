@@ -23,6 +23,7 @@
 
 #include "apr_arch_networkio.h" /* the platform's: apr_socket_t, options */
 #include "apr_strings.h"        /* apr_pstrdup() */
+#include "apr_general.h"        /* APR_OFFSETOF(), APR_STATIC_ASSERT() */
 #define APR_WANT_STRFUNC
 #include "apr_want.h"           /* strcmp() */
 
@@ -39,6 +40,25 @@ static APR_INLINE char *apr__sockaddr_copy_name(char *own, const char *name,
         return own;
     }
     return apr_pstrdup(p, name);
+}
+
+/* The system may fill an AF_UNIX address's sun_path up, without a NUL:
+ * NUL-terminate it just past, in the room the address's union has there
+ * (sockaddr_storage), so that sun_path can be read as a string
+ */
+static APR_INLINE void apr__sockaddr_unix_terminate(apr_sockaddr_t *sa)
+{
+#if APR_HAVE_SOCKADDR_UN
+    APR_STATIC_ASSERT(sizeof(sa->sa) > sizeof(struct sockaddr_un),
+                      "no room for a NUL past sun_path in apr_sockaddr_t");
+
+    if (sa->sa.unx.sun_family == AF_UNIX) {
+        ((char *)&sa->sa)[APR_OFFSETOF(struct sockaddr_un, sun_path) +
+                          sizeof(sa->sa.unx.sun_path)] = '\0';
+    }
+#else
+    (void)sa;
+#endif
 }
 
 /* dst, an address of a socket, takes a copy of src and then owns everything

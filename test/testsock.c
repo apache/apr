@@ -987,6 +987,78 @@ static void test_unix_bound_client(abts_case *tc, void *data)
 }
 #endif
 
+#if APR_HAVE_SOCKADDR_UN
+/* A datagram from a peer bound to a path filling sun_path without a NUL
+ * (where the system allows it) gives that path NUL-terminated, even into
+ * an address whose byte past sun_path is not
+ */
+static void test_unix_full_path_peer(abts_case *tc, void *data)
+{
+    const char *srv = apr_pstrcat(p, socket_name, "-full", NULL);
+    apr_sockaddr_t *sa, *ca, from;
+    apr_socket_t *rs, *ss;
+    apr_size_t len, size;
+    apr_finfo_t finfo;
+    const char *dir;
+    char buf[8], *full;
+    apr_status_t rv;
+
+    rv = apr_temp_dir_get(&dir, p);
+    APR_ASSERT_SUCCESS(tc, "temp dir", rv);
+    rv = apr_sockaddr_info_get(&ca, "/x", APR_UNIX, 0, 0, p);
+    APR_ASSERT_SUCCESS(tc, "sender's address", rv);
+    size = sizeof(ca->sa.unx.sun_path);
+    len = strlen(dir);
+    if (len + 2 > size) {
+        ABTS_NOT_IMPL(tc, "temp dir too long for a full sun_path");
+        return;
+    }
+    full = apr_palloc(p, size + 1);
+    memcpy(full, dir, len);
+    full[len] = '/';
+    memset(full + len + 1, 'x', size - len - 1);
+    full[size] = '\0';
+    /* The sender's address: sun_path filled up with the path, no NUL */
+    memcpy(ca->sa.unx.sun_path, full, size);
+    ca->hostname = full;
+    apr_file_remove(full, p);
+    apr_file_remove(srv, p);
+
+    rv = apr_socket_create(&rs, APR_UNIX, SOCK_DGRAM, 0, p);
+    if (rv != APR_SUCCESS) {
+        ABTS_NOT_IMPL(tc, "no AF_UNIX datagrams here");
+        return;
+    }
+    rv = apr_sockaddr_info_get(&sa, srv, APR_UNIX, 0, 0, p);
+    APR_ASSERT_SUCCESS(tc, "receiver's address", rv);
+    APR_ASSERT_SUCCESS(tc, "receiver's bind", apr_socket_bind(rs, sa));
+    rv = apr_socket_create(&ss, APR_UNIX, SOCK_DGRAM, 0, p);
+    APR_ASSERT_SUCCESS(tc, "sender's socket", rv);
+    rv = apr_socket_bind(ss, ca);
+    if (rv != APR_SUCCESS) {
+        apr_socket_close(ss);
+        apr_socket_close(rs);
+        ABTS_NOT_IMPL(tc, "no AF_UNIX path filling sun_path here");
+        return;
+    }
+    len = 1;
+    APR_ASSERT_SUCCESS(tc, "send", apr_socket_sendto(ss, sa, 0, "x", &len));
+
+    /* No NUL past sun_path, as in an address on the stack */
+    memset(&from, 'X', sizeof(from));
+    from.pool = p;
+    len = sizeof(buf);
+    rv = apr_socket_recvfrom(&from, rs, 0, buf, &len);
+    APR_ASSERT_SUCCESS(tc, "receive", rv);
+    ABTS_STR_EQUAL(tc, full, from.sa.unx.sun_path);
+
+    APR_ASSERT_SUCCESS(tc, "sender's close", apr_socket_close(ss));
+    rv = apr_stat(&finfo, full, APR_FINFO_TYPE, p);
+    ABTS_ASSERT(tc, "the sender's file is removed", APR_STATUS_IS_ENOENT(rv));
+    APR_ASSERT_SUCCESS(tc, "receiver's close", apr_socket_close(rs));
+}
+#endif
+
 abts_suite *testsock(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -1022,6 +1094,7 @@ abts_suite *testsock(abts_suite *suite)
     abts_run_test(suite, test_wait, NULL);
     abts_run_test(suite, test_addr_own_copy, NULL);
     abts_run_test(suite, test_unix_bound_client, NULL);
+    abts_run_test(suite, test_unix_full_path_peer, NULL);
 #endif
     return suite;
 }

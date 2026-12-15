@@ -268,6 +268,7 @@ APR_DECLARE(apr_status_t) apr_socket_accept(apr_socket_t **new,
     /* XXX next line looks bogus w.r.t. AF_INET6 support */
     (*new)->remote_addr->salen = sizeof((*new)->remote_addr->sa);
     memcpy (&(*new)->remote_addr->sa, &sa, salen);
+    apr__sockaddr_unix_terminate((*new)->remote_addr);
     (*new)->remote_addr_unknown = 0;
 
     /* The listener's address, copied into the accepted socket's (in its
@@ -468,6 +469,7 @@ APR_DECLARE(apr_status_t) apr_os_sock_make(apr_socket_t **apr_sock,
         memcpy(&(*apr_sock)->local_addr->sa.sin,
                os_sock_info->local,
                (*apr_sock)->local_addr->salen);
+        apr__sockaddr_unix_terminate((*apr_sock)->local_addr);
         (*apr_sock)->local_addr->pool = cont;
         /* sin_port and sin6_port are at the same offset (RFC 3493) */
         (*apr_sock)->local_addr->port = ntohs((*apr_sock)->local_addr->sa.sin.sin_port);
@@ -479,6 +481,7 @@ APR_DECLARE(apr_status_t) apr_os_sock_make(apr_socket_t **apr_sock,
         memcpy(&(*apr_sock)->remote_addr->sa.sin,
                os_sock_info->remote,
                (*apr_sock)->remote_addr->salen);
+        apr__sockaddr_unix_terminate((*apr_sock)->remote_addr);
         (*apr_sock)->remote_addr->pool = cont;
         /* sin_port and sin6_port are at the same offset (RFC 3493) */
         (*apr_sock)->remote_addr->port = ntohs((*apr_sock)->remote_addr->sa.sin.sin_port);

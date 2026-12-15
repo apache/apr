@@ -271,6 +271,7 @@ apr_status_t apr_socket_accept(apr_socket_t **new, apr_socket_t *sock,
     /* Copy in peer's address. */
     (*new)->remote_addr->sa = sa.sa;
     (*new)->remote_addr->salen = sa.salen;
+    apr__sockaddr_unix_terminate((*new)->remote_addr);
 
     /* The listener's address, copied into the accepted socket's (in its
      * own pool, so that nothing is allocated from the listener's pool
@@ -485,6 +486,7 @@ apr_status_t apr_os_sock_make(apr_socket_t **apr_sock,
         memcpy(&(*apr_sock)->local_addr->sa.sin,
                os_sock_info->local,
                (*apr_sock)->local_addr->salen);
+        apr__sockaddr_unix_terminate((*apr_sock)->local_addr);
         /* sin_port and sin6_port are at the same offset (RFC 3493) */
         (*apr_sock)->local_addr->port = ntohs((*apr_sock)->local_addr->sa.sin.sin_port);
     }
@@ -498,6 +500,7 @@ apr_status_t apr_os_sock_make(apr_socket_t **apr_sock,
         memcpy(&(*apr_sock)->remote_addr->sa.sin,
                os_sock_info->remote,
                (*apr_sock)->remote_addr->salen);
+        apr__sockaddr_unix_terminate((*apr_sock)->remote_addr);
         /* sin_port and sin6_port are at the same offset (RFC 3493) */
         (*apr_sock)->remote_addr->port = ntohs((*apr_sock)->remote_addr->sa.sin.sin_port);
     }

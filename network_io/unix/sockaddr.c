@@ -15,6 +15,7 @@
  */
 
 #include "apr_arch_networkio.h"
+#include "apr_network_io_internal.h"
 #include "apr_strings.h"
 #include "apr.h"
 #include "apr_lib.h"
@@ -83,6 +84,7 @@ static apr_status_t get_local_addr(apr_socket_t *sock)
         return apr_get_netos_error();
     }
     else {
+        apr__sockaddr_unix_terminate(sock->local_addr);
         sock->local_port_unknown = sock->local_interface_unknown = 0;
         /* sin_port and sin6_port are at the same offset (RFC 3493) */
         sock->local_addr->port = ntohs(sock->local_addr->sa.sin.sin_port);
@@ -98,6 +100,7 @@ static apr_status_t get_remote_addr(apr_socket_t *sock)
         return apr_get_netos_error();
     }
     else {
+        apr__sockaddr_unix_terminate(sock->remote_addr);
         sock->remote_addr_unknown = 0;
         /* sin_port and sin6_port are at the same offset (RFC 3493) */
         sock->remote_addr->port = ntohs(sock->remote_addr->sa.sin.sin_port);
@@ -202,6 +205,7 @@ void apr_sockaddr_vars_set(apr_sockaddr_t *addr, int family, apr_port_t port)
         addr->addr_str_len = sizeof(addr->sa.unx.sun_path);;
         addr->ipaddr_ptr = &(addr->sa.unx.sun_path);
         addr->ipaddr_len = addr->addr_str_len;
+        apr__sockaddr_unix_terminate(addr);
     }
 #endif
 }
