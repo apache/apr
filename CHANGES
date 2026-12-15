@@ -47,9 +47,6 @@ Changes for APR 2.0.0
      (and overwrite) it: use apr_socket_addr_get() for a socket's address.
      [Yann Ylavic]
 
-  *) apr_general.h: Add APR_STATIC_ASSERT() for compile-time assertions.
-     [Yann Ylavic]
-
   *) apr_strings: Add apr_strqtok() function to tokenise quoted strings.
      [Graham Leggett]
 

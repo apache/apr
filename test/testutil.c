@@ -23,11 +23,12 @@
 #include "abts.h"
 #include "testutil.h"
 #include "apr_pools.h"
+#include "private/apr_compiler.h"
 
 apr_pool_t *p;
 
-/* APR_STATIC_ASSERT() at file scope (the build fails if it doesn't hold) */
-APR_STATIC_ASSERT(sizeof(apr_uint32_t) == 4, "apr_uint32_t has 32 bits");
+/* APR__STATIC_ASSERT() at file scope (the build fails if it doesn't hold) */
+APR__STATIC_ASSERT(sizeof(apr_uint32_t) == 4, "apr_uint32_t has 32 bits");
 
 void apr_assert_success(abts_case* tc, const char* context, apr_status_t rv,
                         int lineno)
@@ -56,8 +57,8 @@ void apr_assert_failure(abts_case* tc, const char* context, apr_status_t rv,
 
 void initialize(void) {
     /* At block scope, twice (the same declaration may repeat) */
-    APR_STATIC_ASSERT(sizeof(apr_uint64_t) == 8, "apr_uint64_t has 64 bits");
-    APR_STATIC_ASSERT(sizeof(apr_byte_t) == 1, "apr_byte_t is a byte");
+    APR__STATIC_ASSERT(sizeof(apr_uint64_t) == 8, "apr_uint64_t has 64 bits");
+    APR__STATIC_ASSERT(sizeof(apr_byte_t) == 1, "apr_byte_t is a byte");
 
     apr_initialize();
     atexit(apr_terminate);
