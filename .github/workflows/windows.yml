@@ -142,8 +142,27 @@ jobs:
 
         Compare-Object $OldEnv $NewEnv -Property Name, Value -CaseSensitive | Where-Object -Property SideIndicator -EQ "=>" | foreach { "$($_.Name)=$($_.Value)" >> $env:GITHUB_ENV }
 
+    - name: Get the runner's vcpkg version
+      if: ${{ matrix.packages != '' }}
+      id: vcpkg
+      shell: pwsh
+      run: echo "commit=$(git -C C:\vcpkg rev-parse HEAD)" >> $env:GITHUB_OUTPUT
+
+    # vcpkg's binaries of the dependencies, kept between runs per job and
+    # renewed with the runner's vcpkg
+    - name: Cache vcpkg binaries
+      if: ${{ matrix.packages != '' }}
+      uses: actions/cache@v5
+      with:
+        path: ${{ runner.temp }}\vcpkg-cache
+        key: vcpkg-${{ matrix.triplet }}-${{ strategy.job-index }}-${{ steps.vcpkg.outputs.commit }}
+        restore-keys: |
+          vcpkg-${{ matrix.triplet }}-${{ strategy.job-index }}-
+
     - name: Install dependencies
       if: ${{ matrix.packages != '' }}
+      env:
+        VCPKG_BINARY_SOURCES: "clear;files,${{ runner.temp }}\\vcpkg-cache,readwrite"
       run: vcpkg install --triplet ${{ matrix.triplet }} ${{ matrix.packages }}
 
     - uses: actions/checkout@v6
