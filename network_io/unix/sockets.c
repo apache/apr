@@ -42,9 +42,10 @@ static apr_status_t socket_cleanup(void *sock)
     thesocket->socketdes = -1;
 
 #if APR_HAVE_SOCKADDR_UN
-    if (thesocket->bound && thesocket->local_addr->family == APR_UNIX) {
+    if (thesocket->bound && thesocket->local_addr->family == APR_UNIX
+        && thesocket->local_addr->sa.unx.sun_path[0] != '\0') {
         /* XXX: Check for return values ? */
-        unlink(thesocket->local_addr->hostname);
+        unlink(thesocket->local_addr->sa.unx.sun_path);
     }
 #endif
     if (close(sd) == 0) {

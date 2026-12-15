@@ -418,6 +418,8 @@ APR_DECLARE(apr_status_t) apr_socket_atreadeof(apr_socket_t *sock,
  *                                 with APR_IPV4_ADDR_OK
  * </PRE>
  * @param p The pool for the apr_sockaddr_t and associated storage.
+ * @remark An AF_UNIX path longer than the system allows fails with
+ *         APR_ENAMETOOLONG.
  */
 APR_DECLARE(apr_status_t) apr_sockaddr_info_get(apr_sockaddr_t **sa,
                                           const char *hostname,
