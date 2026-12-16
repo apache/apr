@@ -40,6 +40,32 @@ jobs:
             generator: Ninja
             build-shared: ON
             dso-build: ON
+          - name: Release
+            os: windows-latest
+            triplet: x64-windows
+            arch: x64
+            build-type: Release
+            generator: Ninja
+            build-shared: ON
+            dso-build: ON
+          - name: Visual Studio x64
+            os: windows-latest
+            triplet: x64-windows
+            arch: x64
+            build-type: Release
+            generator: Visual Studio 18 2026
+            build-shared: ON
+            dso-build: ON
+            config: -A x64
+          - name: Visual Studio Win32
+            os: windows-latest
+            triplet: x86-windows
+            arch: x86
+            build-type: Debug
+            generator: Visual Studio 18 2026
+            build-shared: ON
+            dso-build: ON
+            config: -A Win32
           - name: Use Expat
             os: windows-latest
             triplet: x64-windows
