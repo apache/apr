@@ -2290,8 +2290,15 @@ static void urgent_data(abts_case *tc, void *data)
                     || (rv == APR_SUCCESS && rtnevents == APR_POLLOUT));
 
         /* Every method honoring APR_POLLPRI must return the out-of-band data
-         * for it, and apr_poll() always does.
+         * for it, and apr_poll() does too, but with macOS' poll().
          */
+#ifdef __APPLE__
+        if (!pollset) {
+            ABTS_NOT_IMPL(tc, "apr_poll(): macOS' poll() doesn't report "
+                              "out-of-band data");
+        }
+        else
+#endif
         if (!pollset || (apr_poll_method_options(m) & APR_POLLPRI)) {
             pfd.reqevents = APR_POLLIN | APR_POLLPRI;
             rv = poll_once(pollset, &pfd, apr_time_from_msec(100), &rtnevents);
