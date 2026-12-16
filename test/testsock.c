@@ -104,8 +104,8 @@ static void test_addr_info(abts_case *tc, void *data)
     ABTS_INT_EQUAL(tc, 0, ntohs(sa->sa.sin.sin_port));
 }
 
-/* Which host names apr_sockaddr_info_get() takes for AF_UNIX paths with
- * APR_UNSPEC: absolute ones, never UNC ones on Windows
+/* Which host names apr_sockaddr_info_get() takes for AF_UNIX paths, with
+ * APR_UNSPEC or APR_UNIX: absolute ones, never UNC ones on Windows
  */
 static void test_addr_unix_path(abts_case *tc, void *data)
 {
@@ -117,7 +117,7 @@ static void test_addr_unix_path(abts_case *tc, void *data)
 #endif
     };
     static const char *const others[] = {
-        "a:b::1", "localhost",
+        "a:b::1", "localhost", "x.sock", "run/x.sock",
 #ifdef WIN32
         "\\\\server\\share", "//server/share", "/\\server/share",
         "\\/server\\share", "\\\\?\\C:\\x", "\\\\.\\pipe\\x", "C:x",
@@ -133,11 +133,17 @@ static void test_addr_unix_path(abts_case *tc, void *data)
         if (rv == APR_SUCCESS) {
             ABTS_INT_EQUAL(tc, APR_UNIX, sa->family);
         }
+        rv = apr_sockaddr_info_get(&sa, paths[i], APR_UNIX, 0, 0, p);
+        APR_ASSERT_SUCCESS(tc, paths[i], rv);
     }
     for (i = 0; i < (int)(sizeof(others) / sizeof(others[0])); i++) {
         rv = apr_sockaddr_info_get(&sa, others[i], APR_UNSPEC, 0, 0, p);
         ABTS_ASSERT(tc, others[i], rv != APR_SUCCESS || sa->family != APR_UNIX);
+        rv = apr_sockaddr_info_get(&sa, others[i], APR_UNIX, 0, 0, p);
+        ABTS_INT_EQUAL(tc, APR_EINVAL, rv);
     }
+    rv = apr_sockaddr_info_get(&sa, NULL, APR_UNIX, 0, 0, p);
+    ABTS_INT_EQUAL(tc, APR_EINVAL, rv);
 #else
     ABTS_NOT_IMPL(tc, "AF_UNIX addresses");
 #endif
