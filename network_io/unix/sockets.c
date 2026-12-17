@@ -221,7 +221,7 @@ apr_status_t apr_socket_bind(apr_socket_t *sock, apr_sockaddr_t *sa)
     }
     else {
         sock->local_addr = sa;
-        /* XXX IPv6 - this assumes sin_port and sin6_port at same offset */
+        /* sin_port and sin6_port are at the same offset (RFC 3493) */
 #if APR_HAVE_SOCKADDR_UN
         if (sock->local_addr->family == APR_UNIX) {
             sock->bound = 1;
@@ -521,7 +521,7 @@ apr_status_t apr_os_sock_make(apr_socket_t **apr_sock,
         memcpy(&(*apr_sock)->local_addr->sa.sin,
                os_sock_info->local,
                (*apr_sock)->local_addr->salen);
-        /* XXX IPv6 - this assumes sin_port and sin6_port at same offset */
+        /* sin_port and sin6_port are at the same offset (RFC 3493) */
         (*apr_sock)->local_addr->port = ntohs((*apr_sock)->local_addr->sa.sin.sin_port);
     }
     else {
@@ -534,7 +534,7 @@ apr_status_t apr_os_sock_make(apr_socket_t **apr_sock,
         memcpy(&(*apr_sock)->remote_addr->sa.sin,
                os_sock_info->remote,
                (*apr_sock)->remote_addr->salen);
-        /* XXX IPv6 - this assumes sin_port and sin6_port at same offset */
+        /* sin_port and sin6_port are at the same offset (RFC 3493) */
         (*apr_sock)->remote_addr->port = ntohs((*apr_sock)->remote_addr->sa.sin.sin_port);
     }
     else {
