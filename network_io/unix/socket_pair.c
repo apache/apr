@@ -176,7 +176,8 @@ static apr_status_t socket_pair_recv_id(apr_socket_t *sock, int type,
             len = 0;
         }
 #endif
-        if (rv != APR_SUCCESS) {
+        /* APR_EOF for an empty datagram: not ours either */
+        if (rv != APR_SUCCESS && rv != APR_EOF) {
             break;
         }
         if (len == SOCKET_PAIR_ID_LEN && memcmp(buf, id, len) == 0) {
