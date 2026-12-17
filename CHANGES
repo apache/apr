@@ -1,6 +1,11 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_sockaddr_parse: New function to create a socket address from a
+     numeric IPv4 or IPv6 address string or an AF_UNIX path, without using
+     the resolver.
+     [Joe Orton]
+
   *) apr_sockaddr_zone_set: Fix a numeric zone on systems where
      if_nametoindex() doesn't fail with ENODEV, such as the BSDs, and an
      unknown zone taken as success on Windows.  Allow a numeric zone above

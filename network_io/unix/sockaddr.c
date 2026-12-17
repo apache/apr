@@ -685,6 +685,45 @@ static APR_INLINE int sockaddr_is_path(const char *name)
 #endif
 }
 
+/* Create an AF_UNIX address for a path; *sa is NULL on failure. */
+static apr_status_t sockaddr_unix_make(apr_sockaddr_t **sa, const char *path,
+                                       apr_pool_t *p)
+{
+#if APR_HAVE_SOCKADDR_UN
+    apr_size_t len;
+
+    *sa = NULL;
+
+    /* An absolute path only, as taken with APR_UNSPEC: a relative one
+     * would depend on the current directory when used (bind, connect,
+     * the file's removal), which another thread may change
+     */
+    if (!path || !sockaddr_is_path(path)) {
+        return APR_EINVAL;
+    }
+    len = strlen(path);
+    /* Not truncated: that would be another path */
+    if (len >= sizeof((*sa)->sa.unx.sun_path)) {
+        return APR_ENAMETOOLONG;
+    }
+    *sa = apr_pcalloc(p, sizeof(apr_sockaddr_t));
+    (*sa)->pool = p;
+    memcpy((*sa)->sa.unx.sun_path, path, len + 1);
+    (*sa)->hostname = apr_pstrdup(p, path);
+    (*sa)->family = APR_UNIX;
+    (*sa)->sa.unx.sun_family = APR_UNIX;
+    (*sa)->salen = sizeof(struct sockaddr_un);
+    (*sa)->addr_str_len = sizeof((*sa)->sa.unx.sun_path) + 1;
+    (*sa)->ipaddr_ptr = &((*sa)->sa.unx.sun_path);
+    (*sa)->ipaddr_len = sizeof((*sa)->sa.unx.sun_path);
+
+    return APR_SUCCESS;
+#else
+    *sa = NULL;
+    return APR_ENOTIMPL;
+#endif
+}
+
 APR_DECLARE(apr_status_t) apr_sockaddr_info_get(apr_sockaddr_t **sa,
                                                 const char *hostname,
                                                 apr_int32_t family, apr_port_t port,
@@ -709,39 +748,7 @@ APR_DECLARE(apr_status_t) apr_sockaddr_info_get(apr_sockaddr_t **sa,
         family = APR_UNIX;
     }
     if (family == APR_UNIX) {
-#if APR_HAVE_SOCKADDR_UN
-        apr_size_t len;
-
-        /* An absolute path only, as taken with APR_UNSPEC: a relative one
-         * would depend on the current directory when used (bind, connect,
-         * the file's removal), which another thread may change
-         */
-        if (!hostname || !sockaddr_is_path(hostname)) {
-            *sa = NULL;
-            return APR_EINVAL;
-        }
-        len = strlen(hostname);
-        /* Not truncated: that would be another path */
-        if (len >= sizeof((*sa)->sa.unx.sun_path)) {
-            *sa = NULL;
-            return APR_ENAMETOOLONG;
-        }
-        *sa = apr_pcalloc(p, sizeof(apr_sockaddr_t));
-        (*sa)->pool = p;
-        memcpy((*sa)->sa.unx.sun_path, hostname, len + 1);
-        (*sa)->hostname = apr_pstrdup(p, hostname);
-        (*sa)->family = APR_UNIX;
-        (*sa)->sa.unx.sun_family = APR_UNIX;
-        (*sa)->salen = sizeof(struct sockaddr_un);
-        (*sa)->addr_str_len = sizeof((*sa)->sa.unx.sun_path) + 1;
-        (*sa)->ipaddr_ptr = &((*sa)->sa.unx.sun_path);
-        (*sa)->ipaddr_len = sizeof((*sa)->sa.unx.sun_path);
-
-        return APR_SUCCESS;
-#else
-        *sa = NULL;
-        return APR_ENOTIMPL;
-#endif
+        return sockaddr_unix_make(sa, hostname, p);
     }
 #if !APR_HAVE_IPV6
     /* What may happen is that APR is not IPv6-enabled, but we're still
@@ -755,6 +762,168 @@ APR_DECLARE(apr_status_t) apr_sockaddr_info_get(apr_sockaddr_t **sa,
 #endif
 
     return find_addresses(sa, hostname, family, port, flags, p);
+}
+
+/* Whether an address which apr_inet_pton() has accepted is also valid by
+ * the stricter rules of most systems' inet_pton(): apr_inet_pton() allows
+ * leading zeros in an IPv4 octet ("010.0.0.1", which others may take as
+ * octal), more than four digits in an IPv6 group, a single trailing colon,
+ * and a "::" which stands for no group at all.
+ */
+static int sockaddr_addr_is_strict(const char *addr)
+{
+    const char *s = addr;
+    int groups = 0, octets = 0, compressed = 0;
+
+    while (*s) {
+        apr_size_t len = strspn(s, "0123456789abcdefABCDEF");
+
+        if (s[len] == '.' || octets) {
+            if (len > 1 && *s == '0') {
+                return 0;
+            }
+            octets++;
+        }
+        else if (len) {
+            if (len > 4) {
+                return 0;
+            }
+            groups++;
+        }
+
+        s += len;
+        if (s[0] == ':' && s[1] == ':') {
+            compressed = 1;
+            s += 2;
+        }
+        else if (*s) {
+            if (*s == ':' && !s[1]) {
+                return 0;
+            }
+            s++;
+        }
+    }
+
+    /* The IPv4 part of an IPv6 address takes the place of two groups */
+    return !compressed || groups + (octets ? 2 : 0) < 8;
+}
+
+/* Parse a numeric address of the given family, strictly. */
+static int sockaddr_pton(int family, const char *addr, void *dst)
+{
+    return apr_inet_pton(family, addr, dst) == 1
+        && sockaddr_addr_is_strict(addr);
+}
+
+APR_DECLARE(apr_status_t) apr_sockaddr_parse(apr_sockaddr_t **sa,
+                                             const char *addr,
+                                             apr_int32_t family,
+                                             apr_port_t port,
+                                             apr_int32_t flags,
+                                             apr_pool_t *p)
+{
+    /* Large enough for any address with a zone */
+    char buf[320];
+    apr_sockaddr_t tmp;
+    apr_size_t len;
+    int bracketed, found = APR_UNSPEC;
+    const char *zone = NULL;
+
+    *sa = NULL;
+
+    if (!addr
+        || (flags & ~(APR_SOCKADDR_NO_BRACKETS | APR_SOCKADDR_UNMAP_V4
+                      | APR_SOCKADDR_ZONE))
+        || ((flags & APR_SOCKADDR_UNMAP_V4) && family != APR_UNSPEC)) {
+        return APR_EINVAL;
+    }
+    if (family == APR_UNIX) {
+        return sockaddr_unix_make(sa, addr, p);
+    }
+    if (family != APR_UNSPEC && family != APR_INET
+#if APR_HAVE_IPV6
+        && family != APR_INET6
+#endif
+        ) {
+        return APR_EINVAL;
+    }
+
+    len = strlen(addr);
+    bracketed = *addr == '[';
+    if (bracketed) {
+        if ((flags & APR_SOCKADDR_NO_BRACKETS) || addr[len - 1] != ']') {
+            return APR_EBADIP;
+        }
+        addr++;
+        len -= 2;
+    }
+    if (len >= sizeof(buf)) {
+        return APR_EBADIP;
+    }
+    memcpy(buf, addr, len);
+    buf[len] = '\0';
+
+    if (flags & APR_SOCKADDR_ZONE) {
+        char *delim = strchr(buf, '%');
+
+        if (delim) {
+            *delim = '\0';
+            zone = delim + 1;
+            if (!*zone) {
+                return APR_EBADIP;
+            }
+        }
+    }
+
+    memset(&tmp, 0, sizeof(tmp));
+
+    if ((family == APR_UNSPEC || family == APR_INET) && !bracketed
+        && sockaddr_pton(AF_INET, buf, &tmp.sa.sin.sin_addr)) {
+        found = APR_INET;
+    }
+#if APR_HAVE_IPV6
+    else if (family != APR_INET
+             && sockaddr_pton(AF_INET6, buf, &tmp.sa.sin6.sin6_addr)) {
+        found = APR_INET6;
+
+        if ((flags & APR_SOCKADDR_UNMAP_V4)
+            && IN6_IS_ADDR_V4MAPPED(&tmp.sa.sin6.sin6_addr)) {
+            struct in_addr v4;
+
+            memcpy(&v4, (char *)&tmp.sa.sin6.sin6_addr + 12, sizeof(v4));
+            memset(&tmp.sa, 0, sizeof(tmp.sa));
+            tmp.sa.sin.sin_addr = v4;
+            found = APR_INET;
+        }
+    }
+#endif
+    if (found == APR_UNSPEC) {
+        return APR_EBADIP;
+    }
+
+    apr_sockaddr_vars_set(&tmp, found, port);
+
+    if (zone) {
+        apr_status_t rv;
+
+        /* Only IPv6 has zones, whatever apr_sockaddr_zone_set() supports */
+        if (found == APR_INET) {
+            return APR_EBADIP;
+        }
+        rv = apr_sockaddr_zone_set(&tmp, zone);
+        if (rv != APR_SUCCESS) {
+            /* APR_EGENERAL is for a zone which is unknown or not valid */
+            return rv == APR_EGENERAL ? APR_EBADIP : rv;
+        }
+    }
+
+    *sa = apr_pmemdup(p, &tmp, sizeof(tmp));
+    (*sa)->pool = p;
+    (*sa)->hostname = apr_pstrmemdup(p, addr, len);
+    /* Point ipaddr_ptr into the copy */
+    apr_sockaddr_vars_set(*sa, found, port);
+
+    return APR_SUCCESS;
 }
 
 APR_DECLARE(apr_status_t) apr_sockaddr_info_copy(apr_sockaddr_t **dst,
