@@ -946,6 +946,49 @@ static void test_addr_own_copy(abts_case *tc, void *data)
 }
 
 #if APR_HAVE_SOCKADDR_UN
+/* A path too long for sun_path is refused, not truncated into another */
+static void test_unix_path_too_long(abts_case *tc, void *data)
+{
+    apr_sockaddr_t *sa;
+    char *name = apr_palloc(p, sizeof(sa->sa.unx.sun_path) + 1);
+    apr_status_t rv;
+
+    memset(name, 'x', sizeof(sa->sa.unx.sun_path));
+    name[0] = '/';
+    name[sizeof(sa->sa.unx.sun_path)] = '\0';
+    rv = apr_sockaddr_info_get(&sa, name, APR_UNIX, 0, 0, p);
+    ABTS_ASSERT(tc, "a too long path is refused",
+                APR_STATUS_IS_ENAMETOOLONG(rv));
+
+    name[sizeof(sa->sa.unx.sun_path) - 1] = '\0';
+    rv = apr_sockaddr_info_get(&sa, name, APR_UNIX, 0, 0, p);
+    APR_ASSERT_SUCCESS(tc, "the longest path is taken", rv);
+}
+
+/* A bound socket's file is removed on close even when its address has no
+ * hostname (one not made by apr_sockaddr_info_get())
+ */
+static void test_unix_unnamed_bound(abts_case *tc, void *data)
+{
+    const char *name = apr_pstrcat(p, socket_name, "-unnamed", NULL);
+    apr_socket_t *sock;
+    apr_sockaddr_t *sa;
+    apr_finfo_t finfo;
+    apr_status_t rv;
+
+    apr_file_remove(name, p);
+    rv = apr_sockaddr_info_get(&sa, name, APR_UNIX, 0, 0, p);
+    APR_ASSERT_SUCCESS(tc, "AF_UNIX address", rv);
+    sa->hostname = NULL;
+    rv = apr_socket_create(&sock, APR_UNIX, SOCK_STREAM, 0, p);
+    APR_ASSERT_SUCCESS(tc, "AF_UNIX socket", rv);
+    APR_ASSERT_SUCCESS(tc, "bind", apr_socket_bind(sock, sa));
+    APR_ASSERT_SUCCESS(tc, "close", apr_socket_close(sock));
+    rv = apr_stat(&finfo, name, APR_FINFO_TYPE, p);
+    ABTS_ASSERT(tc, "the file is removed", APR_STATUS_IS_ENOENT(rv));
+    apr_file_remove(name, p);
+}
+
 /* A client bound to its own path keeps it as its local address once
  * connected: closing it removes its file, not the server's
  */
@@ -1093,6 +1136,8 @@ abts_suite *testsock(abts_suite *suite)
     abts_run_test(suite, test_wait, NULL);
     abts_run_test(suite, test_addr_own_copy, NULL);
     abts_run_test(suite, test_unix_bound_client, NULL);
+    abts_run_test(suite, test_unix_path_too_long, NULL);
+    abts_run_test(suite, test_unix_unnamed_bound, NULL);
     abts_run_test(suite, test_unix_full_path_peer, NULL);
 #endif
     return suite;

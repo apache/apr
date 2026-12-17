@@ -671,10 +671,15 @@ APR_DECLARE(apr_status_t) apr_sockaddr_info_get(apr_sockaddr_t **sa,
     if (family == APR_UNIX) {
 #if APR_HAVE_SOCKADDR_UN
         if (hostname && *hostname == '/') {
+            apr_size_t len = strlen(hostname);
+            /* Not truncated: that would be another path */
+            if (len >= sizeof((*sa)->sa.unx.sun_path)) {
+                *sa = NULL;
+                return APR_ENAMETOOLONG;
+            }
             *sa = apr_pcalloc(p, sizeof(apr_sockaddr_t));
             (*sa)->pool = p;
-            apr_cpystrn((*sa)->sa.unx.sun_path, hostname,
-                        sizeof((*sa)->sa.unx.sun_path));
+            memcpy((*sa)->sa.unx.sun_path, hostname, len + 1);
             (*sa)->hostname = apr_pstrdup(p, hostname);
             (*sa)->family = APR_UNIX;
             (*sa)->sa.unx.sun_family = APR_UNIX;

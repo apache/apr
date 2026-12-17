@@ -1,6 +1,10 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_sockaddr_info_get: Refuse an AF_UNIX path too long for the
+     system with APR_ENAMETOOLONG, rather than truncating it.  A bound
+     AF_UNIX socket's close removes the path it is bound to.  [Yann Ylavic]
+
   *) apr_socket_addr_get, apr_socket_accept, apr_socket_recvfrom:
      NUL-terminate the path of an AF_UNIX address filled in by the system,
      to allow using it as a string.  [Yann Ylavic]
