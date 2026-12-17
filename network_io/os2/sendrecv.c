@@ -157,8 +157,10 @@ APR_DECLARE(apr_status_t) apr_socket_sendv(apr_socket_t *sock,
 APR_DECLARE(apr_status_t) apr_socket_wait(apr_socket_t *sock, apr_wait_type_t direction)
 {
     int pollsocket = sock->socketdes;
+    /* In ms, rounded up, -1 to wait forever */
+    int timeout = sock->timeout < 0 ? -1 : (int)((sock->timeout + 999) / 1000);
     int wait_rc = select(&pollsocket, direction == APR_WAIT_READ,
-                         direction == APR_WAIT_WRITE, 0, sock->timeout / 1000);
+                         direction == APR_WAIT_WRITE, 0, timeout);
 
     if (wait_rc == 0) {
         return APR_TIMEUP;
