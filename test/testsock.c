@@ -121,6 +121,7 @@ static void test_addr_unix_path(abts_case *tc, void *data)
 #ifdef WIN32
         "\\\\server\\share", "//server/share", "/\\server/share",
         "\\/server\\share", "\\\\?\\C:\\x", "\\\\.\\pipe\\x", "C:x",
+        "\\??\\UNC\\server\\share\\x", "\\??\\C:\\x",
 #endif
     };
     apr_sockaddr_t *sa;

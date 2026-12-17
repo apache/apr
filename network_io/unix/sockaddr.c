@@ -639,7 +639,8 @@ static apr_status_t find_addresses(apr_sockaddr_t **sa,
  * from the root ("/x").  On Windows also from a drive ("C:\x", "C:/x") or
  * the root with either separator ("\x"), but never a UNC path (two leading
  * separators, "\\server\share" or any mix), which would go through SMB to
- * the server named.  No host name or IP literal is one of these.
+ * the server named, nor an NT path ("\??\UNC\server\share").  No
+ * host name or IP literal is one of these.
  */
 #ifdef WIN32
 #define SOCKADDR_IS_SEP(c) ((c) == '/' || (c) == '\\')
@@ -650,7 +651,8 @@ static APR_INLINE int sockaddr_is_path(const char *name)
     if (apr_isalpha(name[0]) && name[1] == ':') {
         return SOCKADDR_IS_SEP(name[2]);
     }
-    return SOCKADDR_IS_SEP(name[0]) && !SOCKADDR_IS_SEP(name[1]);
+    return SOCKADDR_IS_SEP(name[0]) && !SOCKADDR_IS_SEP(name[1])
+           && name[1] != '?';
 #else
     return name[0] == '/';
 #endif
