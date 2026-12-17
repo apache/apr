@@ -1,6 +1,9 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_general.h: Add APR_STATIC_ASSERT() for compile-time assertions.
+     [Yann Ylavic]
+
   *) apr_allocator: With --with-valgrind, running under Valgrind, mark as
      usable exactly the bytes of a node after its header.  Giving a node
      back marked the APR_MEMNODE_T_SIZE bytes that follow it as no-access,
