@@ -430,8 +430,13 @@ apr_status_t apr_socket_connect(apr_socket_t *sock, apr_sockaddr_t *sa)
     }
 #if APR_HAVE_SOCKADDR_UN
     if (sock->local_addr->sa.sin.sin_family == AF_UNIX) {
-        /* Assign connect address as local (the socket's own copy). */
-        apr__sockaddr_copy_from(sock->local_addr, sa);
+        /* Assign connect address as local (the socket's own copy), as a
+         * stand-in for an unbound socket's unnamed address; a bound one
+         * has its own path
+         */
+        if (!sock->bound) {
+            apr__sockaddr_copy_from(sock->local_addr, sa);
+        }
     }
     else
 #endif

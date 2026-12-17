@@ -1,6 +1,10 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_socket_connect: Don't take the connected path as the local
+     address of an AF_UNIX socket bound to its own, whose close then
+     removed the server's file rather than its own.  [Yann Ylavic]
+
   *) apr_socket_bind, apr_socket_connect, apr_socket_accept: Keep the
      socket's own copy of its addresses, rather than the caller's or the
      listener's, which may not live as long.  Binding or connecting
