@@ -1244,6 +1244,35 @@ static void test_addr_own_copy(abts_case *tc, void *data)
     APR_ASSERT_SUCCESS(tc, "close the listener", apr_socket_close(sock));
 }
 
+/* Once connected to the unspecified address, a UDP socket has the remote
+ * address that the system chose, not the one it was connected to before
+ */
+static void test_udp_connect_any(abts_case *tc, void *data)
+{
+    apr_socket_t *sock;
+    apr_sockaddr_t *sa, *ra;
+    apr_status_t rv;
+
+    rv = apr_socket_create(&sock, APR_INET, SOCK_DGRAM, 0, p);
+    APR_ASSERT_SUCCESS(tc, "UDP socket", rv);
+    rv = apr_sockaddr_info_get(&sa, "localhost", APR_INET, 7771, 0, p);
+    APR_ASSERT_SUCCESS(tc, "first address", rv);
+    APR_ASSERT_SUCCESS(tc, "connect", apr_socket_connect(sock, sa));
+    rv = apr_sockaddr_info_get(&sa, "0.0.0.0", APR_INET, 7772, 0, p);
+    APR_ASSERT_SUCCESS(tc, "unspecified address", rv);
+    rv = apr_socket_connect(sock, sa);
+    if (rv != APR_SUCCESS) {
+        apr_socket_close(sock);
+        ABTS_NOT_IMPL(tc, "no connect to the unspecified address here");
+        return;
+    }
+    rv = apr_socket_addr_get(&ra, APR_REMOTE, sock);
+    APR_ASSERT_SUCCESS(tc, "remote address", rv);
+    ABTS_INT_EQUAL(tc, 7772, ra->port);
+    ABTS_PTR_EQUAL(tc, NULL, ra->hostname);
+    apr_socket_close(sock);
+}
+
 #if APR_HAS_SENDFILE
 /* apr_socket_sendfile() leaves the socket as it was, not corked, whether
  * there are headers, trailers or both, and when it times out
@@ -1757,6 +1786,7 @@ abts_suite *testsock(abts_suite *suite)
     abts_run_test(suite, test_wait_connect_failed, NULL);
     abts_run_test(suite, test_addr_own_copy, NULL);
     abts_run_test(suite, test_socket_pair, NULL);
+    abts_run_test(suite, test_udp_connect_any, NULL);
 #if APR_HAS_SENDFILE
     abts_run_test(suite, test_sendfile_uncorked, NULL);
 #endif
