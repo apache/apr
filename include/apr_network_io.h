@@ -111,6 +111,11 @@ extern "C" {
 #define APR_SO_FREEBIND     131072 /**< Allow binding to addresses not owned
                                     * by any interface
                                     */
+#define APR_SO_UNIX_KEEP_FILE 262144 /**< Don't remove the file of a bound
+                                      * AF_UNIX socket when it is closed
+                                      * (e.g. a listener whose path another
+                                      * process keeps using)
+                                      */
 
 /** @} */
 
@@ -713,6 +718,8 @@ APR_DECLARE(apr_status_t) apr_socket_wait(apr_socket_t *sock,
  *            APR_SO_SNDBUF     --  Set the SendBufferSize
  *            APR_SO_RCVBUF     --  Set the ReceiveBufferSize
  *            APR_SO_FREEBIND   --  Allow binding to non-local IP address.
+ *            APR_SO_UNIX_KEEP_FILE -- Don't remove the file of a bound
+ *                                  AF_UNIX socket when it is closed.
  * </PRE>
  * @param on Value for the option.
  */
@@ -749,6 +756,8 @@ APR_DECLARE(apr_status_t) apr_socket_timeout_set(apr_socket_t *sock,
  *            APR_SO_RCVBUF     --  Set the ReceiveBufferSize
  *            APR_SO_DISCONNECTED -- Query the disconnected state of the socket.
  *                                  (Currently only used on Windows)
+ *            APR_SO_UNIX_KEEP_FILE -- Don't remove the file of a bound
+ *                                  AF_UNIX socket when it is closed.
  * </PRE>
  * @param on Socket option returned on the call.
  */

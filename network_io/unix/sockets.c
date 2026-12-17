@@ -43,6 +43,7 @@ static apr_status_t socket_cleanup(void *sock)
 
 #if APR_HAVE_SOCKADDR_UN
     if (thesocket->bound && thesocket->local_addr->family == APR_UNIX
+        && !apr_is_option_set(thesocket, APR_SO_UNIX_KEEP_FILE)
         && thesocket->local_addr->sa.unx.sun_path[0] != '\0') {
         /* XXX: Check for return values ? */
         unlink(thesocket->local_addr->sa.unx.sun_path);

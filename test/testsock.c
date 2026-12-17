@@ -1021,6 +1021,51 @@ static char *unix_socket_name(void)
 #endif
 
 #if APR_HAVE_SOCKADDR_UN
+/* A bound AF_UNIX socket's file is removed on close, unless
+ * APR_SO_UNIX_KEEP_FILE is set
+ */
+static void test_unix_keep_file(abts_case *tc, void *data)
+{
+    const char *name = apr_pstrcat(p, socket_name, "-keep", NULL);
+    apr_finfo_t finfo;
+    apr_status_t rv;
+    int keep, exists;
+
+    for (keep = 0; keep < 2; keep++) {
+        apr_sockaddr_t *sa;
+        apr_socket_t *sock;
+
+        apr_file_remove(name, p);
+        rv = apr_sockaddr_info_get(&sa, name, APR_UNIX, 0, 0, p);
+        APR_ASSERT_SUCCESS(tc, "AF_UNIX address", rv);
+        rv = apr_socket_create(&sock, APR_UNIX, SOCK_STREAM, 0, p);
+        APR_ASSERT_SUCCESS(tc, "AF_UNIX socket", rv);
+        if (keep) {
+            rv = apr_socket_opt_set(sock, APR_SO_UNIX_KEEP_FILE, 1);
+            APR_ASSERT_SUCCESS(tc, "set APR_SO_UNIX_KEEP_FILE", rv);
+        }
+        rv = apr_socket_bind(sock, sa);
+        APR_ASSERT_SUCCESS(tc, "bind the AF_UNIX socket", rv);
+        rv = apr_stat(&finfo, name, APR_FINFO_TYPE, p);
+        exists = rv == APR_SUCCESS || APR_STATUS_IS_INCOMPLETE(rv);
+        ABTS_ASSERT(tc, "the file exists once bound", exists);
+
+        APR_ASSERT_SUCCESS(tc, "close the AF_UNIX socket",
+                           apr_socket_close(sock));
+        rv = apr_stat(&finfo, name, APR_FINFO_TYPE, p);
+        exists = rv == APR_SUCCESS || APR_STATUS_IS_INCOMPLETE(rv);
+        if (keep) {
+            ABTS_ASSERT(tc, "the file is kept", exists);
+        }
+        else {
+            ABTS_ASSERT(tc, "the file is removed", APR_STATUS_IS_ENOENT(rv));
+        }
+    }
+    apr_file_remove(name, p);
+}
+#endif
+
+#if APR_HAVE_SOCKADDR_UN
 /* A path too long for sun_path is refused, not truncated into another */
 static void test_unix_path_too_long(abts_case *tc, void *data)
 {
@@ -1214,6 +1259,7 @@ abts_suite *testsock(abts_suite *suite)
         abts_run_test(suite, test_timeout, NULL);
         abts_run_test(suite, test_wait, NULL);
         abts_run_test(suite, test_addr_own_copy, NULL);
+        abts_run_test(suite, test_unix_keep_file, NULL);
         abts_run_test(suite, test_unix_bound_client, NULL);
         abts_run_test(suite, test_unix_path_too_long, NULL);
         abts_run_test(suite, test_unix_unnamed_bound, NULL);

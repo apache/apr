@@ -1,6 +1,9 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_socket_opt_set: Add APR_SO_UNIX_KEEP_FILE, to keep the file of a
+     bound AF_UNIX socket when it is closed.  [Yann Ylavic]
+
   *) apr_socket_create, apr_sockaddr_info_get: Support AF_UNIX sockets
      (APR_UNIX) on Windows 10 1803 and later, when built with an SDK that
      has afunix.h.  With APR_UNSPEC, a host name is taken as an AF_UNIX

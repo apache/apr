@@ -53,6 +53,7 @@ static apr_status_t socket_cleanup(void *sock)
         thesocket->socketdes = INVALID_SOCKET;
 #if APR_HAVE_SOCKADDR_UN
         if (thesocket->bound && thesocket->local_addr->family == APR_UNIX
+            && !apr_is_option_set(thesocket, APR_SO_UNIX_KEEP_FILE)
             && thesocket->local_addr->sa.unx.sun_path[0] != '\0') {
             /* The socket's file, as Unix removes it */
             apr_file_remove(thesocket->local_addr->sa.unx.sun_path,
