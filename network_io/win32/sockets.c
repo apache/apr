@@ -32,7 +32,7 @@
 #define SOMAXCONN_HINT(b) (-(b))
 #endif
 
-static char generic_inaddr_any[16] = {0}; /* big enough for IPv4 or IPv6 */
+static const char generic_inaddr_any[16] = {0}; /* big enough for IPv4 or IPv6 */
 
 static apr_status_t socket_cleanup(void *sock)
 {
