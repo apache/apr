@@ -695,14 +695,73 @@ static void test_mmap_unaligned(abts_case *tc, void *data)
     apr_file_remove(fname, p);
 }
 
+/* As in buckets/apr_buckets_file.c, keep them in sync */
+#ifndef APR_BUCKET_MMAP_THRESHOLD
+#define APR_BUCKET_MMAP_THRESHOLD (64 * 1024)
+#endif
+
+/* A FILE bucket below APR_BUCKET_MMAP_THRESHOLD bytes is read, not mapped;
+ * one of APR_BUCKET_MMAP_THRESHOLD bytes (and more than a read) is mapped.
+ */
+static void test_mmap_small(abts_case *tc, void *data)
+{
+    static const char fname[] = "mmapfile.bin";
+    const apr_size_t sizes[2] = { APR_BUCKET_MMAP_THRESHOLD - 1,
+                                  APR_BUCKET_MMAP_THRESHOLD };
+    int i;
+
+    if (APR_BUCKET_MMAP_THRESHOLD <= APR_BUCKET_BUFF_SIZE + 1) {
+        ABTS_NOT_IMPL(tc, "APR_BUCKET_MMAP_THRESHOLD within a read");
+        return;
+    }
+    for (i = 0; i < 2; i++) {
+        apr_bucket_alloc_t *ba = apr_bucket_alloc_create(p);
+        apr_bucket_brigade *bb = apr_brigade_create(p, ba);
+        const apr_size_t flen = sizes[i];
+        apr_file_t *f;
+        apr_bucket *e;
+        const char *buf;
+        apr_size_t len;
+
+        f = make_pattern_file(tc, fname, flen, APR_FOPEN_READ);
+        if (!f) {
+            return;
+        }
+
+        e = apr_brigade_insert_file(bb, f, 0, flen, p);
+
+        APR_ASSERT_SUCCESS(tc, "read file bucket",
+                           apr_bucket_read(e, &buf, &len, APR_BLOCK_READ));
+        if (i == 0) {
+            ABTS_ASSERT(tc, "FILE bucket below the threshold read, not mapped",
+                        APR_BUCKET_IS_HEAP(e));
+            ABTS_SIZE_EQUAL(tc, APR_BUCKET_BUFF_SIZE, len);
+        }
+        else {
+            ABTS_ASSERT(tc, "FILE bucket at the threshold mapped",
+                        APR_BUCKET_IS_MMAP(e));
+            ABTS_SIZE_EQUAL(tc, flen, len);
+        }
+        ABTS_ASSERT(tc, "bucket contents match", pattern_match(buf, len, 0));
+
+        apr_file_close(f);
+        apr_brigade_destroy(bb);
+        apr_bucket_alloc_destroy(ba);
+        apr_file_remove(fname, p);
+    }
+}
+
 /* If the file cannot be mmap()ed, the FILE bucket must fall back to
- * reading the file. */
+ * reading the file.  The file is above APR_BUCKET_MMAP_THRESHOLD, so that
+ * mapping it is attempted.
+ */
 static void test_mmap_fail(abts_case *tc, void *data)
 {
     static const char fname[] = "mmapfile.bin";
     apr_bucket_alloc_t *ba = apr_bucket_alloc_create(p);
     apr_bucket_brigade *bb = apr_brigade_create(p, ba);
-    const apr_size_t flen = 3 * APR_BUCKET_BUFF_SIZE;
+    const apr_size_t flen = APR_BUCKET_MMAP_THRESHOLD +
+                            3 * APR_BUCKET_BUFF_SIZE;
     apr_off_t off = 0;
     apr_file_t *f;
     apr_bucket *e;
@@ -868,6 +927,7 @@ abts_suite *testbuckets(abts_suite *suite)
 #if APR_HAS_MMAP
     abts_run_test(suite, test_mmap_unaligned, NULL);
     abts_run_test(suite, test_mmap_fail, NULL);
+    abts_run_test(suite, test_mmap_small, NULL);
 #endif
     abts_run_test(suite, test_partition, NULL);
     abts_run_test(suite, test_write_split, NULL);

@@ -45,13 +45,29 @@ static void file_bucket_destroy(void *data)
 }
 
 #if APR_HAS_MMAP
+/* FILE buckets have to be at least this big to be mmap()ed: mmap() and
+ * munmap() take the process' address space lock for writing, so threads
+ * would serialize on them for small files, which are read instead.
+ */
+#ifndef APR_BUCKET_MMAP_THRESHOLD
+#define APR_BUCKET_MMAP_THRESHOLD (64 * 1024)
+#endif
+
+/* Whether a bucket of len bytes is worth mapping rather than reading: from
+ * APR_BUCKET_MMAP_THRESHOLD bytes, and only if one read doesn't cover it.
+ */
+static int file_mmap_worth(const apr_bucket_file *a, apr_size_t len)
+{
+    return len >= APR_BUCKET_MMAP_THRESHOLD && len > a->read_size;
+}
+
 static int file_make_mmap(apr_bucket *e, apr_size_t filelength,
                            apr_off_t fileoffset, apr_pool_t *p)
 {
     apr_bucket_file *a = e->data;
     apr_mmap_t *mm;
 
-    if (!a->can_mmap) {
+    if (!a->can_mmap || !file_mmap_worth(a, filelength)) {
         return 0;
     }
 
@@ -64,10 +80,8 @@ static int file_make_mmap(apr_bucket *e, apr_size_t filelength,
         apr_bucket_split(e, APR_MMAP_LIMIT);
         filelength = APR_MMAP_LIMIT;
     }
-    else if ((filelength < APR_MMAP_THRESHOLD) ||
-             (apr_mmap_create(&mm, a->fd, fileoffset, filelength,
-                              APR_MMAP_READ, p) != APR_SUCCESS))
-    {
+    else if (apr_mmap_create(&mm, a->fd, fileoffset, filelength,
+                             APR_MMAP_READ, p) != APR_SUCCESS) {
         return 0;
     }
     apr_bucket_mmap_make(e, mm, 0, filelength);
@@ -88,7 +102,7 @@ static apr_size_t file_align_length(apr_bucket_file *a, apr_size_t filelength,
 #ifdef _SC_PAGESIZE
     long psize;
 
-    if (!a->can_mmap || filelength <= a->read_size) {
+    if (!a->can_mmap || !file_mmap_worth(a, filelength)) {
         return 0;
     }
 
@@ -100,7 +114,7 @@ static apr_size_t file_align_length(apr_bucket_file *a, apr_size_t filelength,
         /* Only worthwhile if enough of the bucket remains beyond the
          * page boundary to be mapped. */
         if (align < filelength
-            && filelength - align >= APR_MMAP_THRESHOLD) {
+            && file_mmap_worth(a, filelength - align)) {
             return align;
         }
     }
