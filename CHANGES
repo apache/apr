@@ -1,6 +1,12 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 2.0.0
 
+  *) apr_sockaddr_zone_set: Fix a numeric zone on systems where
+     if_nametoindex() doesn't fail with ENODEV, such as the BSDs, and an
+     unknown zone taken as success on Windows.  Allow a numeric zone above
+     32767, and refuse one with leading spaces, a sign or leading zeros.
+     [Joe Orton]
+
   *) apr_mmap.h: Remove APR_MMAP_THRESHOLD and APR_MMAP_CANDIDATE(),
      which nothing used but the FILE buckets, now with their own
      threshold.  [Yann Ylavic]
