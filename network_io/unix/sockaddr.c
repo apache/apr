@@ -691,32 +691,38 @@ APR_DECLARE(apr_status_t) apr_sockaddr_info_get(apr_sockaddr_t **sa,
     }
     if (family == APR_UNIX) {
 #if APR_HAVE_SOCKADDR_UN
-        if (hostname && sockaddr_is_path(hostname)) {
-            apr_size_t len = strlen(hostname);
-            /* Not truncated: that would be another path */
-            if (len >= sizeof((*sa)->sa.unx.sun_path)) {
-                *sa = NULL;
-                return APR_ENAMETOOLONG;
-            }
-            *sa = apr_pcalloc(p, sizeof(apr_sockaddr_t));
-            (*sa)->pool = p;
-            memcpy((*sa)->sa.unx.sun_path, hostname, len + 1);
-            (*sa)->hostname = apr_pstrdup(p, hostname);
-            (*sa)->family = APR_UNIX;
-            (*sa)->sa.unx.sun_family = APR_UNIX;
-            (*sa)->salen = sizeof(struct sockaddr_un);
-            (*sa)->addr_str_len = sizeof((*sa)->sa.unx.sun_path);
-            (*sa)->ipaddr_ptr = &((*sa)->sa.unx.sun_path);
-            (*sa)->ipaddr_len = (*sa)->addr_str_len;
+        apr_size_t len;
 
-            return APR_SUCCESS;
-        }
-        else
-#endif
-        {
+        /* An absolute path only, as taken with APR_UNSPEC: a relative one
+         * would depend on the current directory when used (bind, connect,
+         * the file's removal), which another thread may change
+         */
+        if (!hostname || !sockaddr_is_path(hostname)) {
             *sa = NULL;
-            return APR_ENOTIMPL;
+            return APR_EINVAL;
         }
+        len = strlen(hostname);
+        /* Not truncated: that would be another path */
+        if (len >= sizeof((*sa)->sa.unx.sun_path)) {
+            *sa = NULL;
+            return APR_ENAMETOOLONG;
+        }
+        *sa = apr_pcalloc(p, sizeof(apr_sockaddr_t));
+        (*sa)->pool = p;
+        memcpy((*sa)->sa.unx.sun_path, hostname, len + 1);
+        (*sa)->hostname = apr_pstrdup(p, hostname);
+        (*sa)->family = APR_UNIX;
+        (*sa)->sa.unx.sun_family = APR_UNIX;
+        (*sa)->salen = sizeof(struct sockaddr_un);
+        (*sa)->addr_str_len = sizeof((*sa)->sa.unx.sun_path);
+        (*sa)->ipaddr_ptr = &((*sa)->sa.unx.sun_path);
+        (*sa)->ipaddr_len = (*sa)->addr_str_len;
+
+        return APR_SUCCESS;
+#else
+        *sa = NULL;
+        return APR_ENOTIMPL;
+#endif
     }
 #if !APR_HAVE_IPV6
     /* What may happen is that APR is not IPv6-enabled, but we're still
@@ -808,7 +814,7 @@ APR_DECLARE(apr_status_t) apr_getnameinfo(char **hostname,
     }
 #if APR_HAVE_SOCKADDR_UN
     else if (sockaddr->family == APR_UNIX) {
-        *hostname = sockaddr->hostname;
+        *hostname = apr_pstrdup(sockaddr->pool, sockaddr->hostname);
         return APR_SUCCESS;
     }
 #endif

@@ -1,6 +1,10 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_sockaddr_info_get: With APR_UNIX, fail with APR_EINVAL rather
+     than APR_ENOTIMPL for a host name that isn't an absolute path.
+     [Yann Ylavic]
+
   *) apr_pollset, apr_pollcb: On Windows, the select and poll methods
      wake up through an AF_UNIX socket pair rather than a loopback TCP
      connection, where AF_UNIX is supported (see the APR_UNIX entry).
