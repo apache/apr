@@ -120,13 +120,9 @@ if(APR_HAS_LDAP)
   set(LDAP_LIBRARIES wldap32)
 endif()
 
-if (CMAKE_C_BYTE_ORDER STREQUAL "BIG_ENDIAN")
-  set(APR_IS_BIGENDIAN 1)
-elseif (CMAKE_C_BYTE_ORDER STREQUAL "LITTLE_ENDIAN")
-  set(APR_IS_BIGENDIAN 0)
-else ()
-  message(FATAL_ERROR "Endianness could not be determined.")
-endif ()
+# CMAKE_C_BYTE_ORDER needs CMake 3.20
+include(TestBigEndian)
+test_big_endian(APR_IS_BIGENDIAN)
 
 if(APR_POOL_DEBUG)
   add_compile_definitions(APR_POOL_DEBUG=1)
