@@ -1,6 +1,10 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 2.0.0
 
+  *) apr_mmap.h: Remove APR_MMAP_THRESHOLD and APR_MMAP_CANDIDATE(),
+     which nothing used but the FILE buckets, now with their own
+     threshold.  [Yann Ylavic]
+
   *) apr_pollset, apr_pollcb: On Windows, the select and poll methods
      wake up through an AF_UNIX socket pair rather than a loopback TCP
      connection, where AF_UNIX is supported (see the APR_UNIX entry).

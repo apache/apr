@@ -76,21 +76,6 @@ struct apr_mmap_t {
 
 #if APR_HAS_MMAP || defined(DOXYGEN)
 
-/** @def APR_MMAP_THRESHOLD
- * Files have to be at least this big before they're mmap()d.  This is to deal
- * with systems where the expense of doing an mmap() and an munmap() outweighs
- * the benefit for small files.  It shouldn't be set lower than 1.
- */
-#ifdef MMAP_THRESHOLD
-#  define APR_MMAP_THRESHOLD              MMAP_THRESHOLD
-#else
-#  ifdef SUNOS4
-#    define APR_MMAP_THRESHOLD            (8*1024)
-#  else
-#    define APR_MMAP_THRESHOLD            1
-#  endif /* SUNOS4 */
-#endif /* MMAP_THRESHOLD */
-
 /** @def APR_MMAP_LIMIT
  * Maximum size of MMap region
  */
@@ -99,10 +84,6 @@ struct apr_mmap_t {
 #else
 #  define APR_MMAP_LIMIT                  (4*1024*1024)
 #endif /* MMAP_LIMIT */
-
-/** Can this file be MMaped */
-#define APR_MMAP_CANDIDATE(filelength) \
-    ((filelength >= APR_MMAP_THRESHOLD) && (filelength < APR_MMAP_LIMIT))
 
 /*   Function definitions */
 
