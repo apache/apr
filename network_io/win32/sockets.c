@@ -263,8 +263,7 @@ APR_DECLARE(apr_status_t) apr_socket_accept(apr_socket_t **new,
     (*new)->disconnected = 0;
 
     (*new)->socketdes = s;
-    /* XXX next line looks bogus w.r.t. AF_INET6 support */
-    (*new)->remote_addr->salen = sizeof((*new)->remote_addr->sa);
+    (*new)->remote_addr->salen = salen;
     memcpy (&(*new)->remote_addr->sa, &sa, salen);
     apr__sockaddr_unix_terminate((*new)->remote_addr);
     (*new)->remote_addr_unknown = 0;
