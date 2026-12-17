@@ -1,6 +1,9 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_file_mktemp: Use mkostemp() where available to save on system
+     calls.  [Joe Orton]
+
   *) apr_sockaddr_parse: New function to create a socket address from a
      numeric IPv4 or IPv6 address string or an AF_UNIX path, without using
      the resolver.
