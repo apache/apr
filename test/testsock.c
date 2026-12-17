@@ -149,6 +149,189 @@ static void test_addr_unix_path(abts_case *tc, void *data)
 #endif
 }
 
+/* Parse a numeric address which must be valid, and check every field */
+static void check_parse(abts_case *tc, const char *addr, apr_int32_t family,
+                        apr_port_t port, apr_int32_t flags,
+                        apr_int32_t exp_family, const char *exp_ip)
+{
+    apr_sockaddr_t *sa, *sa2;
+    const char *name = addr;
+    char *ip;
+    apr_status_t rv;
+
+    rv = apr_sockaddr_parse(&sa, addr, family, port, flags, p);
+    APR_ASSERT_SUCCESS(tc, addr, rv);
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+
+    if (*addr == '[') {
+        name = apr_pstrmemdup(p, addr + 1, strlen(addr) - 2);
+    }
+    ABTS_STR_EQUAL(tc, name, sa->hostname);
+    ABTS_PTR_EQUAL(tc, p, sa->pool);
+    ABTS_PTR_EQUAL(tc, NULL, sa->next);
+    ABTS_INT_EQUAL(tc, exp_family, sa->family);
+    ABTS_INT_EQUAL(tc, exp_family, sa->sa.sin.sin_family);
+    ABTS_INT_EQUAL(tc, port, sa->port);
+    ABTS_INT_EQUAL(tc, port, ntohs(sa->sa.sin.sin_port));
+    if (exp_family == APR_INET) {
+        ABTS_PTR_EQUAL(tc, &sa->sa.sin.sin_addr, sa->ipaddr_ptr);
+        ABTS_INT_EQUAL(tc, sizeof(struct sockaddr_in), sa->salen);
+    }
+#if APR_HAVE_IPV6
+    else {
+        ABTS_PTR_EQUAL(tc, &sa->sa.sin6.sin6_addr, sa->ipaddr_ptr);
+        ABTS_INT_EQUAL(tc, sizeof(struct sockaddr_in6), sa->salen);
+    }
+#endif
+
+    rv = apr_sockaddr_ip_get(&ip, sa);
+    APR_ASSERT_SUCCESS(tc, "get IP address", rv);
+    ABTS_STR_EQUAL(tc, exp_ip, ip);
+
+    /* What APR makes of the address can be parsed again */
+    rv = apr_sockaddr_parse(&sa2, ip, APR_UNSPEC, port, APR_SOCKADDR_ZONE, p);
+    APR_ASSERT_SUCCESS(tc, ip, rv);
+    if (rv == APR_SUCCESS) {
+        ABTS_INT_NEQUAL(tc, 0, apr_sockaddr_equal(sa, sa2));
+    }
+}
+
+static void check_parse_fails(abts_case *tc, const char *addr,
+                              apr_int32_t family, apr_int32_t flags,
+                              apr_status_t expected)
+{
+    apr_sockaddr_t dummy, *sa = &dummy;
+    apr_status_t rv;
+
+    rv = apr_sockaddr_parse(&sa, addr, family, 80, flags, p);
+    ABTS_ASSERT(tc, apr_psprintf(p, "'%s' with family %d, flags %d: got %d, "
+                                 "expected %d", addr ? addr : "(null)",
+                                 (int)family, (int)flags, rv, expected),
+                rv == expected);
+    ABTS_PTR_EQUAL(tc, NULL, sa);
+}
+
+static void test_addr_parse(abts_case *tc, void *data)
+{
+    /* Never valid, whatever the family and flags */
+    static const char *const invalid[] = {
+        "", " ", "localhost", "example.com", "/x", "80", "*",
+        "203.0.113", "203.0.113.", "203.0.113.7.1", "203.0.113.256",
+        "203.0.113.7 ", " 203.0.113.7", "203.0.113.7:80", "203.0.113.7/32",
+        "0x7f.0.0.1", "010.0.0.1", "127.0.0.01", "127.0.00.1",
+        "[", "]", "[]", "[203.0.113.7]", "203.0.113.7%1", "%1", "%",
+        ":", ":::", "::1::", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9",
+        "12345::", "00001::", "::g", "::1 ", "::1/128",
+        "1:2:3:4:5:6:7:8:", "1::2:", ":1::2", "1:2:3:4::5:6:7:8",
+        "1:2:3:4:5:6::1.2.3.4", "::ffff:1.2.3", "::ffff:01.2.3.4",
+        "[::1", "::1]", "[[::1]]", "[::1]:80", "[::1] ", "[::1]%1",
+        "::1%", "::1%1", "fe80::1%", "[fe80::1%]", "::ffff:1.2.3.4%1",
+    };
+    char longaddr[1024];
+    apr_size_t i;
+
+    check_parse(tc, "127.0.0.1", APR_UNSPEC, 80, 0, APR_INET, "127.0.0.1");
+    check_parse(tc, "127.0.0.1", APR_INET, 0, 0, APR_INET, "127.0.0.1");
+    check_parse(tc, "0.0.0.0", APR_INET, 65535, 0, APR_INET, "0.0.0.0");
+    check_parse(tc, "255.255.255.255", APR_UNSPEC, 80,
+                APR_SOCKADDR_NO_BRACKETS | APR_SOCKADDR_UNMAP_V4
+                | APR_SOCKADDR_ZONE, APR_INET, "255.255.255.255");
+
+    for (i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        check_parse_fails(tc, invalid[i], APR_UNSPEC, 0, APR_EBADIP);
+        check_parse_fails(tc, invalid[i], APR_INET, 0, APR_EBADIP);
+#if APR_HAVE_IPV6
+        check_parse_fails(tc, invalid[i], APR_INET6, 0, APR_EBADIP);
+        /* apr_sockaddr_zone_set() is not implemented everywhere */
+        if (strncmp(invalid[i], "::1%1", 5) != 0) {
+            check_parse_fails(tc, invalid[i], APR_UNSPEC,
+                              APR_SOCKADDR_UNMAP_V4 | APR_SOCKADDR_ZONE,
+                              APR_EBADIP);
+        }
+#endif
+    }
+
+    memset(longaddr, '1', sizeof(longaddr) - 1);
+    longaddr[sizeof(longaddr) - 1] = '\0';
+    check_parse_fails(tc, longaddr, APR_UNSPEC, 0, APR_EBADIP);
+
+    check_parse_fails(tc, NULL, APR_UNSPEC, 0, APR_EINVAL);
+#if APR_HAVE_SOCKADDR_UN
+    {
+        apr_sockaddr_t *sa, *sa2;
+        apr_status_t rv;
+
+        rv = apr_sockaddr_parse(&sa, "/x", APR_UNIX, 80, 0, p);
+        APR_ASSERT_SUCCESS(tc, "parse AF_UNIX path", rv);
+        rv = apr_sockaddr_info_get(&sa2, "/x", APR_UNIX, 80, 0, p);
+        APR_ASSERT_SUCCESS(tc, "get AF_UNIX address", rv);
+        ABTS_INT_EQUAL(tc, APR_UNIX, sa->family);
+        ABTS_STR_EQUAL(tc, "/x", sa->hostname);
+        ABTS_STR_EQUAL(tc, "/x", sa->sa.unx.sun_path);
+        ABTS_INT_EQUAL(tc, sa2->salen, sa->salen);
+        ABTS_INT_NEQUAL(tc, 0, apr_sockaddr_equal(sa, sa2));
+
+        check_parse_fails(tc, "127.0.0.1", APR_UNIX, 0, APR_EINVAL);
+        check_parse_fails(tc, "", APR_UNIX, 0, APR_EINVAL);
+        check_parse_fails(tc, "run/x.sock", APR_UNIX, 0, APR_EINVAL);
+        check_parse_fails(tc, NULL, APR_UNIX, 0, APR_EINVAL);
+        check_parse_fails(tc, "/x", APR_UNIX, APR_SOCKADDR_UNMAP_V4,
+                          APR_EINVAL);
+        check_parse_fails(tc, apr_pstrcat(p, "/", longaddr, NULL), APR_UNIX,
+                          0, APR_ENAMETOOLONG);
+    }
+#else
+    check_parse_fails(tc, "/x", APR_UNIX, 0, APR_ENOTIMPL);
+#endif
+    check_parse_fails(tc, "127.0.0.1", -1, 0, APR_EINVAL);
+    check_parse_fails(tc, "127.0.0.1", APR_UNSPEC, APR_IPV4_ADDR_OK,
+                      APR_EINVAL);
+    check_parse_fails(tc, "127.0.0.1", APR_UNSPEC, 0x1000, APR_EINVAL);
+    check_parse_fails(tc, "127.0.0.1", APR_INET, APR_SOCKADDR_UNMAP_V4,
+                      APR_EINVAL);
+
+#if APR_HAVE_IPV6
+    check_parse(tc, "::1", APR_UNSPEC, 80, 0, APR_INET6, "::1");
+    check_parse(tc, "::", APR_INET6, 0, 0, APR_INET6, "::");
+    check_parse(tc, "[::1]", APR_UNSPEC, 80, 0, APR_INET6, "::1");
+    check_parse(tc, "[2001:DB8::7]", APR_INET6, 80, 0, APR_INET6,
+                "2001:db8::7");
+    check_parse(tc, "2001:0db8:0:0:0:0:0:0007", APR_UNSPEC, 80,
+                APR_SOCKADDR_NO_BRACKETS, APR_INET6, "2001:db8::7");
+    check_parse(tc, "1:2:3:4:5:6:7:8", APR_UNSPEC, 80, 0, APR_INET6,
+                "1:2:3:4:5:6:7:8");
+    check_parse(tc, "1:2:3:4:5:6:1.2.3.4", APR_UNSPEC, 80, 0, APR_INET6,
+                "1:2:3:4:5:6:102:304");
+
+    check_parse_fails(tc, "[::1]", APR_UNSPEC, APR_SOCKADDR_NO_BRACKETS,
+                      APR_EBADIP);
+    check_parse_fails(tc, "[::1]", APR_INET, 0, APR_EBADIP);
+    check_parse_fails(tc, "::1", APR_INET, 0, APR_EBADIP);
+    check_parse_fails(tc, "127.0.0.1", APR_INET6, 0, APR_EBADIP);
+    check_parse_fails(tc, "::1", APR_INET6, APR_SOCKADDR_UNMAP_V4,
+                      APR_EINVAL);
+
+    /* apr_sockaddr_ip_get() drops the "::ffff:" in either case */
+    check_parse(tc, "::ffff:203.0.113.7", APR_UNSPEC, 80, 0, APR_INET6,
+                "203.0.113.7");
+    check_parse(tc, "::ffff:203.0.113.7", APR_UNSPEC, 80,
+                APR_SOCKADDR_UNMAP_V4, APR_INET, "203.0.113.7");
+    check_parse(tc, "[::ffff:cb00:7107]", APR_UNSPEC, 80,
+                APR_SOCKADDR_UNMAP_V4, APR_INET, "203.0.113.7");
+    check_parse(tc, "::1", APR_UNSPEC, 80, APR_SOCKADDR_UNMAP_V4, APR_INET6,
+                "::1");
+
+    check_parse_fails(tc, "fe80::1%1", APR_UNSPEC, 0, APR_EBADIP);
+    check_parse(tc, "fe80::1", APR_UNSPEC, 80, APR_SOCKADDR_ZONE, APR_INET6,
+                "fe80::1");
+#else
+    check_parse_fails(tc, "::1", APR_UNSPEC, 0, APR_EBADIP);
+    check_parse_fails(tc, "[::1]", APR_UNSPEC, 0, APR_EBADIP);
+#endif
+}
+
 static void test_addr_copy(abts_case *tc, void *data)
 {
     apr_status_t rv;
@@ -940,6 +1123,47 @@ static void test_zone(abts_case *tc, void *data)
         ABTS_INT_NEQUAL(tc, 0, apr_sockaddr_equal(sa2, sa2));
         ABTS_INT_NEQUAL(tc, 0, apr_sockaddr_equal(sa2, sa));
 
+        /* The same address and zone, parsed from a string */
+        check_parse(tc, TEST_ZONE_FULLADDR, APR_UNSPEC, 8080,
+                    APR_SOCKADDR_ZONE, APR_INET6, TEST_ZONE_FULLADDR);
+        check_parse(tc, "[" TEST_ZONE_FULLADDR "]", APR_INET6, 8080,
+                    APR_SOCKADDR_ZONE, APR_INET6, TEST_ZONE_FULLADDR);
+        check_parse(tc, apr_psprintf(p, TEST_ZONE_ADDR "%%%u", id),
+                    APR_UNSPEC, 8080, APR_SOCKADDR_ZONE, APR_INET6,
+                    TEST_ZONE_FULLADDR);
+        check_parse_fails(tc, TEST_ZONE_FULLADDR, APR_UNSPEC, 0, APR_EBADIP);
+        check_parse_fails(tc, "::1%" TEST_ZONE_NAME, APR_UNSPEC,
+                          APR_SOCKADDR_ZONE, APR_EBADIP);
+        {
+            static const char *const bad[] = {
+                "%", "%0", "%01", "%+1", "%-1", "% 1", "%\t1", "%1 ",
+                "%2147483648", "%no-such-zone", "%%" TEST_ZONE_NAME,
+                "%" TEST_ZONE_NAME "%1",
+                "%25" TEST_ZONE_NAME, /* not decoded as in a URI */
+            };
+            char longzone[400];
+            int i;
+
+            for (i = 0; i < (int)(sizeof(bad) / sizeof(bad[0])); i++) {
+                check_parse_fails(tc, apr_pstrcat(p, TEST_ZONE_ADDR, bad[i],
+                                                  NULL),
+                                  APR_UNSPEC, APR_SOCKADDR_ZONE, APR_EBADIP);
+            }
+
+            /* Around the size of the buffer apr_sockaddr_parse() uses */
+            for (i = 315; i < 325; i++) {
+                memset(longzone, 'x', sizeof(longzone));
+                memcpy(longzone, TEST_ZONE_ADDR "%",
+                       strlen(TEST_ZONE_ADDR "%"));
+                longzone[i] = '\0';
+                check_parse_fails(tc, longzone, APR_UNSPEC,
+                                  APR_SOCKADDR_ZONE, APR_EBADIP);
+                check_parse_fails(tc, apr_pstrcat(p, "[", longzone, "]",
+                                                  NULL),
+                                  APR_UNSPEC, APR_SOCKADDR_ZONE, APR_EBADIP);
+            }
+        }
+
         /* Should not match against copy without zone set. */
         rv = apr_sockaddr_info_get(&sa2, TEST_ZONE_ADDR, APR_INET6, 8080, 0, p);
         APR_ASSERT_SUCCESS(tc, "Problem generating sockaddr", rv);
@@ -1358,6 +1582,7 @@ abts_suite *testsock(abts_suite *suite)
     suite = ADD_SUITE(suite)
     socket_name = IPV4_SOCKET_NAME;
     abts_run_test(suite, test_addr_info, NULL);
+    abts_run_test(suite, test_addr_parse, NULL);
     abts_run_test(suite, test_addr_copy, NULL);
     abts_run_test(suite, test_addr_unix_path, NULL);
     abts_run_test(suite, test_serv_by_name, NULL);

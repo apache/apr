@@ -129,6 +129,10 @@ typedef enum {
 #define APR_IPV4_ADDR_OK  0x01  /**< @see apr_sockaddr_info_get() */
 #define APR_IPV6_ADDR_OK  0x02  /**< @see apr_sockaddr_info_get() */
 
+#define APR_SOCKADDR_NO_BRACKETS 0x04  /**< @see apr_sockaddr_parse() */
+#define APR_SOCKADDR_UNMAP_V4    0x08  /**< @see apr_sockaddr_parse() */
+#define APR_SOCKADDR_ZONE        0x10  /**< @see apr_sockaddr_parse() */
+
 #if (!APR_HAVE_IN_ADDR)
 /**
  * We need to make sure we always have an in_addr type, so APR will just
@@ -466,6 +470,9 @@ APR_DECLARE(apr_status_t) apr_socket_atreadeof(apr_socket_t *sock,
  *         anything else fails with APR_EINVAL.
  * @remark An AF_UNIX path longer than the system allows fails with
  *         APR_ENAMETOOLONG.
+ * @remark This may send a DNS query, even for a numeric address on some
+ *         systems; use apr_sockaddr_parse() if only a numeric address is
+ *         expected.
  */
 APR_DECLARE(apr_status_t) apr_sockaddr_info_get(apr_sockaddr_t **sa,
                                           const char *hostname,
@@ -473,6 +480,56 @@ APR_DECLARE(apr_status_t) apr_sockaddr_info_get(apr_sockaddr_t **sa,
                                           apr_port_t port,
                                           apr_int32_t flags,
                                           apr_pool_t *p);
+
+/**
+ * Create apr_sockaddr_t from a numeric IP address string or an AF_UNIX
+ * path, without ever using the resolver.
+ * @param sa The new apr_sockaddr_t, or NULL on failure.
+ * @param addr The numeric address string: an IPv4 address in dotted-quad
+ *             form ("192.0.2.1"), or an IPv6 address with or without
+ *             brackets ("2001:db8::1", "[2001:db8::1]").  With APR_UNIX,
+ *             an absolute path, as for apr_sockaddr_info_get().
+ * @param family The address family to accept: APR_INET, APR_INET6,
+ *               APR_UNIX, or APR_UNSPEC for either APR_INET or APR_INET6.
+ * @param port The port number; ignored if family is APR_UNIX.
+ * @param flags Zero, or any of these combined:
+ * <PRE>
+ *       APR_SOCKADDR_NO_BRACKETS  don't accept an IPv6 address in brackets
+ *       APR_SOCKADDR_UNMAP_V4     convert an IPv4-mapped IPv6 address
+ *                                 ("::ffff:192.0.2.1") to an APR_INET
+ *                                 address; only valid if family is
+ *                                 APR_UNSPEC
+ *       APR_SOCKADDR_ZONE         accept a zone for an IPv6 link-local
+ *                                 address ("fe80::1%eth0", "fe80::1%3"), set
+ *                                 as by apr_sockaddr_zone_set()
+ * </PRE>
+ * @param p The pool for the apr_sockaddr_t and associated storage, from
+ *          which nothing is allocated on failure.
+ * @return APR_EBADIP if addr is not a valid IP address of the given family,
+ *         or its zone is not valid or not known; APR_EINVAL if addr is NULL,
+ *         or family or flags are invalid; APR_ENOTIMPL for a zone or for
+ *         APR_UNIX where not supported; or another error from the system
+ *         when looking up a zone.  With APR_UNIX, APR_EINVAL if addr is not
+ *         an absolute path, or APR_ENAMETOOLONG if it is too long.
+ * @remark Unlike with apr_sockaddr_info_get(), a path is not accepted with
+ *         APR_UNSPEC, so that an untrusted string can only give an IP
+ *         address.
+ * @remark Host names, a port after the address, and shortened IPv4
+ *         addresses ("192.0.2") or ones with leading zeros ("192.0.02.1")
+ *         are not accepted.
+ * @remark The hostname in the apr_sockaddr_t is set to addr, without any
+ *         brackets.
+ * @remark With APR_SOCKADDR_ZONE, the strings produced by
+ *         apr_sockaddr_ip_get() for IP addresses are accepted.
+ * @remark The "%25" which delimits a zone in a URI is not decoded, since
+ *         "fe80::1%25" is also a valid address with the numeric zone 25.
+ */
+APR_DECLARE(apr_status_t) apr_sockaddr_parse(apr_sockaddr_t **sa,
+                                             const char *addr,
+                                             apr_int32_t family,
+                                             apr_port_t port,
+                                             apr_int32_t flags,
+                                             apr_pool_t *p);
 
 /**
  * Copy apr_sockaddr_t src to dst on pool p.
