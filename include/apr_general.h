@@ -128,6 +128,7 @@ typedef enum { APR_WAIT_READ, APR_WAIT_WRITE } apr_wait_type_t;
  * @param errstring A string literal, the message for the compilers that
  *                  show it
  * @remark Used as a declaration: APR_STATIC_ASSERT(predicate, "message");
+ * @since New in 1.8.0.
  */
 #if defined(__cplusplus) && (__cplusplus >= 201103L || \
                              (defined(_MSC_VER) && _MSC_VER >= 1600))

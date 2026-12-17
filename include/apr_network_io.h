@@ -115,6 +115,7 @@ extern "C" {
                                       * AF_UNIX socket when it is closed
                                       * (e.g. a listener whose path another
                                       * process keeps using)
+                                      * @since New in 1.8.0.
                                       */
 
 /** @} */
@@ -352,6 +353,7 @@ APR_DECLARE(apr_status_t) apr_socket_create(apr_socket_t **new_sock,
  * @remark The sockets are blocking and not inherited by child processes.
  *         Each can be closed with apr_socket_close(), else it is closed
  *         when the pool is cleared or destroyed.
+ * @since New in 1.8.0.
  */
 APR_DECLARE(apr_status_t) apr_socket_pair_create(apr_socket_t **sock1,
                                                  apr_socket_t **sock2,
