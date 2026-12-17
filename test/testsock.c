@@ -1696,6 +1696,45 @@ static void test_unix_shorter_path_peer(abts_case *tc, void *data)
     }
     APR_ASSERT_SUCCESS(tc, "receiver's close", apr_socket_close(rs));
 }
+
+/* A listener adopted by its descriptor, whose family APR doesn't know until
+ * it asks the system, gives its accepted sockets AF_UNIX addresses
+ */
+static void test_unix_os_sock_put(abts_case *tc, void *data)
+{
+    const char *name = apr_pstrcat(p, socket_name, "-put", NULL);
+    apr_socket_t *ls, *put = NULL, *cs, *as;
+    apr_sockaddr_t *sa, *la;
+    apr_os_sock_t fd;
+    apr_status_t rv;
+
+    apr_file_remove(name, p);
+    rv = apr_sockaddr_info_get(&sa, name, APR_UNIX, 0, 0, p);
+    APR_ASSERT_SUCCESS(tc, "AF_UNIX address", rv);
+    rv = apr_socket_create(&ls, APR_UNIX, SOCK_STREAM, 0, p);
+    APR_ASSERT_SUCCESS(tc, "listener", rv);
+    APR_ASSERT_SUCCESS(tc, "bind", apr_socket_bind(ls, sa));
+    APR_ASSERT_SUCCESS(tc, "listen", apr_socket_listen(ls, 1));
+    apr_os_sock_get(&fd, ls);
+    APR_ASSERT_SUCCESS(tc, "adopt", apr_os_sock_put(&put, &fd, p));
+    rv = apr_socket_addr_get(&la, APR_LOCAL, put);
+    APR_ASSERT_SUCCESS(tc, "adopted listener's address", rv);
+    ABTS_INT_EQUAL(tc, APR_UNIX, la->family);
+
+    rv = apr_socket_create(&cs, APR_UNIX, SOCK_STREAM, 0, p);
+    APR_ASSERT_SUCCESS(tc, "client", rv);
+    APR_ASSERT_SUCCESS(tc, "connect", apr_socket_connect(cs, sa));
+    APR_ASSERT_SUCCESS(tc, "accept", apr_socket_accept(&as, put, p));
+    rv = apr_socket_addr_get(&la, APR_LOCAL, as);
+    APR_ASSERT_SUCCESS(tc, "accepted socket's address", rv);
+    ABTS_INT_EQUAL(tc, APR_UNIX, la->family);
+    ABTS_INT_EQUAL(tc, AF_UNIX, la->sa.unx.sun_family);
+    ABTS_STR_EQUAL(tc, name, la->sa.unx.sun_path);
+
+    apr_socket_close(as);
+    apr_socket_close(cs);
+    apr_socket_close(ls);
+}
 #endif
 
 abts_suite *testsock(abts_suite *suite)
@@ -1745,6 +1784,7 @@ abts_suite *testsock(abts_suite *suite)
         abts_run_test(suite, test_unix_unnamed_bound, NULL);
         abts_run_test(suite, test_unix_full_path_peer, NULL);
         abts_run_test(suite, test_unix_shorter_path_peer, NULL);
+        abts_run_test(suite, test_unix_os_sock_put, NULL);
     }
     else {
         abts_run_test(suite, unix_sockets_not_impl, NULL);
