@@ -33,7 +33,14 @@
 #define SOMAXCONN_HINT(b) (-(b))
 #endif
 
-static const char generic_inaddr_any[16] = {0}; /* big enough for IPv4 or IPv6 */
+#if APR_HAVE_SOCKADDR_UN
+#define GENERIC_INADDR_ANY_LEN  sizeof(struct sockaddr_un)
+#else
+#define GENERIC_INADDR_ANY_LEN  16
+#endif
+
+/* big enough for IPv4, IPv6 and UNIX */
+static const char generic_inaddr_any[GENERIC_INADDR_ANY_LEN] = {0};
 
 static apr_status_t socket_cleanup(void *sock)
 {
@@ -44,6 +51,14 @@ static apr_status_t socket_cleanup(void *sock)
             return apr_get_netos_error();
         }
         thesocket->socketdes = INVALID_SOCKET;
+#if APR_HAVE_SOCKADDR_UN
+        if (thesocket->bound && thesocket->local_addr->family == APR_UNIX
+            && thesocket->local_addr->sa.unx.sun_path[0] != '\0') {
+            /* The socket's file, as Unix removes it */
+            apr_file_remove(thesocket->local_addr->sa.unx.sun_path,
+                            thesocket->pool);
+        }
+#endif
     }
 #if APR_HAS_SENDFILE
     if (thesocket->overlapped) {
@@ -96,6 +111,7 @@ APR_DECLARE(apr_status_t) apr_socket_create(apr_socket_t **new, int family,
                                             int type, int protocol,
                                             apr_pool_t *cont)
 {
+    int oprotocol = protocol;
 #if APR_HAVE_IPV6
     int downgrade = (family == AF_UNSPEC);
 #endif
@@ -107,6 +123,11 @@ APR_DECLARE(apr_status_t) apr_socket_create(apr_socket_t **new, int family,
         family = AF_INET;
 #endif
     }
+#if APR_HAVE_SOCKADDR_UN
+    if (family == APR_UNIX) {
+        protocol = 0;
+    }
+#endif
 
     alloc_socket(new, cont);
 
@@ -164,7 +185,7 @@ APR_DECLARE(apr_status_t) apr_socket_create(apr_socket_t **new, int family,
 
 #endif /* def WIN32 */
 
-    set_socket_vars(*new, family, type, protocol);
+    set_socket_vars(*new, family, type, oprotocol);
 
     (*new)->timeout = -1;
     (*new)->disconnected = 0;
@@ -223,6 +244,13 @@ APR_DECLARE(apr_status_t) apr_socket_bind(apr_socket_t *sock,
     else {
         /* The socket's own copy, the caller's may not live as long */
         apr__sockaddr_copy_from(sock->local_addr, sa);
+#if APR_HAVE_SOCKADDR_UN
+        if (sock->local_addr->family == APR_UNIX) {
+            sock->bound = 1;
+            sock->local_port_unknown = 1;
+        }
+        else
+#endif
         if (sock->local_addr->sa.sin.sin_port == 0) {
             sock->local_port_unknown = 1; /* ephemeral port */
         }
@@ -257,12 +285,9 @@ APR_DECLARE(apr_status_t) apr_socket_accept(apr_socket_t **new,
                                             apr_socket_t *sock, apr_pool_t *p)
 {
     SOCKET s;
-#if APR_HAVE_IPV6
+    /* Room for any address, AF_UNIX's included */
     struct sockaddr_storage sa;
-#else
-    struct sockaddr sa;
-#endif
-    int salen = sizeof(sock->remote_addr->sa);
+    int salen = sizeof(sa);
 
     /* Don't allocate the memory until after we call accept. This allows
        us to work with nonblocking sockets. */
@@ -290,6 +315,12 @@ APR_DECLARE(apr_status_t) apr_socket_accept(apr_socket_t **new,
      * which is not freed until the process goes down)
      */
     apr__sockaddr_copy_from((*new)->local_addr, sock->local_addr);
+#if APR_HAVE_SOCKADDR_UN
+    if (sock->local_addr->sa.sin.sin_family == AF_UNIX) {
+        apr__sockaddr_copy_from((*new)->remote_addr, sock->local_addr);
+    }
+    else
+#endif
     (*new)->remote_addr->port = ntohs((*new)->remote_addr->sa.sin.sin_port);
     if (sock->local_port_unknown) {
         /* not likely for a listening socket, but theoretically possible :) */
@@ -405,6 +436,18 @@ APR_DECLARE(apr_status_t) apr_socket_connect(apr_socket_t *sock,
         /* connect() got us an ephemeral port */
         sock->local_port_unknown = 1;
     }
+#if APR_HAVE_SOCKADDR_UN
+    if (sock->local_addr->sa.sin.sin_family == AF_UNIX) {
+        /* Assign connect address as local (the socket's own copy), as a
+         * stand-in for an unbound socket's unnamed address; a bound one
+         * has its own path
+         */
+        if (!sock->bound) {
+            apr__sockaddr_copy_from(sock->local_addr, sa);
+        }
+    }
+    else
+#endif
     if (!memcmp(sock->local_addr->ipaddr_ptr,
                 generic_inaddr_any,
                 sock->local_addr->ipaddr_len)) {

@@ -34,6 +34,9 @@
 #if APR_HAVE_SYS_UN_H
 #include <sys/un.h>
 #endif
+#if defined(WIN32) && APR_HAVE_SOCKADDR_UN
+#include <afunix.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -423,6 +426,13 @@ APR_DECLARE(apr_status_t) apr_socket_atreadeof(apr_socket_t *sock,
  *                                 with APR_IPV4_ADDR_OK
  * </PRE>
  * @param p The pool for the apr_sockaddr_t and associated storage.
+ * @remark With APR_UNSPEC, an absolute path is taken for an AF_UNIX
+ *         address: from the root ("/x"), and on Windows also from a drive
+ *         ("C:\x", "C:/x") or the root with either separator ("\x"), but
+ *         never a UNC path there ("\\server\share", with either separator),
+ *         which would make APR connect through SMB to the server named (e.g.
+ *         from an untrusted URL).  For the same reason, avoid UNC paths for
+ *         AF_UNIX sockets.
  * @remark An AF_UNIX path longer than the system allows fails with
  *         APR_ENAMETOOLONG.
  */

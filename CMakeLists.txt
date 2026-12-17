@@ -90,6 +90,26 @@ STRING(REGEX REPLACE ".*#define APR_MAJOR_VERSION[ \t]+([0-9]+).*" "\\1" APR_MAJ
 STRING(REGEX REPLACE ".*#define APR_MINOR_VERSION[ \t]+([0-9]+).*" "\\1" APR_MINOR_VERSION ${VERSION_STRINGS})
 STRING(REGEX REPLACE ".*#define APR_PATCH_VERSION[ \t]+([0-9]+).*" "\\1" APR_PATCH_VERSION ${VERSION_STRINGS})
 
+# struct sockaddr_storage, for apr_sockaddr_t's union (as configure does)
+INCLUDE(CheckTypeSize)
+SET(CMAKE_EXTRA_INCLUDE_FILES winsock2.h)
+CHECK_TYPE_SIZE("struct sockaddr_storage" SIZEOF_SOCKADDR_STORAGE)
+UNSET(CMAKE_EXTRA_INCLUDE_FILES)
+IF(HAVE_SIZEOF_SOCKADDR_STORAGE)
+  SET(apr_have_sa_storage_10 1)
+ELSE()
+  SET(apr_have_sa_storage_10 0)
+ENDIF()
+
+# AF_UNIX addresses (Windows 10 1803 and later), with the SDK's afunix.h
+INCLUDE(CheckIncludeFiles)
+CHECK_INCLUDE_FILES("winsock2.h;afunix.h" HAVE_AFUNIX_H)
+IF(HAVE_AFUNIX_H)
+  SET(apr_have_sockaddr_un_10 1)
+ELSE()
+  SET(apr_have_sockaddr_un_10 0)
+ENDIF()
+
 CONFIGURE_FILE(include/apr.hwc
                ${PROJECT_BINARY_DIR}/apr.h)
 

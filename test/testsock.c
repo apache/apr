@@ -38,7 +38,7 @@ static apr_status_t launch_child(abts_case *tc, apr_proc_t *proc,
                                  const char *arg1, apr_pool_t *p)
 {
     apr_procattr_t *procattr;
-    const char *args[5];
+    const char *args[6];
     apr_status_t rv;
 
     rv = apr_procattr_create(&procattr, p);
@@ -58,7 +58,8 @@ static apr_status_t launch_child(abts_case *tc, apr_proc_t *proc,
     args[1] = arg1;
     args[2] = socket_name;
     args[3] = apr_itoa(p, socket_port);
-    args[4] = NULL;
+    args[4] = socket_type == APR_UNIX ? "unix" : NULL;
+    args[5] = NULL;
     rv = apr_proc_create(proc, TESTBINPATH "sockchild" EXTENSION, args, NULL,
                          procattr, p);
     APR_ASSERT_SUCCESS(tc, "Couldn't launch program", rv);
@@ -101,6 +102,45 @@ static void test_addr_info(abts_case *tc, void *data)
     ABTS_STR_EQUAL(tc, "127.0.0.1", sa->hostname);
     ABTS_INT_EQUAL(tc, 0, sa->port);
     ABTS_INT_EQUAL(tc, 0, ntohs(sa->sa.sin.sin_port));
+}
+
+/* Which host names apr_sockaddr_info_get() takes for AF_UNIX paths with
+ * APR_UNSPEC: absolute ones, never UNC ones on Windows
+ */
+static void test_addr_unix_path(abts_case *tc, void *data)
+{
+#if APR_HAVE_SOCKADDR_UN
+    static const char *const paths[] = {
+        "/x",
+#ifdef WIN32
+        "\\x", "C:\\x", "c:/x",
+#endif
+    };
+    static const char *const others[] = {
+        "a:b::1", "localhost",
+#ifdef WIN32
+        "\\\\server\\share", "//server/share", "/\\server/share",
+        "\\/server\\share", "\\\\?\\C:\\x", "\\\\.\\pipe\\x", "C:x",
+#endif
+    };
+    apr_sockaddr_t *sa;
+    apr_status_t rv;
+    int i;
+
+    for (i = 0; i < (int)(sizeof(paths) / sizeof(paths[0])); i++) {
+        rv = apr_sockaddr_info_get(&sa, paths[i], APR_UNSPEC, 0, 0, p);
+        APR_ASSERT_SUCCESS(tc, paths[i], rv);
+        if (rv == APR_SUCCESS) {
+            ABTS_INT_EQUAL(tc, APR_UNIX, sa->family);
+        }
+    }
+    for (i = 0; i < (int)(sizeof(others) / sizeof(others[0])); i++) {
+        rv = apr_sockaddr_info_get(&sa, others[i], APR_UNSPEC, 0, 0, p);
+        ABTS_ASSERT(tc, others[i], rv != APR_SUCCESS || sa->family != APR_UNIX);
+    }
+#else
+    ABTS_NOT_IMPL(tc, "AF_UNIX addresses");
+#endif
 }
 
 static void test_addr_copy(abts_case *tc, void *data)
@@ -946,6 +986,41 @@ static void test_addr_own_copy(abts_case *tc, void *data)
 }
 
 #if APR_HAVE_SOCKADDR_UN
+/* Windows has AF_UNIX sockets from Windows 10 1803 */
+static int unix_sockets_supported(void)
+{
+    apr_socket_t *sock;
+
+    if (apr_socket_create(&sock, APR_UNIX, SOCK_STREAM, 0, p) != APR_SUCCESS) {
+        return 0;
+    }
+    apr_socket_close(sock);
+    return 1;
+}
+
+static void unix_sockets_not_impl(abts_case *tc, void *data)
+{
+    ABTS_NOT_IMPL(tc, "AF_UNIX sockets");
+}
+
+/* An absolute path, in the temporary directory on Windows */
+static char *unix_socket_name(void)
+{
+#ifdef WIN32
+    const char *dir;
+    char *name;
+
+    if (apr_temp_dir_get(&dir, p) == APR_SUCCESS
+        && apr_filepath_merge(&name, dir, "apr-socket", APR_FILEPATH_NATIVE,
+                              p) == APR_SUCCESS) {
+        return name;
+    }
+#endif
+    return UNIX_SOCKET_NAME;
+}
+#endif
+
+#if APR_HAVE_SOCKADDR_UN
 /* A path too long for sun_path is refused, not truncated into another */
 static void test_unix_path_too_long(abts_case *tc, void *data)
 {
@@ -1108,6 +1183,7 @@ abts_suite *testsock(abts_suite *suite)
     socket_name = IPV4_SOCKET_NAME;
     abts_run_test(suite, test_addr_info, NULL);
     abts_run_test(suite, test_addr_copy, NULL);
+    abts_run_test(suite, test_addr_unix_path, NULL);
     abts_run_test(suite, test_serv_by_name, NULL);
     abts_run_test(suite, test_create_bind_listen, NULL);
     abts_run_test(suite, test_send, NULL);
@@ -1127,18 +1203,25 @@ abts_suite *testsock(abts_suite *suite)
     abts_run_test(suite, test_zone, NULL);
 
 #if APR_HAVE_SOCKADDR_UN
-    socket_name = UNIX_SOCKET_NAME;
-    socket_type = APR_UNIX;
-    abts_run_test(suite, test_create_bind_listen, NULL);
-    abts_run_test(suite, test_send, NULL);
-    abts_run_test(suite, test_recv, NULL);
-    abts_run_test(suite, test_timeout, NULL);
-    abts_run_test(suite, test_wait, NULL);
-    abts_run_test(suite, test_addr_own_copy, NULL);
-    abts_run_test(suite, test_unix_bound_client, NULL);
-    abts_run_test(suite, test_unix_path_too_long, NULL);
-    abts_run_test(suite, test_unix_unnamed_bound, NULL);
-    abts_run_test(suite, test_unix_full_path_peer, NULL);
+    if (unix_sockets_supported()) {
+        socket_name = unix_socket_name();
+        socket_type = APR_UNIX;
+        /* in case AF_UNIX socket exists from a previous run: */
+        apr_file_remove(socket_name, p);
+        abts_run_test(suite, test_create_bind_listen, NULL);
+        abts_run_test(suite, test_send, NULL);
+        abts_run_test(suite, test_recv, NULL);
+        abts_run_test(suite, test_timeout, NULL);
+        abts_run_test(suite, test_wait, NULL);
+        abts_run_test(suite, test_addr_own_copy, NULL);
+        abts_run_test(suite, test_unix_bound_client, NULL);
+        abts_run_test(suite, test_unix_path_too_long, NULL);
+        abts_run_test(suite, test_unix_unnamed_bound, NULL);
+        abts_run_test(suite, test_unix_full_path_peer, NULL);
+    }
+    else {
+        abts_run_test(suite, unix_sockets_not_impl, NULL);
+    }
 #endif
     return suite;
 }

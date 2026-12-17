@@ -359,13 +359,21 @@ extern "C" {
 #define APR_HAVE_INET_ADDR      1
 #define APR_HAVE_INET_NETWORK   0
 #define APR_HAVE_IPV6           1
+/* AF_UNIX addresses (Windows 10 1803 and later), with the SDK's afunix.h */
+#if defined(__has_include)
+#if __has_include(<afunix.h>)
+#define APR_HAVE_SOCKADDR_UN    1
+#endif
+#endif
+#ifndef APR_HAVE_SOCKADDR_UN
 #define APR_HAVE_SOCKADDR_UN    0
+#endif
 #define APR_HAVE_MEMMOVE        1
 #define APR_HAVE_SETRLIMIT      0
 #define APR_HAVE_SIGACTION      0
 #define APR_HAVE_SIGSUSPEND     0
 #define APR_HAVE_SIGWAIT        0
-#define APR_HAVE_SA_STORAGE     0
+#define APR_HAVE_SA_STORAGE     1
 #define APR_HAVE_STRCASECMP     0
 #define APR_HAVE_STRDUP         1
 #define APR_HAVE_STRNCASECMP    0
