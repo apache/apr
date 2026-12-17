@@ -751,6 +751,75 @@ static void test_mmap_small(abts_case *tc, void *data)
     }
 }
 
+/* A FILE bucket whose file is shared by threads (APR_FOPEN_XTHREAD) has the
+ * content of the file opened, whatever its size and offset, even if that
+ * file has been replaced since.
+ */
+static void test_xthread_replaced(abts_case *tc, void *data)
+{
+    static const char fname[] = "mmapfile.bin";
+    static const char fname2[] = "mmapfile2.bin";
+    static const struct {
+        apr_size_t flen;
+        apr_off_t offset;
+    } files[] = {
+        { 100, 0 }, { 10000, 0 }, { 10000, 100 }, { 100000, 0 }, { 100000, 100 }
+    };
+    int i;
+
+    for (i = 0; i < (int)(sizeof(files) / sizeof(files[0])); i++) {
+        apr_bucket_alloc_t *ba = apr_bucket_alloc_create(p);
+        apr_bucket_brigade *bb = apr_brigade_create(p, ba);
+        const apr_size_t flen = files[i].flen;
+        const apr_off_t offset = files[i].offset;
+        apr_file_t *f, *f2;
+        apr_bucket *e;
+        apr_size_t total = 0;
+        apr_status_t rv;
+
+        f = make_pattern_file(tc, fname, flen, APR_FOPEN_READ | APR_FOPEN_XTHREAD);
+        if (!f) {
+            return;
+        }
+        rv = apr_file_open(&f2, fname2, APR_FOPEN_WRITE | APR_FOPEN_CREATE
+                                        | APR_FOPEN_TRUNCATE,
+                           APR_FPROT_OS_DEFAULT, p);
+        APR_ASSERT_SUCCESS(tc, "create another file", rv);
+        apr_file_puts("another file", f2);
+        apr_file_close(f2);
+        rv = apr_file_rename(fname2, fname, p);
+        if (rv != APR_SUCCESS) {
+            apr_file_close(f);
+            apr_file_remove(fname, p);
+            apr_file_remove(fname2, p);
+            ABTS_NOT_IMPL(tc, "an open file can't be replaced here");
+            return;
+        }
+
+        apr_brigade_insert_file(bb, f, offset, flen - offset, p);
+        for (e = APR_BRIGADE_FIRST(bb); e != APR_BRIGADE_SENTINEL(bb);
+             e = APR_BUCKET_NEXT(e)) {
+            const char *buf;
+            apr_size_t len;
+
+            rv = apr_bucket_read(e, &buf, &len, APR_BLOCK_READ);
+            APR_ASSERT_SUCCESS(tc, "read file bucket", rv);
+            if (rv != APR_SUCCESS) {
+                break;
+            }
+            ABTS_ASSERT(tc, "content of the file opened",
+                        pattern_match(buf, len, offset + total));
+            total += len;
+        }
+        ABTS_SIZE_EQUAL(tc, flen - (apr_size_t)offset, total);
+
+        apr_brigade_destroy(bb);
+        apr_bucket_alloc_destroy(ba);
+        apr_file_close(f);
+        apr_file_remove(fname, p);
+    }
+}
+
 /* If the file cannot be mmap()ed, the FILE bucket must fall back to
  * reading the file.  The file is above APR_BUCKET_MMAP_THRESHOLD, so that
  * mapping it is attempted.
@@ -928,6 +997,7 @@ abts_suite *testbuckets(abts_suite *suite)
     abts_run_test(suite, test_mmap_unaligned, NULL);
     abts_run_test(suite, test_mmap_fail, NULL);
     abts_run_test(suite, test_mmap_small, NULL);
+    abts_run_test(suite, test_xthread_replaced, NULL);
 #endif
     abts_run_test(suite, test_partition, NULL);
     abts_run_test(suite, test_write_split, NULL);

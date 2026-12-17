@@ -53,6 +53,18 @@ static void file_bucket_destroy(void *data)
 #define APR_BUCKET_MMAP_THRESHOLD (64 * 1024)
 #endif
 
+/* Whether reading the file means reopening it by name, see
+ * file_bucket_read(): that may not be the same file anymore.
+ */
+static int file_read_reopens(const apr_bucket_file *a)
+{
+#if APR_HAS_THREADS && !APR_HAS_XTHREAD_FILES
+    return (apr_file_flags_get(a->fd) & APR_FOPEN_XTHREAD) != 0;
+#else
+    return 0;
+#endif
+}
+
 /* Whether a bucket of len bytes is worth mapping rather than reading: from
  * APR_BUCKET_MMAP_THRESHOLD bytes, and only if one read doesn't cover it.
  */
@@ -67,7 +79,8 @@ static int file_make_mmap(apr_bucket *e, apr_size_t filelength,
     apr_bucket_file *a = e->data;
     apr_mmap_t *mm;
 
-    if (!a->can_mmap || !file_mmap_worth(a, filelength)) {
+    if (!a->can_mmap
+        || (!file_mmap_worth(a, filelength) && !file_read_reopens(a))) {
         return 0;
     }
 
@@ -102,7 +115,8 @@ static apr_size_t file_align_length(apr_bucket_file *a, apr_size_t filelength,
 #ifdef _SC_PAGESIZE
     long psize;
 
-    if (!a->can_mmap || !file_mmap_worth(a, filelength)) {
+    if (!a->can_mmap || !file_mmap_worth(a, filelength)
+        || file_read_reopens(a)) {
         return 0;
     }
 
