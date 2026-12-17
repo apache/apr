@@ -1,6 +1,10 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_socket_addr_get, apr_socket_accept, apr_socket_recvfrom:
+     NUL-terminate the path of an AF_UNIX address filled in by the system,
+     to allow using it as a string.  [Yann Ylavic]
+
   *) apr_socket_connect: Don't take the connected path as the local
      address of an AF_UNIX socket bound to its own, whose close then
      removed the server's file rather than its own.  [Yann Ylavic]
