@@ -747,11 +747,12 @@ APR_DECLARE(apr_status_t) apr_sockaddr_info_copy(apr_sockaddr_t **dst,
 
     for (*dst = d = NULL, s = src; s; s = s->next) {
         if (!d) {
-            *dst = d = apr_pmemdup(p, s, sizeof *s);
+            *dst = d = apr_palloc(p, sizeof *d);
         }
         else {
-            d = d->next = apr_pmemdup(p, s, sizeof *s);
+            d = d->next = apr_palloc(p, sizeof *d);
         }
+        apr__sockaddr_assign(d, s);
         if (s->hostname) {
             if (s == src || s->hostname != src->hostname) {
                 d->hostname = apr_pstrdup(p, s->hostname);

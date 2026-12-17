@@ -63,6 +63,20 @@ static APR_INLINE void apr__sockaddr_unix_terminate(apr_sockaddr_t *sa)
 #endif
 }
 
+/* *dst = *src, without reading past src->salen: the apr_sockaddr_t of a caller
+ * built with APR 1.7 on Windows is smaller
+ */
+static APR_INLINE void apr__sockaddr_assign(apr_sockaddr_t *dst,
+                                            const apr_sockaddr_t *src)
+{
+    memcpy(dst, src, APR_OFFSETOF(apr_sockaddr_t, sa));
+    memset(&dst->sa, 0, sizeof(dst->sa));
+    /* salen may be more than there is room for (a long AF_UNIX path on macOS) */
+    memcpy(&dst->sa, &src->sa,
+           (apr_size_t)src->salen < sizeof(dst->sa) ? (apr_size_t)src->salen
+                                                    : sizeof(dst->sa));
+}
+
 /* dst, an address of a socket, takes a copy of src and then owns everything
  * it refers to: dst keeps its pool, gets no list and its own names.  A
  * socket's address is a single one (bound, connected to, or the listener's),
@@ -76,7 +90,7 @@ static APR_INLINE void apr__sockaddr_copy_from(apr_sockaddr_t *dst,
     char *servname = dst->servname;
 
     if (dst != src) {
-        *dst = *src;
+        apr__sockaddr_assign(dst, src);
     }
     dst->pool = pool;
     dst->next = NULL;
