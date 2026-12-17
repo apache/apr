@@ -27,6 +27,21 @@ jobs:
             config-private: >-
               HAVE_EPOLL HAVE_C_VARARRAYS HAVE_CALLOC HAVE_EXPAT_H HAVE_FLOCK HAVE_FORK
               HAVE_GAI_ADDRCONFIG HAVE_GAI_STRERROR GETSERVBYNAME_R_GLIBC2
+              HAVE_ATOMIC_BUILTINS HAVE__ATOMIC_BUILTINS
+              HAVE_ATOMIC_BUILTINS64 HAVE__ATOMIC_BUILTINS64
+              HAVE_CLOCK_BOOTTIME HAVE_CLOCK_MONOTONIC
+              HAVE_EPOLL_CREATE1 HAVE_EPOLL_PWAIT2
+              HAVE_DUP3 HAVE_PIPE2 HAVE_ACCEPT4 HAVE_SOCK_CLOEXEC
+              HAVE_PTHREAD_MUTEX_RECURSIVE HAVE_PTHREAD_MUTEX_ROBUST
+              HAVE_PTHREAD_PROCESS_SHARED HAVE_PTHREAD_RWLOCKS HAVE_PTHREAD_SETNAME_NP
+              HAVE_LOCK_EX HAVE_F_SETLK HAVE_SEM_UNDO USE_PROC_PTHREAD_SERIALIZE
+              HAVE_MAP_ANON HAVE_POLLIN WAITIO_USES_POLL DSO_USE_DLFCN
+              HAVE_EXPLICIT_BZERO HAVE_DECL_SYS_GETRANDOM HAVE_CODESET
+              HAVE_STRUCT_STAT_ST_BLOCKS HAVE_STRUCT_STAT_ST_ATIM_TV_NSEC
+              HAVE_STRUCT_STAT_ST_CTIM_TV_NSEC HAVE_STRUCT_STAT_ST_MTIM_TV_NSEC
+              HAVE_STRUCT_TM_TM_GMTOFF CRYPT_R_STRUCT_CRYPT_DATA
+              HAVE_GETADDRINFO HAVE_GETNAMEINFO NEGATIVE_EAI GETHOSTBYNAME_R_GLIBC2
+              HAVE_SOCKLEN_T HAVE_STRUCT_IPMREQ HAVE_TCP_CORK HAVE_TCP_NODELAY_WITH_CORK
           - name: Default (arm64)
             os: ubuntu-22.04-arm
             # Check default shm decision logic for Linux:
@@ -114,7 +129,7 @@ jobs:
       name: check for expected apr.h definitions ${{ matrix.config-output }}
       run: for var in ${{ matrix.config-output }}; do grep "^#define *${var} *1" include/apr.h; done
     - if: ${{ matrix.config-private != '' }}
-      name: check for expected apr_private.h definitions ${{ matrix.config-private }}
+      name: check for expected apr_private.h definitions
       run: for var in ${{ matrix.config-private }}; do grep "^#define *${var} *1" include/arch/unix/apr_private.h; done
     - name: make
       run: make $MARGS
