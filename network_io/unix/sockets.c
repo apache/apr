@@ -194,6 +194,8 @@ apr_status_t apr_socket_accept(apr_socket_t **new, apr_socket_t *sock,
     int s;
     apr_sockaddr_t sa;
 
+    /* An unnamed AF_UNIX peer has no path set */
+    memset(&sa.sa, 0, sizeof(sa.sa));
     sa.salen = sizeof(sa.sa);
 
 #ifdef HAVE_ACCEPT4

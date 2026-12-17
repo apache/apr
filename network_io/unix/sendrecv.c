@@ -16,6 +16,7 @@
 
 #include "apr_arch_networkio.h"
 #include "apr_support.h"
+#include "apr_network_io_internal.h"
 
 #if APR_HAS_SENDFILE
 /* This file is needed to allow us access to the apr_file_t internals. */
@@ -179,6 +180,8 @@ apr_status_t apr_socket_recvfrom(apr_sockaddr_t *from, apr_socket_t *sock,
      * success without filling in the address.
      */
     if (from->salen > APR_OFFSETOF(struct sockaddr_in, sin_port)) {
+        /* While salen is the system's */
+        apr__sockaddr_unix_terminate(from);
         apr_sockaddr_vars_set(from, from->sa.sin.sin_family,
                               ntohs(from->sa.sin.sin_port));
     }

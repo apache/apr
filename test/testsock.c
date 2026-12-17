@@ -1645,6 +1645,54 @@ static void test_unix_full_path_peer(abts_case *tc, void *data)
     ABTS_ASSERT(tc, "the sender's file is removed", APR_STATUS_IS_ENOENT(rv));
     APR_ASSERT_SUCCESS(tc, "receiver's close", apr_socket_close(rs));
 }
+
+/* An address that receives a longer path then a shorter one has the latter
+ * only, though the system may return it with no NUL (BSDs, when the peer
+ * was bound without one)
+ */
+static void test_unix_shorter_path_peer(abts_case *tc, void *data)
+{
+    const char *srv = apr_pstrcat(p, socket_name, "-peer", NULL);
+    const char *names[2];
+    apr_sockaddr_t *sa, *ca, from;
+    apr_socket_t *rs, *ss;
+    apr_size_t len;
+    char buf[8];
+    apr_status_t rv;
+    int i;
+
+    names[0] = apr_pstrcat(p, socket_name, "-longer", NULL);
+    names[1] = apr_pstrcat(p, socket_name, "-l", NULL);
+    rv = apr_socket_create(&rs, APR_UNIX, SOCK_DGRAM, 0, p);
+    if (rv != APR_SUCCESS) {
+        ABTS_NOT_IMPL(tc, "no AF_UNIX datagrams here");
+        return;
+    }
+    apr_file_remove(srv, p);
+    rv = apr_sockaddr_info_get(&sa, srv, APR_UNIX, 0, 0, p);
+    APR_ASSERT_SUCCESS(tc, "receiver's address", rv);
+    APR_ASSERT_SUCCESS(tc, "receiver's bind", apr_socket_bind(rs, sa));
+    memset(&from, 0, sizeof(from));
+    from.pool = p;
+    for (i = 0; i < 2; i++) {
+        apr_file_remove(names[i], p);
+        rv = apr_sockaddr_info_get(&ca, names[i], APR_UNIX, 0, 0, p);
+        APR_ASSERT_SUCCESS(tc, "sender's address", rv);
+        ca->salen = (apr_socklen_t)(APR_OFFSETOF(struct sockaddr_un, sun_path)
+                                    + strlen(names[i]));
+        rv = apr_socket_create(&ss, APR_UNIX, SOCK_DGRAM, 0, p);
+        APR_ASSERT_SUCCESS(tc, "sender's socket", rv);
+        APR_ASSERT_SUCCESS(tc, "sender's bind", apr_socket_bind(ss, ca));
+        len = 1;
+        APR_ASSERT_SUCCESS(tc, "send", apr_socket_sendto(ss, sa, 0, "x", &len));
+        len = sizeof(buf);
+        rv = apr_socket_recvfrom(&from, rs, 0, buf, &len);
+        APR_ASSERT_SUCCESS(tc, "receive", rv);
+        ABTS_STR_EQUAL(tc, names[i], from.sa.unx.sun_path);
+        APR_ASSERT_SUCCESS(tc, "sender's close", apr_socket_close(ss));
+    }
+    APR_ASSERT_SUCCESS(tc, "receiver's close", apr_socket_close(rs));
+}
 #endif
 
 abts_suite *testsock(abts_suite *suite)
@@ -1693,6 +1741,7 @@ abts_suite *testsock(abts_suite *suite)
         abts_run_test(suite, test_unix_path_too_long, NULL);
         abts_run_test(suite, test_unix_unnamed_bound, NULL);
         abts_run_test(suite, test_unix_full_path_peer, NULL);
+        abts_run_test(suite, test_unix_shorter_path_peer, NULL);
     }
     else {
         abts_run_test(suite, unix_sockets_not_impl, NULL);
