@@ -224,6 +224,7 @@ static APR_INLINE void apr__socket_remove_file(apr_socket_t *sock)
         && sock->local_addr->sa.unx.sun_path[0] != '\0') {
         /* XXX: Check for return values ? */
         apr_file_remove(sock->local_addr->sa.unx.sun_path, sock->pool);
+        sock->bound = 0; /* once, in case of another close */
     }
 #else
     (void)sock;
