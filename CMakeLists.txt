@@ -110,6 +110,25 @@ ELSE()
   SET(apr_have_sockaddr_un_10 0)
 ENDIF()
 
+# Thread-local storage keyword, for apr.h (as configure does): the first
+# that compiles and links, the non-standard ones first since they work in
+# any C or C++ mode
+INCLUDE(CheckCSourceCompiles)
+SET(APR_HAS_THREAD_LOCAL 0)
+FOREACH(kw "__thread" "__declspec(thread)" "_Thread_local")
+  STRING(MAKE_C_IDENTIFIER "${kw}" kw_id)
+  CHECK_C_SOURCE_COMPILES("
+static ${kw} int tls_var;
+static int *tls_addr(void) { return &tls_var; }
+int main(void) { tls_var = 1; return *tls_addr() - 1; }"
+    APR_THREAD_LOCAL_${kw_id})
+  IF(APR_THREAD_LOCAL_${kw_id})
+    SET(APR_HAS_THREAD_LOCAL 1)
+    SET(APR_THREAD_LOCAL_KEYWORD "${kw}")
+    BREAK()
+  ENDIF()
+ENDFOREACH()
+
 CONFIGURE_FILE(include/apr.hwc
                ${PROJECT_BINARY_DIR}/apr.h)
 

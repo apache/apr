@@ -1048,6 +1048,16 @@ else
     fi
 fi
 
+thread_local=""
+if test "$threads" = "1"; then
+    APR_CHECK_THREAD_LOCAL
+fi
+if test -n "$thread_local"; then
+    have_thread_local="1"
+else
+    have_thread_local="0"
+fi
+
 ac_cv_define_READDIR_IS_THREAD_SAFE=yes
 ac_cv_define_GETHOSTBYNAME_IS_THREAD_SAFE=no
 ac_cv_define_GETHOSTBYADDR_IS_THREAD_SAFE=no
@@ -1127,6 +1137,8 @@ case $host in
 esac
 
 AC_SUBST(threads)
+AC_SUBST(thread_local)
+AC_SUBST(have_thread_local)
 AC_SUBST(have_sigsuspend)
 AC_SUBST(have_sigwait)
 

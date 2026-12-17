@@ -212,27 +212,6 @@ typedef enum {
 #if APR_HAS_THREADS
 
 /**
- * APR_THREAD_LOCAL keyword mapping the compiler's.
- */
-#if defined(__cplusplus) && __cplusplus >= 201103L
-#define APR_THREAD_LOCAL thread_local
-#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112 && \
-      (!defined(__GNUC__) || \
-      __GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 9))
-#define APR_THREAD_LOCAL _Thread_local
-#elif defined(__GNUC__) /* works for clang too */
-#define APR_THREAD_LOCAL __thread
-#elif defined(WIN32) && defined(_MSC_VER)
-#define APR_THREAD_LOCAL __declspec(thread)
-#endif
-
-#ifdef APR_THREAD_LOCAL
-#define APR_HAS_THREAD_LOCAL 1
-#else
-#define APR_HAS_THREAD_LOCAL 0
-#endif
-
-/**
  * Create and initialize a new threadattr variable
  * @param new_attr The newly created threadattr.
  * @param cont The pool to use
@@ -442,10 +421,6 @@ APR_DECLARE(apr_status_t) apr_threadkey_data_get(void **data, const char *key,
 APR_DECLARE(apr_status_t) apr_threadkey_data_set(void *data, const char *key,
                                                 apr_status_t (*cleanup) (void *),
                                                 apr_threadkey_t *threadkey);
-
-#else  /* APR_HAS_THREADS */
-
-#define APR_HAS_THREAD_LOCAL 0
 
 #endif /* APR_HAS_THREADS */
 
