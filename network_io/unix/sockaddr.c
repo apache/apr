@@ -86,6 +86,21 @@ static void *getservbyname(const char *name, const char *proto)
 }
 #endif
 
+/* The system's address is of another family than the one supposed, for a
+ * socket from apr_os_sock_put()
+ */
+static void sockaddr_family_fix(apr_sockaddr_t *addr)
+{
+    if (addr->family != addr->sa.sin.sin_family) {
+        apr_socklen_t salen = addr->salen;
+
+        /* sin_port and sin6_port are at the same offset (RFC 3493) */
+        apr_sockaddr_vars_set(addr, addr->sa.sin.sin_family,
+                              ntohs(addr->sa.sin.sin_port));
+        addr->salen = salen;
+    }
+}
+
 static apr_status_t get_local_addr(apr_socket_t *sock)
 {
     sock->local_addr->salen = sizeof(sock->local_addr->sa);
@@ -95,6 +110,7 @@ static apr_status_t get_local_addr(apr_socket_t *sock)
     }
     else {
         apr__sockaddr_unix_terminate(sock->local_addr);
+        sockaddr_family_fix(sock->local_addr);
         sock->local_port_unknown = sock->local_interface_unknown = 0;
         /* sin_port and sin6_port are at the same offset (RFC 3493) */
         sock->local_addr->port = ntohs(sock->local_addr->sa.sin.sin_port);
@@ -111,6 +127,7 @@ static apr_status_t get_remote_addr(apr_socket_t *sock)
     }
     else {
         apr__sockaddr_unix_terminate(sock->remote_addr);
+        sockaddr_family_fix(sock->remote_addr);
         sock->remote_addr_unknown = 0;
         /* sin_port and sin6_port are at the same offset (RFC 3493) */
         sock->remote_addr->port = ntohs(sock->remote_addr->sa.sin.sin_port);
@@ -212,9 +229,9 @@ void apr_sockaddr_vars_set(apr_sockaddr_t *addr, int family, apr_port_t port)
 #if APR_HAVE_SOCKADDR_UN
     else if (family == APR_UNIX) {
         addr->salen = sizeof(struct sockaddr_un);
-        addr->addr_str_len = sizeof(addr->sa.unx.sun_path);;
+        addr->addr_str_len = sizeof(addr->sa.unx.sun_path) + 1;
         addr->ipaddr_ptr = &(addr->sa.unx.sun_path);
-        addr->ipaddr_len = addr->addr_str_len;
+        addr->ipaddr_len = sizeof(addr->sa.unx.sun_path);
         apr__sockaddr_unix_terminate(addr);
     }
 #endif
@@ -649,7 +666,8 @@ static apr_status_t find_addresses(apr_sockaddr_t **sa,
  * from the root ("/x").  On Windows also from a drive ("C:\x", "C:/x") or
  * the root with either separator ("\x"), but never a UNC path (two leading
  * separators, "\\server\share" or any mix), which would go through SMB to
- * the server named.  No host name or IP literal is one of these.
+ * the server named, nor an NT path ("\??\UNC\server\share").  No
+ * host name or IP literal is one of these.
  */
 #ifdef WIN32
 #define SOCKADDR_IS_SEP(c) ((c) == '/' || (c) == '\\')
@@ -660,7 +678,8 @@ static APR_INLINE int sockaddr_is_path(const char *name)
     if (apr_isalpha(name[0]) && name[1] == ':') {
         return SOCKADDR_IS_SEP(name[2]);
     }
-    return SOCKADDR_IS_SEP(name[0]) && !SOCKADDR_IS_SEP(name[1]);
+    return SOCKADDR_IS_SEP(name[0]) && !SOCKADDR_IS_SEP(name[1])
+           && name[1] != '?';
 #else
     return name[0] == '/';
 #endif
@@ -714,9 +733,9 @@ APR_DECLARE(apr_status_t) apr_sockaddr_info_get(apr_sockaddr_t **sa,
         (*sa)->family = APR_UNIX;
         (*sa)->sa.unx.sun_family = APR_UNIX;
         (*sa)->salen = sizeof(struct sockaddr_un);
-        (*sa)->addr_str_len = sizeof((*sa)->sa.unx.sun_path);
+        (*sa)->addr_str_len = sizeof((*sa)->sa.unx.sun_path) + 1;
         (*sa)->ipaddr_ptr = &((*sa)->sa.unx.sun_path);
-        (*sa)->ipaddr_len = (*sa)->addr_str_len;
+        (*sa)->ipaddr_len = sizeof((*sa)->sa.unx.sun_path);
 
         return APR_SUCCESS;
 #else

@@ -280,9 +280,9 @@ APR_DECLARE(apr_status_t) apr_pollset_destroy(apr_pollset_t *pollset);
  *         before possibly still to be read (a read then returns the end of
  *         file after them).  APR_ENOTIMPL is returned where the pollset's
  *         method doesn't honor APR_POLLRDHUP (see apr_poll_method_options()).
- * @remark APR_ENOTIMPL is returned where the pollset's method doesn't honor
- *         APR_POLLPRI (see apr_poll_method_options()): kqueue, and poll on
- *         macOS, whose poll() never reports TCP out-of-band data.
+ * @remark APR_POLLPRI is ignored where the pollset's method doesn't honor it
+ *         (see apr_poll_method_options()): kqueue, and poll on macOS, whose
+ *         poll() never reports TCP out-of-band data.
  */
 APR_DECLARE(apr_status_t) apr_pollset_add(apr_pollset_t *pollset,
                                           const apr_pollfd_t *descriptor);

@@ -423,7 +423,8 @@ extern "C" {
 
 /* The thread-local storage keyword of the compiler: C++11's thread_local,
  * MSVC's __declspec(thread) (whose C11 mode lacks _Thread_local before
- * VS 2022 17.8), C11's _Thread_local, __thread for GNU C (clang too),
+ * VS 2022 17.8), C11's _Thread_local (GCC has it from 4.9 only, whatever
+ * __STDC_VERSION__ says), __thread for GNU C (clang too),
  * Oracle Studio and HP aCC, else none.
  */
 #if APR_HAS_THREADS
@@ -433,7 +434,9 @@ extern "C" {
 #elif defined(WIN32) && defined(_MSC_VER)
 #define APR_HAS_THREAD_LOCAL      1
 #define APR_THREAD_LOCAL          __declspec(thread)
-#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L \
+      && (!defined(__GNUC__) || __GNUC__ > 4 \
+          || (__GNUC__ == 4 && __GNUC_MINOR__ >= 9))
 #define APR_HAS_THREAD_LOCAL      1
 #define APR_THREAD_LOCAL          _Thread_local
 #elif defined(__GNUC__) \

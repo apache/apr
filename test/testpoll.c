@@ -2242,11 +2242,16 @@ static void urgent_data(abts_case *tc, void *data)
     apr_pollfd_t pfd;
     apr_int16_t rtnevents;
     apr_status_t rv;
+    apr_size_t len = 1;
+    char c;
     int i;
 
     make_socket_pair(tc, &rd, &wr);
     apr_socket_opt_set(rd, APR_SO_SNDBUF, 4096);
     apr_socket_opt_set(wr, APR_SO_RCVBUF, 4096);
+    /* macOS may lose urgent data that are the first on a connection */
+    APR_ASSERT_SUCCESS(tc, "send", apr_socket_send(wr, "x", &len));
+    APR_ASSERT_SUCCESS(tc, "receive", apr_socket_recv(rd, &c, &len));
     rv = apr_os_sock_get(&fd, wr);
     APR_ASSERT_SUCCESS(tc, "get the writer's fd", rv);
     ABTS_INT_EQUAL(tc, 1, (int)send(fd, "!", 1, MSG_OOB));

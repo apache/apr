@@ -149,6 +149,18 @@ typedef enum { APR_WAIT_READ, APR_WAIT_WRITE } apr_wait_type_t;
     __extension__ _Static_assert(predicate, errstring)
 #endif
 #endif
+#if !defined(APR_STATIC_ASSERT) && defined(__cplusplus)
+/* A typedef has no language linkage, which could differ between two uses */
+#ifdef __GNUC__
+#define APR_STATIC_ASSERT(predicate, errstring) \
+    typedef char apr__static_assert[(predicate) && sizeof("" errstring) \
+                                    ? 1 : -1] __attribute__((unused))
+#else
+#define APR_STATIC_ASSERT(predicate, errstring) \
+    typedef char apr__static_assert[(predicate) && sizeof("" errstring) \
+                                    ? 1 : -1]
+#endif
+#endif
 #ifndef APR_STATIC_ASSERT
 /* The same compatible prototype for every true predicate, an invalid one
  * (an array of negative size) for a false one; nothing is defined, and a

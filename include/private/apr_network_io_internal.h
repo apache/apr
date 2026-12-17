@@ -44,9 +44,9 @@ static APR_INLINE char *apr__sockaddr_copy_name(char *own, const char *name,
     return apr_pstrdup(p, name);
 }
 
-/* The system may fill an AF_UNIX address's sun_path up, without a NUL:
- * NUL-terminate it just past, in the room the address's union has there
- * (sockaddr_storage), so that sun_path can be read as a string
+/* The system may return an AF_UNIX address (of salen bytes) whose sun_path
+ * has no NUL, filled up or not: NUL-terminate it just past, the address's
+ * union has room there (sockaddr_storage), so that it can be read as a string
  */
 static APR_INLINE void apr__sockaddr_unix_terminate(apr_sockaddr_t *sa)
 {
@@ -55,8 +55,13 @@ static APR_INLINE void apr__sockaddr_unix_terminate(apr_sockaddr_t *sa)
                       "no room for a NUL past sun_path in apr_sockaddr_t");
 
     if (sa->sa.unx.sun_family == AF_UNIX) {
-        ((char *)&sa->sa)[APR_OFFSETOF(struct sockaddr_un, sun_path) +
-                          sizeof(sa->sa.unx.sun_path)] = '\0';
+        const apr_size_t path = APR_OFFSETOF(struct sockaddr_un, sun_path);
+        apr_size_t end = path + sizeof(sa->sa.unx.sun_path);
+
+        if ((apr_size_t)sa->salen > path && (apr_size_t)sa->salen < end) {
+            end = sa->salen;
+        }
+        ((char *)&sa->sa)[end] = '\0';
     }
 #else
     (void)sa;
@@ -194,6 +199,10 @@ static APR_INLINE void apr__socket_connect_done(apr_socket_t *sock,
         /* The socket's own copy, with the names it was connected by */
         apr__sockaddr_copy_from(sock->remote_addr, sa);
     }
+    else {
+        sock->remote_addr_unknown = 1;
+        sock->remote_addr->hostname = sock->remote_addr->servname = NULL;
+    }
 
     if (sock->local_addr->port == 0) {
         /* connect() got us an ephemeral port */
@@ -231,6 +240,7 @@ static APR_INLINE void apr__socket_remove_file(apr_socket_t *sock)
         && sock->local_addr->sa.unx.sun_path[0] != '\0') {
         /* XXX: Check for return values ? */
         apr_file_remove(sock->local_addr->sa.unx.sun_path, sock->pool);
+        sock->bound = 0; /* once, in case of another close */
     }
 #else
     (void)sock;

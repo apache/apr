@@ -226,6 +226,8 @@ apr_status_t apr_socket_accept(apr_socket_t **new, apr_socket_t *sock,
     int s;
     apr_sockaddr_t sa;
 
+    /* An unnamed AF_UNIX peer has no path set */
+    memset(&sa.sa, 0, sizeof(sa.sa));
     sa.salen = sizeof(sa.sa);
 
 #ifdef HAVE_ACCEPT4
@@ -444,7 +446,7 @@ apr_status_t apr_os_sock_make(apr_socket_t **apr_sock,
 
     (*apr_sock)->inherit = 0;
     apr_pool_cleanup_register((*apr_sock)->pool, (void *)(*apr_sock),
-                              socket_cleanup, socket_cleanup);
+                              socket_cleanup, socket_child_cleanup);
     return APR_SUCCESS;
 }
 
@@ -470,4 +472,23 @@ APR_POOL_IMPLEMENT_ACCESSOR(socket)
 
 APR_IMPLEMENT_INHERIT_SET(socket, inherit, pool, socket_cleanup)
 
-APR_IMPLEMENT_INHERIT_UNSET(socket, inherit, pool, socket_cleanup)
+/* By hand like apr_file_inherit_unset(): the macro sets both cleanups to the
+ * same function, and a child must not remove an AF_UNIX socket's file.
+ */
+apr_status_t apr_socket_inherit_unset(apr_socket_t *thesocket)
+{
+    if (thesocket->inherit & APR_INHERIT) {
+        int flags = fcntl(thesocket->socketdes, F_GETFD);
+        if (flags == -1)
+            return errno;
+
+        flags |= FD_CLOEXEC;
+        if (fcntl(thesocket->socketdes, F_SETFD, flags) == -1)
+            return errno;
+
+        thesocket->inherit &= ~APR_INHERIT;
+        apr_pool_child_cleanup_set(thesocket->pool, thesocket,
+                                   socket_cleanup, socket_child_cleanup);
+    }
+    return APR_SUCCESS;
+}

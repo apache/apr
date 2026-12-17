@@ -26,6 +26,9 @@
 #include "apr_portable.h"
 #define APR_WANT_BYTEFUNC
 #include "apr_want.h"
+#if APR_HAVE_UNISTD_H
+#include <unistd.h>
+#endif
 
 #define UNIX_SOCKET_NAME    "/tmp/apr-socket"
 #define IPV4_SOCKET_NAME    "127.0.0.1"
@@ -121,6 +124,7 @@ static void test_addr_unix_path(abts_case *tc, void *data)
 #ifdef WIN32
         "\\\\server\\share", "//server/share", "/\\server/share",
         "\\/server\\share", "\\\\?\\C:\\x", "\\\\.\\pipe\\x", "C:x",
+        "\\??\\UNC\\server\\share\\x", "\\??\\C:\\x",
 #endif
     };
     apr_sockaddr_t *sa;
@@ -991,6 +995,104 @@ static void test_addr_own_copy(abts_case *tc, void *data)
     APR_ASSERT_SUCCESS(tc, "close the listener", apr_socket_close(sock));
 }
 
+/* Once connected to the unspecified address, a UDP socket has the remote
+ * address that the system chose, not the one it was connected to before
+ */
+static void test_udp_connect_any(abts_case *tc, void *data)
+{
+    apr_socket_t *sock;
+    apr_sockaddr_t *sa, *ra;
+    apr_status_t rv;
+
+    rv = apr_socket_create(&sock, APR_INET, SOCK_DGRAM, 0, p);
+    APR_ASSERT_SUCCESS(tc, "UDP socket", rv);
+    rv = apr_sockaddr_info_get(&sa, "localhost", APR_INET, 7771, 0, p);
+    APR_ASSERT_SUCCESS(tc, "first address", rv);
+    APR_ASSERT_SUCCESS(tc, "connect", apr_socket_connect(sock, sa));
+    rv = apr_sockaddr_info_get(&sa, "0.0.0.0", APR_INET, 7772, 0, p);
+    APR_ASSERT_SUCCESS(tc, "unspecified address", rv);
+    rv = apr_socket_connect(sock, sa);
+    if (rv != APR_SUCCESS) {
+        apr_socket_close(sock);
+        ABTS_NOT_IMPL(tc, "no connect to the unspecified address here");
+        return;
+    }
+    rv = apr_socket_addr_get(&ra, APR_REMOTE, sock);
+    APR_ASSERT_SUCCESS(tc, "remote address", rv);
+    ABTS_INT_EQUAL(tc, 7772, ra->port);
+    ABTS_PTR_EQUAL(tc, NULL, ra->hostname);
+    apr_socket_close(sock);
+}
+
+#if APR_HAS_SENDFILE
+/* apr_socket_sendfile() leaves the socket as it was, not corked, whether
+ * there are headers, trailers or both, and when it times out
+ */
+static void test_sendfile_uncorked(abts_case *tc, void *data)
+{
+    static const char fname[] = "data/sendfile_uncorked.dat";
+    struct iovec hdr, trl;
+    apr_hdtr_t hdtr;
+    apr_socket_t *s1, *s2;
+    apr_file_t *f;
+    apr_off_t off;
+    apr_size_t len;
+    apr_int32_t on;
+    apr_status_t rv;
+    int i;
+
+    hdr.iov_base = "header";
+    hdr.iov_len = 6;
+    trl.iov_base = "trailer";
+    trl.iov_len = 7;
+    rv = apr_file_open(&f, fname, APR_FOPEN_READ | APR_FOPEN_WRITE | APR_FOPEN_CREATE
+                                  | APR_FOPEN_TRUNCATE | APR_FOPEN_BINARY
+                                  | APR_FOPEN_SENDFILE_ENABLED,
+                       APR_FPROT_OS_DEFAULT, p);
+    APR_ASSERT_SUCCESS(tc, "create the file", rv);
+    APR_ASSERT_SUCCESS(tc, "extend the file", apr_file_trunc(f, 16 * 1024 * 1024));
+
+    for (i = 1; i <= 4; i++) {
+        memset(&hdtr, 0, sizeof(hdtr));
+        if (i & 1) {
+            hdtr.headers = &hdr;
+            hdtr.numheaders = 1;
+        }
+        if (i & 2 || i == 4) {
+            hdtr.trailers = &trl;
+            hdtr.numtrailers = 1;
+        }
+        rv = apr_socket_pair_create(&s1, &s2, APR_INET, SOCK_STREAM, p);
+        APR_ASSERT_SUCCESS(tc, "socket pair", rv);
+        if (rv != APR_SUCCESS) {
+            break;
+        }
+        off = 0;
+        if (i < 4) {
+            len = 100;
+            rv = apr_socket_sendfile(s1, f, &hdtr, &off, &len, 0);
+            APR_ASSERT_SUCCESS(tc, "sendfile", rv);
+        }
+        else {
+            /* The peer doesn't read */
+            apr_socket_timeout_set(s1, apr_time_from_msec(50));
+            do {
+                len = 1024 * 1024;
+                rv = apr_socket_sendfile(s1, f, &hdtr, &off, &len, 0);
+            } while (rv == APR_SUCCESS);
+            ABTS_ASSERT(tc, "sendfile times out", APR_STATUS_IS_TIMEUP(rv));
+        }
+        rv = apr_socket_opt_get(s1, APR_TCP_NOPUSH, &on);
+        APR_ASSERT_SUCCESS(tc, "get APR_TCP_NOPUSH", rv);
+        ABTS_ASSERT(tc, apr_psprintf(p, "not corked after sendfile %d", i), !on);
+        apr_socket_close(s1);
+        apr_socket_close(s2);
+    }
+    apr_file_close(f);
+    apr_file_remove(fname, p);
+}
+#endif
+
 #if APR_HAVE_SOCKADDR_UN
 /* Windows has AF_UNIX sockets from Windows 10 1803 */
 static int unix_sockets_supported(void)
@@ -1266,7 +1368,7 @@ static void test_unix_full_path_peer(abts_case *tc, void *data)
     apr_size_t len, size;
     apr_finfo_t finfo;
     const char *dir;
-    char buf[8], *full;
+    char buf[8], *full, *ip;
     apr_status_t rv;
 
     rv = apr_temp_dir_get(&dir, p);
@@ -1317,11 +1419,178 @@ static void test_unix_full_path_peer(abts_case *tc, void *data)
     rv = apr_socket_recvfrom(&from, rs, 0, buf, &len);
     APR_ASSERT_SUCCESS(tc, "receive", rv);
     ABTS_STR_EQUAL(tc, full, from.sa.unx.sun_path);
+    rv = apr_sockaddr_ip_get(&ip, &from);
+    APR_ASSERT_SUCCESS(tc, "the full path as a string", rv);
+    ABTS_STR_EQUAL(tc, full, ip);
 
     APR_ASSERT_SUCCESS(tc, "sender's close", apr_socket_close(ss));
     rv = apr_stat(&finfo, full, APR_FINFO_TYPE, p);
     ABTS_ASSERT(tc, "the sender's file is removed", APR_STATUS_IS_ENOENT(rv));
     APR_ASSERT_SUCCESS(tc, "receiver's close", apr_socket_close(rs));
+}
+
+/* An address that receives a longer path then a shorter one has the latter
+ * only, though the system may return it with no NUL (BSDs, when the peer
+ * was bound without one)
+ */
+static void test_unix_shorter_path_peer(abts_case *tc, void *data)
+{
+    const char *srv = apr_pstrcat(p, socket_name, "-peer", NULL);
+    const char *names[2];
+    apr_sockaddr_t *sa, *ca, from;
+    apr_socket_t *rs, *ss;
+    apr_size_t len;
+    char buf[8];
+    apr_status_t rv;
+    int i;
+
+    names[0] = apr_pstrcat(p, socket_name, "-longer", NULL);
+    names[1] = apr_pstrcat(p, socket_name, "-l", NULL);
+    rv = apr_socket_create(&rs, APR_UNIX, SOCK_DGRAM, 0, p);
+    if (rv != APR_SUCCESS) {
+        ABTS_NOT_IMPL(tc, "no AF_UNIX datagrams here");
+        return;
+    }
+    apr_file_remove(srv, p);
+    rv = apr_sockaddr_info_get(&sa, srv, APR_UNIX, 0, 0, p);
+    APR_ASSERT_SUCCESS(tc, "receiver's address", rv);
+    APR_ASSERT_SUCCESS(tc, "receiver's bind", apr_socket_bind(rs, sa));
+    memset(&from, 0, sizeof(from));
+    from.pool = p;
+    for (i = 0; i < 2; i++) {
+        apr_file_remove(names[i], p);
+        rv = apr_sockaddr_info_get(&ca, names[i], APR_UNIX, 0, 0, p);
+        APR_ASSERT_SUCCESS(tc, "sender's address", rv);
+        ca->salen = (apr_socklen_t)(APR_OFFSETOF(struct sockaddr_un, sun_path)
+                                    + strlen(names[i]));
+        rv = apr_socket_create(&ss, APR_UNIX, SOCK_DGRAM, 0, p);
+        APR_ASSERT_SUCCESS(tc, "sender's socket", rv);
+        APR_ASSERT_SUCCESS(tc, "sender's bind", apr_socket_bind(ss, ca));
+        len = 1;
+        APR_ASSERT_SUCCESS(tc, "send", apr_socket_sendto(ss, sa, 0, "x", &len));
+        len = sizeof(buf);
+        rv = apr_socket_recvfrom(&from, rs, 0, buf, &len);
+        APR_ASSERT_SUCCESS(tc, "receive", rv);
+        ABTS_STR_EQUAL(tc, names[i], from.sa.unx.sun_path);
+        APR_ASSERT_SUCCESS(tc, "sender's close", apr_socket_close(ss));
+    }
+    APR_ASSERT_SUCCESS(tc, "receiver's close", apr_socket_close(rs));
+}
+
+/* A listener adopted by its descriptor, whose family APR doesn't know until
+ * it asks the system, gives its accepted sockets AF_UNIX addresses
+ */
+static void test_unix_os_sock_put(abts_case *tc, void *data)
+{
+    const char *name = apr_pstrcat(p, socket_name, "-put", NULL);
+    apr_socket_t *ls, *put = NULL, *cs, *as;
+    apr_sockaddr_t *sa, *la;
+    apr_os_sock_t fd;
+    apr_status_t rv;
+
+    apr_file_remove(name, p);
+    rv = apr_sockaddr_info_get(&sa, name, APR_UNIX, 0, 0, p);
+    APR_ASSERT_SUCCESS(tc, "AF_UNIX address", rv);
+    rv = apr_socket_create(&ls, APR_UNIX, SOCK_STREAM, 0, p);
+    APR_ASSERT_SUCCESS(tc, "listener", rv);
+    APR_ASSERT_SUCCESS(tc, "bind", apr_socket_bind(ls, sa));
+    APR_ASSERT_SUCCESS(tc, "listen", apr_socket_listen(ls, 1));
+    apr_os_sock_get(&fd, ls);
+    APR_ASSERT_SUCCESS(tc, "adopt", apr_os_sock_put(&put, &fd, p));
+    rv = apr_socket_addr_get(&la, APR_LOCAL, put);
+    APR_ASSERT_SUCCESS(tc, "adopted listener's address", rv);
+    ABTS_INT_EQUAL(tc, APR_UNIX, la->family);
+
+    rv = apr_socket_create(&cs, APR_UNIX, SOCK_STREAM, 0, p);
+    APR_ASSERT_SUCCESS(tc, "client", rv);
+    APR_ASSERT_SUCCESS(tc, "connect", apr_socket_connect(cs, sa));
+    APR_ASSERT_SUCCESS(tc, "accept", apr_socket_accept(&as, put, p));
+    rv = apr_socket_addr_get(&la, APR_LOCAL, as);
+    APR_ASSERT_SUCCESS(tc, "accepted socket's address", rv);
+    ABTS_INT_EQUAL(tc, APR_UNIX, la->family);
+    ABTS_INT_EQUAL(tc, AF_UNIX, la->sa.unx.sun_family);
+    ABTS_STR_EQUAL(tc, name, la->sa.unx.sun_path);
+
+    apr_socket_close(as);
+    apr_socket_close(cs);
+    apr_socket_close(ls);
+}
+
+/* The file of a bound socket is removed once: not by a second close, which
+ * could be that of another socket by then, nor by a child process
+ */
+static void test_unix_file_removed_once(abts_case *tc, void *data)
+{
+    const char *name = apr_pstrcat(p, socket_name, "-once", NULL);
+    apr_sockaddr_t *sa;
+    apr_socket_t *s1, *s2;
+    apr_finfo_t finfo;
+    apr_status_t rv;
+
+    apr_file_remove(name, p);
+    rv = apr_sockaddr_info_get(&sa, name, APR_UNIX, 0, 0, p);
+    APR_ASSERT_SUCCESS(tc, "AF_UNIX address", rv);
+    rv = apr_socket_create(&s1, APR_UNIX, SOCK_STREAM, 0, p);
+    APR_ASSERT_SUCCESS(tc, "first socket", rv);
+    APR_ASSERT_SUCCESS(tc, "first bind", apr_socket_bind(s1, sa));
+    APR_ASSERT_SUCCESS(tc, "first close", apr_socket_close(s1));
+    rv = apr_socket_create(&s2, APR_UNIX, SOCK_STREAM, 0, p);
+    APR_ASSERT_SUCCESS(tc, "second socket", rv);
+    APR_ASSERT_SUCCESS(tc, "second bind", apr_socket_bind(s2, sa));
+    apr_socket_close(s1);
+    rv = apr_stat(&finfo, name, APR_FINFO_TYPE, p);
+    ABTS_ASSERT(tc, "closing the first socket again keeps the file",
+                rv == APR_SUCCESS || APR_STATUS_IS_INCOMPLETE(rv));
+
+#if APR_HAS_FORK
+    {
+        apr_proc_t proc;
+
+        APR_ASSERT_SUCCESS(tc, "inherit", apr_socket_inherit_set(s2));
+        APR_ASSERT_SUCCESS(tc, "don't inherit", apr_socket_inherit_unset(s2));
+        rv = apr_proc_fork(&proc, p);
+        if (rv == APR_INCHILD) {
+            apr_pool_cleanup_for_exec();
+            _exit(0);
+        }
+        ABTS_INT_EQUAL(tc, APR_INPARENT, rv);
+        wait_child(tc, &proc);
+        rv = apr_stat(&finfo, name, APR_FINFO_TYPE, p);
+        ABTS_ASSERT(tc, "a child's cleanup keeps the file",
+                    rv == APR_SUCCESS || APR_STATUS_IS_INCOMPLETE(rv));
+    }
+#endif
+    APR_ASSERT_SUCCESS(tc, "second close", apr_socket_close(s2));
+    rv = apr_stat(&finfo, name, APR_FINFO_TYPE, p);
+    ABTS_ASSERT(tc, "the file is removed", APR_STATUS_IS_ENOENT(rv));
+
+#if APR_HAS_FORK
+    /* The same for a socket from apr_os_sock_make(), bound afterwards */
+    {
+        apr_os_sock_info_t info;
+        apr_os_sock_t fd;
+        apr_proc_t proc;
+
+        fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        memset(&info, 0, sizeof(info));
+        info.os_sock = &fd;
+        info.family = APR_UNIX;
+        info.type = SOCK_STREAM;
+        APR_ASSERT_SUCCESS(tc, "make", apr_os_sock_make(&s2, &info, p));
+        APR_ASSERT_SUCCESS(tc, "bind", apr_socket_bind(s2, sa));
+        rv = apr_proc_fork(&proc, p);
+        if (rv == APR_INCHILD) {
+            apr_pool_cleanup_for_exec();
+            _exit(0);
+        }
+        ABTS_INT_EQUAL(tc, APR_INPARENT, rv);
+        wait_child(tc, &proc);
+        rv = apr_stat(&finfo, name, APR_FINFO_TYPE, p);
+        ABTS_ASSERT(tc, "a child's cleanup keeps the made socket's file",
+                    rv == APR_SUCCESS || APR_STATUS_IS_INCOMPLETE(rv));
+        APR_ASSERT_SUCCESS(tc, "close", apr_socket_close(s2));
+    }
+#endif
 }
 #endif
 
@@ -1344,6 +1613,10 @@ abts_suite *testsock(abts_suite *suite)
     abts_run_test(suite, test_wait_connect_failed, NULL);
     abts_run_test(suite, test_addr_own_copy, NULL);
     abts_run_test(suite, test_socket_pair, NULL);
+    abts_run_test(suite, test_udp_connect_any, NULL);
+#if APR_HAS_SENDFILE
+    abts_run_test(suite, test_sendfile_uncorked, NULL);
+#endif
 #ifdef WIN32
     abts_run_test(suite, test_wait_urgent, NULL);
 #endif
@@ -1368,6 +1641,9 @@ abts_suite *testsock(abts_suite *suite)
         abts_run_test(suite, test_unix_path_too_long, NULL);
         abts_run_test(suite, test_unix_unnamed_bound, NULL);
         abts_run_test(suite, test_unix_full_path_peer, NULL);
+        abts_run_test(suite, test_unix_shorter_path_peer, NULL);
+        abts_run_test(suite, test_unix_os_sock_put, NULL);
+        abts_run_test(suite, test_unix_file_removed_once, NULL);
     }
     else {
         abts_run_test(suite, unix_sockets_not_impl, NULL);
