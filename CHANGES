@@ -1,6 +1,9 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_file_mktemp: Use mkostemp() where available to save on system
+     calls.  [Joe Orton]
+
   *) apr_pool_get_tag: New function to retrieve the tag name of a pool.
      [Joe Orton]
 
