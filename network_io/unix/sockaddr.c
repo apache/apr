@@ -202,9 +202,9 @@ void apr_sockaddr_vars_set(apr_sockaddr_t *addr, int family, apr_port_t port)
 #if APR_HAVE_SOCKADDR_UN
     else if (family == APR_UNIX) {
         addr->salen = sizeof(struct sockaddr_un);
-        addr->addr_str_len = sizeof(addr->sa.unx.sun_path);;
+        addr->addr_str_len = sizeof(addr->sa.unx.sun_path) + 1;
         addr->ipaddr_ptr = &(addr->sa.unx.sun_path);
-        addr->ipaddr_len = addr->addr_str_len;
+        addr->ipaddr_len = sizeof(addr->sa.unx.sun_path);
         apr__sockaddr_unix_terminate(addr);
     }
 #endif
@@ -686,9 +686,9 @@ static apr_status_t sockaddr_unix_make(apr_sockaddr_t **sa, const char *path,
     (*sa)->family = APR_UNIX;
     (*sa)->sa.unx.sun_family = APR_UNIX;
     (*sa)->salen = sizeof(struct sockaddr_un);
-    (*sa)->addr_str_len = sizeof((*sa)->sa.unx.sun_path);
+    (*sa)->addr_str_len = sizeof((*sa)->sa.unx.sun_path) + 1;
     (*sa)->ipaddr_ptr = &((*sa)->sa.unx.sun_path);
-    (*sa)->ipaddr_len = (*sa)->addr_str_len;
+    (*sa)->ipaddr_len = sizeof((*sa)->sa.unx.sun_path);
 
     return APR_SUCCESS;
 #else

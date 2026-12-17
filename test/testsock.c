@@ -1588,7 +1588,7 @@ static void test_unix_full_path_peer(abts_case *tc, void *data)
     apr_size_t len, size;
     apr_finfo_t finfo;
     const char *dir;
-    char buf[8], *full;
+    char buf[8], *full, *ip;
     apr_status_t rv;
 
     rv = apr_temp_dir_get(&dir, p);
@@ -1639,6 +1639,9 @@ static void test_unix_full_path_peer(abts_case *tc, void *data)
     rv = apr_socket_recvfrom(&from, rs, 0, buf, &len);
     APR_ASSERT_SUCCESS(tc, "receive", rv);
     ABTS_STR_EQUAL(tc, full, from.sa.unx.sun_path);
+    rv = apr_sockaddr_ip_get(&ip, &from);
+    APR_ASSERT_SUCCESS(tc, "the full path as a string", rv);
+    ABTS_STR_EQUAL(tc, full, ip);
 
     APR_ASSERT_SUCCESS(tc, "sender's close", apr_socket_close(ss));
     rv = apr_stat(&finfo, full, APR_FINFO_TYPE, p);
