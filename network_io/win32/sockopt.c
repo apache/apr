@@ -71,8 +71,13 @@ APR_DECLARE(apr_status_t) apr_socket_timeout_set(apr_socket_t *sock, apr_interva
         /* Reset socket timeouts if the new timeout differs from the old timeout */
         if (sock->timeout != t)
         {
-            /* Win32 timeouts are in msec, represented as int */
+            /* Win32 timeouts are in msec, represented as int, where 0 means
+             * none: a positive timeout under 1 ms is 1 ms
+             */
             sock->timeout_ms = (int)apr_time_as_msec(t);
+            if (sock->timeout_ms == 0) {
+                sock->timeout_ms = 1;
+            }
             setsockopt(sock->socketdes, SOL_SOCKET, SO_RCVTIMEO,
                        (char *) &sock->timeout_ms,
                        sizeof(sock->timeout_ms));

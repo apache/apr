@@ -1,6 +1,9 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_socket_timeout_set: On Windows, a positive timeout under 1 ms no
+     longer means no timeout.  [Yann Ylavic]
+
   *) apr_socket_opt_set: Add APR_SO_UNIX_KEEP_FILE, to keep the file of a
      bound AF_UNIX socket when it is closed.  [Yann Ylavic]
 
