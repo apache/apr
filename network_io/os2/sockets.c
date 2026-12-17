@@ -117,6 +117,15 @@ APR_DECLARE(apr_status_t) apr_socket_create(apr_socket_t **new, int family, int 
     return APR_SUCCESS;
 }
 
+APR_DECLARE(apr_status_t) apr_socket_pair_create(apr_socket_t **sock1,
+                                                 apr_socket_t **sock2,
+                                                 int family, int type,
+                                                 apr_pool_t *cont)
+{
+    *sock1 = *sock2 = NULL;
+    return APR_ENOTIMPL;
+}
+
 APR_DECLARE(apr_status_t) apr_socket_shutdown(apr_socket_t *thesocket,
                                               apr_shutdown_how_e how)
 {

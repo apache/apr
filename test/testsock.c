@@ -1020,6 +1020,103 @@ static char *unix_socket_name(void)
 }
 #endif
 
+/* Send msg on from, receive it on to (polled first) */
+static void pair_send_recv(abts_case *tc, apr_socket_t *from,
+                           apr_socket_t *to, const char *msg)
+{
+    apr_pollfd_t pfd;
+    apr_int32_t nsds;
+    apr_size_t len = strlen(msg);
+    char buf[32];
+    apr_status_t rv;
+
+    rv = apr_socket_send(from, msg, &len);
+    APR_ASSERT_SUCCESS(tc, "send on the pair", rv);
+    ABTS_SIZE_EQUAL(tc, strlen(msg), len);
+
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.desc_type = APR_POLL_SOCKET;
+    pfd.desc.s = to;
+    pfd.reqevents = APR_POLLIN;
+    rv = apr_poll(&pfd, 1, &nsds, apr_time_from_sec(5));
+    APR_ASSERT_SUCCESS(tc, "poll the pair", rv);
+    ABTS_INT_EQUAL(tc, 1, nsds);
+    ABTS_ASSERT(tc, "pair readable", (pfd.rtnevents & APR_POLLIN) != 0);
+
+    len = sizeof(buf);
+    rv = apr_socket_recv(to, buf, &len);
+    APR_ASSERT_SUCCESS(tc, "recv on the pair", rv);
+    ABTS_SIZE_EQUAL(tc, strlen(msg), len);
+    ABTS_ASSERT(tc, "same bytes", len == strlen(msg)
+                                  && memcmp(buf, msg, len) == 0);
+}
+
+static void test_socket_pair(abts_case *tc, void *data)
+{
+    static const struct {
+        int family;
+        const char *name;
+    } families[] = {
+        { APR_UNIX, "APR_UNIX" },
+        { APR_INET, "APR_INET" },
+#if APR_HAVE_IPV6
+        { APR_INET6, "APR_INET6" },
+#endif
+    };
+    static const int types[] = { SOCK_STREAM, SOCK_DGRAM };
+    apr_socket_t *s1, *s2;
+    apr_interval_time_t t;
+    apr_status_t rv;
+    int f, i, j;
+
+    for (f = 0; f < (int)(sizeof(families) / sizeof(families[0])); f++) {
+        for (i = 0; i < 2; i++) {
+            const char *what = apr_psprintf(p, "apr_socket_pair_create(%s, %s)",
+                                            families[f].name,
+                                            types[i] == SOCK_STREAM
+                                            ? "SOCK_STREAM" : "SOCK_DGRAM");
+
+            rv = apr_socket_pair_create(&s1, &s2, families[f].family,
+                                        types[i], p);
+            if (rv == APR_ENOTIMPL) {
+                ABTS_NOT_IMPL(tc, what);
+                continue;
+            }
+            APR_ASSERT_SUCCESS(tc, what, rv);
+            if (rv != APR_SUCCESS) {
+                continue;
+            }
+
+            /* Addresses of the family, local and remote, for both ends */
+            for (j = 0; j < 2; j++) {
+                apr_socket_t *s = j ? s2 : s1;
+                apr_sockaddr_t *sa;
+
+                APR_ASSERT_SUCCESS(tc, "local address of the pair",
+                                   apr_socket_addr_get(&sa, APR_LOCAL, s));
+                ABTS_INT_EQUAL(tc, families[f].family, sa->family);
+                APR_ASSERT_SUCCESS(tc, "remote address of the pair",
+                                   apr_socket_addr_get(&sa, APR_REMOTE, s));
+                ABTS_INT_EQUAL(tc, families[f].family, sa->family);
+            }
+
+            /* Blocking, with no timeout */
+            APR_ASSERT_SUCCESS(tc, "timeout of s1",
+                               apr_socket_timeout_get(s1, &t));
+            ABTS_INT_EQUAL(tc, -1, (int)t);
+            APR_ASSERT_SUCCESS(tc, "timeout of s2",
+                               apr_socket_timeout_get(s2, &t));
+            ABTS_INT_EQUAL(tc, -1, (int)t);
+
+            pair_send_recv(tc, s1, s2, "from s1");
+            pair_send_recv(tc, s2, s1, "from s2");
+
+            APR_ASSERT_SUCCESS(tc, "close s1", apr_socket_close(s1));
+            APR_ASSERT_SUCCESS(tc, "close s2", apr_socket_close(s2));
+        }
+    }
+}
+
 #if APR_HAVE_SOCKADDR_UN
 /* A bound AF_UNIX socket's file is removed on close, unless
  * APR_SO_UNIX_KEEP_FILE is set
@@ -1240,6 +1337,7 @@ abts_suite *testsock(abts_suite *suite)
     abts_run_test(suite, test_wait, NULL);
     abts_run_test(suite, test_wait_connect_failed, NULL);
     abts_run_test(suite, test_addr_own_copy, NULL);
+    abts_run_test(suite, test_socket_pair, NULL);
 #ifdef WIN32
     abts_run_test(suite, test_wait_urgent, NULL);
 #endif

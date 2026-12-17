@@ -1312,6 +1312,9 @@ fi
 dnl ----------------------------- Checking for fdatasync: OS X doesn't have it
 AC_CHECK_FUNCS(fdatasync)
 
+dnl ----------------------------- Checking for socketpair(), for apr_socket_pair_create()
+AC_CHECK_FUNCS(socketpair)
+
 dnl ----------------------------- Checking for extended file descriptor handling
 # test for epoll_create1
 AC_CACHE_CHECK([for epoll_create1 support], [apr_cv_epoll_create1],

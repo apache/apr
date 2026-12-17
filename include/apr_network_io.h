@@ -328,6 +328,37 @@ APR_DECLARE(apr_status_t) apr_socket_create(apr_socket_t **new_sock,
                                             apr_pool_t *cont);
 
 /**
+ * Create a pair of connected sockets.
+ * @param sock1 The first socket of the pair.
+ * @param sock2 The second socket of the pair.
+ * @param family The address family: APR_UNIX, APR_INET or APR_INET6.
+ * @param type The type of the sockets: SOCK_STREAM or SOCK_DGRAM, or
+ *             SOCK_SEQPACKET for APR_UNIX where the system supports it.
+ * @param cont The pool for the apr_socket_t's and associated storage.
+ * @return APR_SUCCESS, APR_ENOTIMPL where the family is not supported
+ *         (e.g. APR_UNIX on Windows before Windows 10 1803, or a family
+ *         without a loopback address on the system) or for a type
+ *         the loopback or path implementation doesn't support (anything
+ *         but SOCK_STREAM with APR_UNIX on Windows), else the system's error
+ *         (e.g. for a type socketpair() doesn't support).
+ * @remark How the pair is made depends on the family and the system:
+ *         with APR_UNIX on Unix, by socketpair(); with APR_UNIX on Windows,
+ *         by connecting to a listener of its own, bound to a temporary path
+ *         that is removed once connected; with APR_INET or APR_INET6, by a
+ *         connection through the loopback (SOCK_STREAM) or two loopback
+ *         sockets connected to each other (SOCK_DGRAM), which may drop
+ *         datagrams as UDP does.  Except with socketpair(), the peer is
+ *         checked to be the other socket of the pair.
+ * @remark The sockets are blocking and not inherited by child processes.
+ *         Each can be closed with apr_socket_close(), else it is closed
+ *         when the pool is cleared or destroyed.
+ */
+APR_DECLARE(apr_status_t) apr_socket_pair_create(apr_socket_t **sock1,
+                                                 apr_socket_t **sock2,
+                                                 int family, int type,
+                                                 apr_pool_t *cont);
+
+/**
  * Shutdown either reading, writing, or both sides of a socket.
  * @param thesocket The socket to close
  * @param how How to shutdown the socket.  One of:

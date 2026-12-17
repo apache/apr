@@ -104,6 +104,7 @@ CLEAN :
 	-@erase "$(INTDIR)\shm.obj"
 	-@erase "$(INTDIR)\signals.obj"
 	-@erase "$(INTDIR)\sockaddr.obj"
+	-@erase "$(INTDIR)\socket_pair.obj"
 	-@erase "$(INTDIR)\socket_util.obj"
 	-@erase "$(INTDIR)\socket_pipe.obj"
 	-@erase "$(INTDIR)\sockets.obj"
@@ -225,6 +226,7 @@ LINK32_OBJS= \
 	"$(INTDIR)\sendrecv.obj" \
 	"$(INTDIR)\sockaddr.obj" \
 	"$(INTDIR)\sockets.obj" \
+	"$(INTDIR)\socket_pair.obj" \
 	"$(INTDIR)\socket_util.obj" \
 	"$(INTDIR)\socket_pipe.obj" \
 	"$(INTDIR)\sockopt.obj" \
@@ -354,6 +356,7 @@ CLEAN :
 	-@erase "$(INTDIR)\shm.obj"
 	-@erase "$(INTDIR)\signals.obj"
 	-@erase "$(INTDIR)\sockaddr.obj"
+	-@erase "$(INTDIR)\socket_pair.obj"
 	-@erase "$(INTDIR)\socket_util.obj"
 	-@erase "$(INTDIR)\socket_pipe.obj"
 	-@erase "$(INTDIR)\sockets.obj"
@@ -475,6 +478,7 @@ LINK32_OBJS= \
 	"$(INTDIR)\sendrecv.obj" \
 	"$(INTDIR)\sockaddr.obj" \
 	"$(INTDIR)\sockets.obj" \
+	"$(INTDIR)\socket_pair.obj" \
 	"$(INTDIR)\socket_util.obj" \
 	"$(INTDIR)\socket_pipe.obj" \
 	"$(INTDIR)\sockopt.obj" \
@@ -606,6 +610,7 @@ CLEAN :
 	-@erase "$(INTDIR)\shm.obj"
 	-@erase "$(INTDIR)\signals.obj"
 	-@erase "$(INTDIR)\sockaddr.obj"
+	-@erase "$(INTDIR)\socket_pair.obj"
 	-@erase "$(INTDIR)\socket_util.obj"
 	-@erase "$(INTDIR)\socket_pipe.obj"
 	-@erase "$(INTDIR)\sockets.obj"
@@ -725,6 +730,7 @@ LINK32_OBJS= \
 	"$(INTDIR)\sendrecv.obj" \
 	"$(INTDIR)\sockaddr.obj" \
 	"$(INTDIR)\sockets.obj" \
+	"$(INTDIR)\socket_pair.obj" \
 	"$(INTDIR)\socket_util.obj" \
 	"$(INTDIR)\socket_pipe.obj" \
 	"$(INTDIR)\sockopt.obj" \
@@ -856,6 +862,7 @@ CLEAN :
 	-@erase "$(INTDIR)\shm.obj"
 	-@erase "$(INTDIR)\signals.obj"
 	-@erase "$(INTDIR)\sockaddr.obj"
+	-@erase "$(INTDIR)\socket_pair.obj"
 	-@erase "$(INTDIR)\socket_util.obj"
 	-@erase "$(INTDIR)\socket_pipe.obj"
 	-@erase "$(INTDIR)\sockets.obj"
@@ -975,6 +982,7 @@ LINK32_OBJS= \
 	"$(INTDIR)\sendrecv.obj" \
 	"$(INTDIR)\sockaddr.obj" \
 	"$(INTDIR)\sockets.obj" \
+	"$(INTDIR)\socket_pair.obj" \
 	"$(INTDIR)\socket_util.obj" \
 	"$(INTDIR)\socket_pipe.obj" \
 	"$(INTDIR)\sockopt.obj" \
@@ -1314,6 +1322,12 @@ SOURCE=.\network_io\win32\sendrecv.c
 SOURCE=.\network_io\unix\sockaddr.c
 
 "$(INTDIR)\sockaddr.obj" : $(SOURCE) "$(INTDIR)" ".\include\apr.h"
+	$(CPP) $(CPP_PROJ) $(SOURCE)
+
+
+SOURCE=.\network_io\unix\socket_pair.c
+
+"$(INTDIR)\socket_pair.obj" : $(SOURCE) "$(INTDIR)" ".\include\apr.h"
 	$(CPP) $(CPP_PROJ) $(SOURCE)
 
 
