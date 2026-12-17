@@ -15,6 +15,7 @@
  */
 
 #include "apr_arch_networkio.h"
+#include "apr_network_io_internal.h"
 #include "apr_arch_inherit.h"
 #include "apr_network_io.h"
 #include "apr_general.h"
@@ -141,7 +142,8 @@ APR_DECLARE(apr_status_t) apr_socket_bind(apr_socket_t *sock,
              sa->salen) == -1)
         return APR_OS2_STATUS(sock_errno());
     else {
-        sock->local_addr = sa;
+        /* The socket's own copy, the caller's may not live as long */
+        apr__sockaddr_copy_from(sock->local_addr, sa);
         /* sin_port and sin6_port are at the same offset (RFC 3493) */
         if (sock->local_addr->sa.sin.sin_port == 0) { /* no need for ntohs() when comparing w/ 0 */
             sock->local_port_unknown = 1; /* kernel got us an ephemeral port */
@@ -177,14 +179,11 @@ APR_DECLARE(apr_status_t) apr_socket_accept(apr_socket_t **new,
         return APR_OS2_STATUS(sock_errno());
     }
 
-    *(*new)->local_addr = *sock->local_addr;
-    (*new)->local_addr->pool = connection_context;
+    /* The listener's address, copied into the accepted socket's (in its
+     * own pool)
+     */
+    apr__sockaddr_copy_from((*new)->local_addr, sock->local_addr);
     (*new)->remote_addr->port = ntohs((*new)->remote_addr->sa.sin.sin_port);
-
-    /* fix up any pointers which are no longer valid */
-    if (sock->local_addr->sa.sin.sin_family == AF_INET) {
-        (*new)->local_addr->ipaddr_ptr = &(*new)->local_addr->sa.sin.sin_addr;
-    }
 
     apr_pool_cleanup_register((*new)->pool, (void *)(*new),
                         socket_cleanup, apr_pool_cleanup_null);
@@ -203,7 +202,8 @@ APR_DECLARE(apr_status_t) apr_socket_connect(apr_socket_t *sock,
         int namelen = sizeof(sock->local_addr->sa.sin);
         getsockname(sock->socketdes, (struct sockaddr *)&sock->local_addr->sa.sin,
                     &namelen);
-        sock->remote_addr = sa;
+        /* The socket's own copy, the caller's may not live as long */
+        apr__sockaddr_copy_from(sock->remote_addr, sa);
         return APR_SUCCESS;
     }
 }

@@ -1,6 +1,13 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_socket_bind, apr_socket_connect, apr_socket_accept: Keep the
+     socket's own copy of its addresses, rather than the caller's or the
+     listener's, which may not live as long.  Binding or connecting
+     several sockets with one apr_sockaddr_t no longer makes them share
+     (and overwrite) it: use apr_socket_addr_get() for a socket's address.
+     [Yann Ylavic]
+
   *) apr_general.h: Add APR_STATIC_ASSERT() for compile-time assertions.
      [Yann Ylavic]
 
