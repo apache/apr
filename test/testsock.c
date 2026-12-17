@@ -1244,6 +1244,75 @@ static void test_addr_own_copy(abts_case *tc, void *data)
     APR_ASSERT_SUCCESS(tc, "close the listener", apr_socket_close(sock));
 }
 
+#if APR_HAS_SENDFILE
+/* apr_socket_sendfile() leaves the socket as it was, not corked, whether
+ * there are headers, trailers or both, and when it times out
+ */
+static void test_sendfile_uncorked(abts_case *tc, void *data)
+{
+    static const char fname[] = "data/sendfile_uncorked.dat";
+    struct iovec hdr, trl;
+    apr_hdtr_t hdtr;
+    apr_socket_t *s1, *s2;
+    apr_file_t *f;
+    apr_off_t off;
+    apr_size_t len;
+    apr_int32_t on;
+    apr_status_t rv;
+    int i;
+
+    hdr.iov_base = "header";
+    hdr.iov_len = 6;
+    trl.iov_base = "trailer";
+    trl.iov_len = 7;
+    rv = apr_file_open(&f, fname, APR_FOPEN_READ | APR_FOPEN_WRITE | APR_FOPEN_CREATE
+                                  | APR_FOPEN_TRUNCATE | APR_FOPEN_BINARY
+                                  | APR_FOPEN_SENDFILE_ENABLED,
+                       APR_FPROT_OS_DEFAULT, p);
+    APR_ASSERT_SUCCESS(tc, "create the file", rv);
+    APR_ASSERT_SUCCESS(tc, "extend the file", apr_file_trunc(f, 16 * 1024 * 1024));
+
+    for (i = 1; i <= 4; i++) {
+        memset(&hdtr, 0, sizeof(hdtr));
+        if (i & 1) {
+            hdtr.headers = &hdr;
+            hdtr.numheaders = 1;
+        }
+        if (i & 2 || i == 4) {
+            hdtr.trailers = &trl;
+            hdtr.numtrailers = 1;
+        }
+        rv = apr_socket_pair_create(&s1, &s2, APR_INET, SOCK_STREAM, p);
+        APR_ASSERT_SUCCESS(tc, "socket pair", rv);
+        if (rv != APR_SUCCESS) {
+            break;
+        }
+        off = 0;
+        if (i < 4) {
+            len = 100;
+            rv = apr_socket_sendfile(s1, f, &hdtr, &off, &len, 0);
+            APR_ASSERT_SUCCESS(tc, "sendfile", rv);
+        }
+        else {
+            /* The peer doesn't read */
+            apr_socket_timeout_set(s1, apr_time_from_msec(50));
+            do {
+                len = 1024 * 1024;
+                rv = apr_socket_sendfile(s1, f, &hdtr, &off, &len, 0);
+            } while (rv == APR_SUCCESS);
+            ABTS_ASSERT(tc, "sendfile times out", APR_STATUS_IS_TIMEUP(rv));
+        }
+        rv = apr_socket_opt_get(s1, APR_TCP_NOPUSH, &on);
+        APR_ASSERT_SUCCESS(tc, "get APR_TCP_NOPUSH", rv);
+        ABTS_ASSERT(tc, apr_psprintf(p, "not corked after sendfile %d", i), !on);
+        apr_socket_close(s1);
+        apr_socket_close(s2);
+    }
+    apr_file_close(f);
+    apr_file_remove(fname, p);
+}
+#endif
+
 #if APR_HAVE_SOCKADDR_UN
 /* Windows has AF_UNIX sockets from Windows 10 1803 */
 static int unix_sockets_supported(void)
@@ -1598,6 +1667,9 @@ abts_suite *testsock(abts_suite *suite)
     abts_run_test(suite, test_wait_connect_failed, NULL);
     abts_run_test(suite, test_addr_own_copy, NULL);
     abts_run_test(suite, test_socket_pair, NULL);
+#if APR_HAS_SENDFILE
+    abts_run_test(suite, test_sendfile_uncorked, NULL);
+#endif
 #ifdef WIN32
     abts_run_test(suite, test_wait_urgent, NULL);
 #endif

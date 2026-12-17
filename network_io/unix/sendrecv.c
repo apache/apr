@@ -322,10 +322,7 @@ apr_status_t apr_socket_sendfile(apr_socket_t *sock, apr_file_t *file,
         arv = apr_socket_sendv(sock, hdtr->headers, hdtr->numheaders, &n);
         *len += n;
         if (arv != APR_SUCCESS) {
-            if (nopush_set) {
-                apr_socket_opt_set(sock, APR_TCP_NOPUSH, 0);
-            }
-            return arv;
+            goto done;
         }
 
         /* If this was a partial write and we aren't doing timeouts,
@@ -337,10 +334,7 @@ apr_status_t apr_socket_sendfile(apr_socket_t *sock, apr_file_t *file,
             total_hdrbytes += hdtr->headers[i].iov_len;
         }
         if (n < total_hdrbytes) {
-            if (nopush_set) {
-                return apr_socket_opt_set(sock, APR_TCP_NOPUSH, 0);
-            }
-            return APR_SUCCESS;
+            goto done;
         }
     }
 
@@ -361,7 +355,7 @@ apr_status_t apr_socket_sendfile(apr_socket_t *sock, apr_file_t *file,
 do_select:
         arv = apr_wait_for_io_or_timeout(NULL, sock, 0);
         if (arv != APR_SUCCESS) {
-            return arv;
+            goto done;
         }
         else {
             do {
@@ -375,21 +369,13 @@ do_select:
 
     if (rv == -1) {
         arv = errno;
-        if (nopush_set) {
-            apr_socket_opt_set(sock, APR_TCP_NOPUSH, 0);
-        }
-        return arv;
+        goto done;
     }
 
     *len += rv;
+    arv = APR_SUCCESS;
 
     if ((apr_size_t)rv < bytes_to_send) {
-        if (nopush_set) {
-            arv = apr_socket_opt_set(sock, APR_TCP_NOPUSH, 0);
-        }
-        else {
-            arv = APR_SUCCESS;
-        }
         if (rv > 0) {
 
             /* If this was a partial write, return now with the
@@ -399,7 +385,6 @@ do_select:
             if (sock->timeout > 0) {
                 sock->options |= APR_INCOMPLETE_WRITE;
             }
-            return arv;
         }
         else {
             /* If the file got smaller mid-request, eventually the offset
@@ -407,23 +392,25 @@ do_select:
              * Make this an error so the caller knows to log something and
              * exit.
              */
-            return APR_EOF;
+            arv = APR_EOF;
         }
+        goto done;
     }
 
     /* Now write the footers */
     if (hdtr->numtrailers > 0) {
         arv = apr_socket_sendv(sock, hdtr->trailers, hdtr->numtrailers, &n);
         *len += n;
-        if (nopush_set) {
-            apr_socket_opt_set(sock, APR_TCP_NOPUSH, 0);
-        }
-        if (arv != APR_SUCCESS) {
-            return arv;
-        }
     }
 
-    return APR_SUCCESS;
+done:
+    if (nopush_set) {
+        apr_status_t urv = apr_socket_opt_set(sock, APR_TCP_NOPUSH, 0);
+        if (arv == APR_SUCCESS) {
+            arv = urv;
+        }
+    }
+    return arv;
 }
 
 #elif defined(DARWIN)
