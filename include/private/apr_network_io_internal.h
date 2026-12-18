@@ -59,9 +59,12 @@ static APR_INLINE void apr__sockaddr_unix_terminate(apr_sockaddr_t *sa)
         apr_size_t end = path + sizeof(sa->sa.unx.sun_path);
 
         if ((apr_size_t)sa->salen > path && (apr_size_t)sa->salen < end) {
-            end = sa->salen;
+            /* GCC 15 with ASan warns if this indexes the union */
+            sa->sa.unx.sun_path[sa->salen - path] = '\0';
         }
-        ((char *)&sa->sa)[end] = '\0';
+        else {
+            ((char *)&sa->sa)[end] = '\0';
+        }
     }
 #else
     (void)sa;
