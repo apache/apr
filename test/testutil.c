@@ -29,6 +29,10 @@ apr_pool_t *p;
 /* APR_STATIC_ASSERT() at file scope (the build fails if it doesn't hold) */
 APR_STATIC_ASSERT(sizeof(apr_uint32_t) == 4, "apr_uint32_t has 32 bits");
 
+/* APR_CONCAT() expands its arguments before concatenating them */
+#define TESTUTIL_ONE 1
+APR_STATIC_ASSERT(APR_CONCAT(TESTUTIL_ONE, 0) == 10, "APR_CONCAT() expands");
+
 void apr_assert_success(abts_case* tc, const char* context, apr_status_t rv,
                         int lineno)
 {

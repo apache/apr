@@ -1,6 +1,9 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_general.h: Add APR_CONCAT() to concatenate two tokens after
+     expanding them.  [Yann Ylavic]
+
   *) configure: Add --enable-thread-debug, to check for errors in the use of
      mutexes.  [Joe Orton]
 
