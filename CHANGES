@@ -13,6 +13,12 @@ Changes for APR 1.8.0
      than APR_ENOTIMPL for a host name that isn't an absolute path.
      [Yann Ylavic]
 
+  *) apr_sockaddr_zone_set: Fix a numeric zone on systems where
+     if_nametoindex() doesn't fail with ENODEV, such as the BSDs, and an
+     unknown zone taken as success on Windows.  Allow a numeric zone above
+     32767, and refuse one with leading spaces, a sign or leading zeros.
+     [Joe Orton]
+
   *) apr_pollset, apr_pollcb: On Windows, the select and poll methods
      wake up through an AF_UNIX socket pair rather than a loopback TCP
      connection, where AF_UNIX is supported (see the APR_UNIX entry).
