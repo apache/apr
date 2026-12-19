@@ -79,7 +79,7 @@ APR_DECLARE(apr_jose_t *) apr_jose_json_make(apr_jose_t *jose, const char *cty,
 
 APR_DECLARE(apr_jose_signature_t *) apr_jose_signature_make(
         apr_jose_signature_t *signature, apr_json_value_t *header,
-        apr_json_value_t *protected, void *ctx, apr_pool_t *pool)
+        apr_json_value_t *protected_json, void *ctx, apr_pool_t *pool)
 {
 
     if (!signature) {
@@ -90,7 +90,7 @@ APR_DECLARE(apr_jose_signature_t *) apr_jose_signature_make(
     }
 
     signature->header = header;
-    signature->protected_header = protected;
+    signature->protected_json = protected_json;
     signature->ctx = ctx;
 
     return signature;
@@ -116,7 +116,7 @@ APR_DECLARE(apr_jose_recipient_t *) apr_jose_recipient_make(
 
 APR_DECLARE(apr_jose_encryption_t *) apr_jose_encryption_make(
         apr_jose_encryption_t *encryption, apr_json_value_t *header,
-        apr_json_value_t *protected_header, apr_pool_t *pool)
+        apr_json_value_t *protected_json, apr_pool_t *pool)
 {
 
     if (!encryption) {
@@ -127,7 +127,7 @@ APR_DECLARE(apr_jose_encryption_t *) apr_jose_encryption_make(
     }
 
     encryption->unprotected = header;
-    encryption->protected = protected_header;
+    encryption->protected_json = protected_json;
 
     return encryption;
 }

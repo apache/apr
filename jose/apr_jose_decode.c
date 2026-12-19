@@ -208,7 +208,7 @@ apr_status_t apr_jose_decode_jws_signature(apr_jose_t **jose,
      * object.
      */
 
-    status = apr_json_decode(&signature->protected_header, phs, phlen, &offset,
+    status = apr_json_decode(&signature->protected_json, phs, phlen, &offset,
     APR_JSON_FLAGS_WHITESPACE, level, pool);
     if (APR_SUCCESS != status) {
         char buf[1024];
@@ -234,10 +234,10 @@ apr_status_t apr_jose_decode_jws_signature(apr_jose_t **jose,
      */
 
     if (uh) {
-        signature->header = apr_json_overlay(pool, signature->protected_header,
+        signature->header = apr_json_overlay(pool, signature->protected_json,
                 uh, APR_JSON_FLAGS_STRICT);
     } else {
-        signature->header = signature->protected_header;
+        signature->header = signature->protected_json;
     }
 
     /*
@@ -300,7 +300,7 @@ apr_status_t apr_jose_decode_jwe_recipient(apr_jose_t **jose,
      */
 
     header = apr_json_overlay(pool, recipient->header,
-            apr_json_overlay(pool, encryption->protected,
+            apr_json_overlay(pool, encryption->protected_json,
                     encryption->unprotected, APR_JSON_FLAGS_STRICT),
             APR_JSON_FLAGS_STRICT);
 
@@ -552,7 +552,7 @@ apr_status_t apr_jose_decode_compact_jwe(apr_jose_t **jose, const char *left,
 
     /* protected header */
     if (ph) {
-        jwe->encryption->protected = ph;
+        jwe->encryption->protected_json = ph;
     }
 
     /* encrypted key */
@@ -1263,7 +1263,7 @@ apr_status_t apr_jose_decode_json_jwe(apr_jose_t **jose, apr_json_value_t *val,
             return APR_EINVAL;
         }
 
-        status = apr_json_decode(&jwe->encryption->protected, phs, phlen, &offset,
+        status = apr_json_decode(&jwe->encryption->protected_json, phs, phlen, &offset,
                 APR_JSON_FLAGS_WHITESPACE, level, pool);
         if (APR_SUCCESS != status) {
             char buf[1024];

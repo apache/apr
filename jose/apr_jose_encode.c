@@ -71,7 +71,7 @@ static apr_status_t apr_jose_encode_compact_jwe(apr_bucket_brigade *brigade,
      */
 
     status = apr_jose_encode_base64_json(brigade, flush, ctx,
-            jwe->encryption->protected, p);
+            jwe->encryption->protected_json, p);
     if (APR_SUCCESS != status) {
         return status;
     }
@@ -205,7 +205,7 @@ static apr_status_t apr_jose_encode_compact_jws(apr_bucket_brigade *brigade,
 
     if (jws->signature) {
         status = apr_jose_encode_base64_json(bb, flush, ctx,
-                jws->signature->protected_header, p);
+                jws->signature->protected_json, p);
         if (APR_SUCCESS != status) {
             return status;
         }
@@ -285,10 +285,10 @@ static apr_status_t apr_jose_encode_json_jwe(apr_bucket_brigade *brigade,
     if (jwe->encryption) {
         apr_jose_encryption_t *e = jwe->encryption;
 
-        if (e->protected) {
+        if (e->protected_json) {
 
             status = apr_jose_encode_base64_json(bb, flush, ctx,
-                    e->protected, p);
+                    e->protected_json, p);
             if (APR_SUCCESS != status) {
                 return status;
             }
@@ -529,7 +529,7 @@ static apr_status_t apr_jose_encode_json_jws(apr_bucket_brigade *brigade,
         /* create protected header */
 
         status = apr_jose_encode_base64_json(bb, flush, ctx,
-                jws->signature->protected_header, p);
+                jws->signature->protected_json, p);
         if (APR_SUCCESS != status) {
             return status;
         }
@@ -604,7 +604,7 @@ static apr_status_t apr_jose_encode_json_jws(apr_bucket_brigade *brigade,
             /* create protected header */
 
             status = apr_jose_encode_base64_json(bb, flush, ctx,
-                    sig->protected_header, p);
+                    sig->protected_json, p);
             if (APR_SUCCESS != status) {
                 return status;
             }

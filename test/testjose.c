@@ -31,7 +31,7 @@ static apr_status_t sign_cb(apr_bucket_brigade *bb, apr_jose_t *jose,
     apr_json_kv_t *alg = NULL;
 
     if (signature) {
-        apr_json_value_t *ph = signature->protected_header;
+        apr_json_value_t *ph = signature->protected_json;
 
         ABTS_INT_EQUAL(tc, APR_JSON_OBJECT, ph->type);
 
@@ -147,7 +147,7 @@ static apr_status_t verify_cb(apr_bucket_brigade *bb,
     *vflags = APR_JOSE_FLAG_NONE;
 
     if (signature) {
-        apr_json_value_t *ph = signature->protected_header;
+        apr_json_value_t *ph = signature->protected_json;
 
         ABTS_INT_EQUAL(tc, APR_JSON_OBJECT, ph->type);
 
@@ -266,9 +266,9 @@ static apr_status_t encrypt_cb(apr_bucket_brigade *brigade, apr_jose_t *jose,
 
     if (encryption) {
 
-        if (encryption->protected) {
+        if (encryption->protected_json) {
 
-            protected_header = encryption->protected;
+            protected_header = encryption->protected_json;
             if (protected_header) {
 
                 char buf[1024];
@@ -415,7 +415,7 @@ static apr_status_t encrypt_cb(apr_bucket_brigade *brigade, apr_jose_t *jose,
         }
 
         if (!alg) {
-            protected_header = encryption->protected;
+            protected_header = encryption->protected_json;
             if (protected_header) {
 
                 ABTS_INT_EQUAL(tc, APR_JSON_OBJECT, protected_header->type);
@@ -625,7 +625,7 @@ static void test_jose_encode_jws_compact_unsecured(abts_case *tc, void *data)
     cb.ctx = tc;
 
     signature.header = NULL;
-    apr_json_decode(&signature.protected_header, ph, APR_JSON_VALUE_STRING, &offset,
+    apr_json_decode(&signature.protected_json, ph, APR_JSON_VALUE_STRING, &offset,
             APR_JSON_FLAGS_WHITESPACE, 10, p);
 
     ba = apr_bucket_alloc_create(p);
@@ -679,7 +679,7 @@ static void test_jose_encode_jws_compact_hs256(abts_case *tc, void *data)
     cb.ctx = tc;
 
     signature.header = NULL;
-    apr_json_decode(&signature.protected_header, (const char *) ph, sizeof(ph), &offset,
+    apr_json_decode(&signature.protected_json, (const char *) ph, sizeof(ph), &offset,
             APR_JSON_FLAGS_WHITESPACE, 10, p);
 
     ba = apr_bucket_alloc_create(p);
@@ -756,11 +756,11 @@ static void test_jose_encode_jws_json_general(abts_case *tc, void *data)
 
     apr_json_decode(&signature1.header, (const char *) s1h, strlen(s1h), &offset,
             APR_JSON_FLAGS_WHITESPACE, 10, p);
-    apr_json_decode(&signature1.protected_header, (const char *) s1ph, strlen(s1ph), &offset,
+    apr_json_decode(&signature1.protected_json, (const char *) s1ph, strlen(s1ph), &offset,
             APR_JSON_FLAGS_WHITESPACE, 10, p);
     apr_json_decode(&signature2.header, (const char *) s2h, strlen(s2h), &offset,
             APR_JSON_FLAGS_WHITESPACE, 10, p);
-    apr_json_decode(&signature2.protected_header, (const char *) s2ph, strlen(s2ph), &offset,
+    apr_json_decode(&signature2.protected_json, (const char *) s2ph, strlen(s2ph), &offset,
             APR_JSON_FLAGS_WHITESPACE, 10, p);
 
     signature = apr_array_push(signatures);
@@ -826,7 +826,7 @@ static void test_jose_encode_jws_json_flattened(abts_case *tc, void *data)
 
     apr_json_decode(&signature2.header, (const char *) s2h, strlen(s2h), &offset,
             APR_JSON_FLAGS_WHITESPACE, 10, p);
-    apr_json_decode(&signature2.protected_header, (const char *) s2ph, strlen(s2ph), &offset,
+    apr_json_decode(&signature2.protected_json, (const char *) s2ph, strlen(s2ph), &offset,
             APR_JSON_FLAGS_WHITESPACE, 10, p);
 
     ba = apr_bucket_alloc_create(p);

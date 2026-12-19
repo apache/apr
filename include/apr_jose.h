@@ -534,7 +534,7 @@ typedef struct apr_jose_signature_t {
     /** JWS Header */
     apr_json_value_t *header;
     /** JWS Protected Header */
-    apr_json_value_t *protected_header;
+    apr_json_value_t *protected_json;
     /** JWS Signature */
     apr_jose_data_t sig;
     /** Caller specified context */
@@ -562,8 +562,8 @@ typedef struct apr_jose_encryption_t {
     /** JWE Shared Header */
     apr_json_value_t *unprotected;
     /** JWE Protected Header */
-    apr_json_value_t *protected;
-    /** JWE Protected Header (basde64url) */
+    apr_json_value_t *protected_json;
+    /** JWE Protected Header (base64url) */
     apr_jose_text_t protected64;
     /** JWE Initialization Vector */
     apr_jose_data_t iv;
@@ -646,7 +646,7 @@ struct apr_jose_t {
 typedef struct apr_jose_cb_t {
     /**
      * Callback that encrypts the content of the bucket brigade bb based
-     * on the parameters provided by the jwe->protected_header, and writes
+     * on the parameters provided by the encryption->protected_json, and writes
      * the resulting encrypted key to recipient->ekey, the initialisation vector
      * to encryption->iv, the additional authentication data to encryption->aad, the
      * cipher text to encryption->cipher, and the tag to encryption->tag.
@@ -965,14 +965,14 @@ APR_DECLARE(apr_jose_t *) apr_jose_jwks_make(apr_jose_t *jose,
  *
  * @param signature the result.
  * @param header the unprotected header.
- * @param protected the protected header.
+ * @param protected_json the protected header.
  * @param ctx user supplied context
  * @param pool the pool to use.
  * @return The apr_jose_signature_t is returned.
  */
 APR_DECLARE(apr_jose_signature_t *) apr_jose_signature_make(
         apr_jose_signature_t *signature, apr_json_value_t *header,
-        apr_json_value_t *protected, void *ctx, apr_pool_t *pool)
+        apr_json_value_t *protected_json, void *ctx, apr_pool_t *pool)
         __attribute__((nonnull(5)));
 
 /**
@@ -993,12 +993,12 @@ APR_DECLARE(apr_jose_recipient_t *) apr_jose_recipient_make(apr_jose_recipient_t
  *
  * @param encryption the result.
  * @param unprotected the unprotected shared header.
- * @param protected the protected header.
+ * @param protected_json the protected header.
  * @param pool the pool to use.
  * @return The apr_jose_encryption_t is returned.
  */
 APR_DECLARE(apr_jose_encryption_t *) apr_jose_encryption_make(apr_jose_encryption_t *encryption,
-        apr_json_value_t *unprotected, apr_json_value_t *protected,
+        apr_json_value_t *unprotected, apr_json_value_t *protected_json,
         apr_pool_t *pool)
         __attribute__((nonnull(4)));
 
