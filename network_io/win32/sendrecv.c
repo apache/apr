@@ -21,6 +21,7 @@
 #include "apr_network_io.h"
 #include "apr_lib.h"
 #include "apr_arch_file_io.h"
+#include "apr_network_io_internal.h"
 #if APR_HAVE_TIME_H
 #include <time.h>
 #endif
@@ -137,7 +138,7 @@ APR_DECLARE(apr_status_t) apr_socket_sendto(apr_socket_t *sock,
 
     rv = sendto(sock->socketdes, buf, (int)*len, flags,
                 (const struct sockaddr*)&where->sa,
-                where->salen);
+                apr__sockaddr_len(where));
     if (rv == SOCKET_ERROR) {
         *len = 0;
         return apr_get_netos_error();
@@ -164,6 +165,8 @@ APR_DECLARE(apr_status_t) apr_socket_recvfrom(apr_sockaddr_t *from,
         return apr_get_netos_error();
     }
 
+    apr__sockaddr_unix_unnamed(from, sock);
+    apr__sockaddr_unix_set(from, from->salen);
     apr_sockaddr_vars_set(from, from->sa.sin.sin_family,
                           ntohs(from->sa.sin.sin_port));
 

@@ -29,6 +29,9 @@
 #if APR_HAVE_UNISTD_H
 #include <unistd.h>
 #endif
+#if APR_HAVE_NETDB_H
+#include <netdb.h> /* NI_NUMERICHOST */
+#endif
 
 #define UNIX_SOCKET_NAME    "/tmp/apr-socket"
 #define IPV4_SOCKET_NAME    "127.0.0.1"
@@ -1345,6 +1348,84 @@ static void test_sendfile_uncorked(abts_case *tc, void *data)
 }
 #endif
 
+/* An IP address is read with its family's size, not the caller's salen */
+static void test_addr_wrong_salen(abts_case *tc, void *data)
+{
+    apr_sockaddr_t *sa, *cp;
+    char *ip;
+    apr_status_t rv;
+
+    rv = apr_sockaddr_info_get(&sa, "10.1.2.3", APR_INET, 8080, 0, p);
+    APR_ASSERT_SUCCESS(tc, "IPv4 address", rv);
+    sa->salen = 0;
+    APR_ASSERT_SUCCESS(tc, "copy", apr_sockaddr_info_copy(&cp, sa, p));
+    ABTS_ASSERT(tc, "the copy equals the source", apr_sockaddr_equal(cp, sa));
+    APR_ASSERT_SUCCESS(tc, "ip_get", apr_sockaddr_ip_get(&ip, cp));
+    ABTS_STR_EQUAL(tc, "10.1.2.3", ip);
+    ABTS_ASSERT(tc, "the copy's salen is its family's",
+                cp->salen == sizeof(struct sockaddr_in));
+
+    /* A numeric name, the address needing no resolver */
+    rv = apr_sockaddr_info_get(&sa, "127.0.0.1", APR_INET, 80, 0, p);
+    APR_ASSERT_SUCCESS(tc, "loopback address", rv);
+    sa->salen = 0;
+    APR_ASSERT_SUCCESS(tc, "getnameinfo", apr_getnameinfo(&ip, sa, NI_NUMERICHOST));
+    ABTS_STR_EQUAL(tc, "127.0.0.1", ip);
+}
+
+/* Connecting with a copy of the listener's address whose salen is wrong (more
+ * than the union) works, APR giving the system the family's size
+ */
+static void check_connect_wrong_salen(abts_case *tc, int family,
+                                      const char *name)
+{
+    apr_sockaddr_t *sa, *ls_addr, *cp, *remote;
+    apr_socket_t *ls, *cs;
+    apr_status_t rv;
+
+    rv = apr_sockaddr_info_get(&sa, name, family, 0, 0, p);
+    APR_ASSERT_SUCCESS(tc, "listener's address", rv);
+    rv = apr_socket_create(&ls, family, SOCK_STREAM, APR_PROTO_TCP, p);
+    if (APR_STATUS_IS_EAFNOSUPPORT(rv)) {
+        ABTS_NOT_IMPL(tc, "family not enabled");
+        return;
+    }
+    APR_ASSERT_SUCCESS(tc, "listener", rv);
+    if (apr_socket_bind(ls, sa) != APR_SUCCESS) {
+        apr_socket_close(ls);
+        ABTS_NOT_IMPL(tc, "no such address here");
+        return;
+    }
+    APR_ASSERT_SUCCESS(tc, "listen", apr_socket_listen(ls, 1));
+    rv = apr_socket_addr_get(&ls_addr, APR_LOCAL, ls);
+    APR_ASSERT_SUCCESS(tc, "listener's own address", rv);
+    APR_ASSERT_SUCCESS(tc, "copy", apr_sockaddr_info_copy(&cp, ls_addr, p));
+    cp->salen = 4096;
+    rv = apr_socket_create(&cs, family, SOCK_STREAM, APR_PROTO_TCP, p);
+    APR_ASSERT_SUCCESS(tc, "client", rv);
+    APR_ASSERT_SUCCESS(tc, "connect", apr_socket_connect(cs, cp));
+    rv = apr_socket_addr_get(&remote, APR_REMOTE, cs);
+    APR_ASSERT_SUCCESS(tc, "remote address", rv);
+    ABTS_ASSERT(tc, "the remote address is the listener's",
+                apr_sockaddr_equal(remote, ls_addr) && remote->port == ls_addr->port);
+    APR_ASSERT_SUCCESS(tc, "client close", apr_socket_close(cs));
+    APR_ASSERT_SUCCESS(tc, "listener close", apr_socket_close(ls));
+}
+
+static void test_connect_wrong_salen(abts_case *tc, void *data)
+{
+    check_connect_wrong_salen(tc, APR_INET, "127.0.0.1");
+}
+
+static void test_connect_wrong_salen6(abts_case *tc, void *data)
+{
+#if APR_HAVE_IPV6
+    check_connect_wrong_salen(tc, APR_INET6, "::1");
+#else
+    ABTS_NOT_IMPL(tc, "IPv6");
+#endif
+}
+
 #if APR_HAVE_SOCKADDR_UN
 /* Windows has AF_UNIX sockets from Windows 10 1803 */
 static int unix_sockets_supported(void)
@@ -1713,8 +1794,6 @@ static void test_unix_shorter_path_peer(abts_case *tc, void *data)
         apr_file_remove(names[i], p);
         rv = apr_sockaddr_info_get(&ca, names[i], APR_UNIX, 0, 0, p);
         APR_ASSERT_SUCCESS(tc, "sender's address", rv);
-        ca->salen = (apr_socklen_t)(APR_OFFSETOF(struct sockaddr_un, sun_path)
-                                    + strlen(names[i]));
         rv = apr_socket_create(&ss, APR_UNIX, SOCK_DGRAM, 0, p);
         APR_ASSERT_SUCCESS(tc, "sender's socket", rv);
         APR_ASSERT_SUCCESS(tc, "sender's bind", apr_socket_bind(ss, ca));
@@ -1844,6 +1923,342 @@ static void test_unix_file_removed_once(abts_case *tc, void *data)
     }
 #endif
 }
+
+/* An AF_UNIX address has its path's length (SUN_LEN()) and a NUL after it */
+static void check_unix_addr(abts_case *tc, const char *what,
+                            apr_sockaddr_t *sa, const char *path)
+{
+    apr_size_t len = strlen(path);
+    char *ip, *msg;
+    apr_status_t rv;
+
+    msg = apr_psprintf(p, "%s: family", what);
+    ABTS_ASSERT(tc, msg, sa->family == APR_UNIX);
+    msg = apr_psprintf(p, "%s: salen %d", what, (int)sa->salen);
+    ABTS_ASSERT(tc, msg, (apr_size_t)sa->salen
+                         == APR_OFFSETOF(struct sockaddr_un, sun_path) + len);
+    msg = apr_psprintf(p, "%s: ipaddr_len %d", what, sa->ipaddr_len);
+    ABTS_ASSERT(tc, msg, (apr_size_t)sa->ipaddr_len == len);
+    msg = apr_psprintf(p, "%s: NUL after the path", what);
+    ABTS_ASSERT(tc, msg, ((char *)sa->ipaddr_ptr)[len] == '\0');
+    rv = apr_sockaddr_ip_get(&ip, sa);
+    APR_ASSERT_SUCCESS(tc, apr_psprintf(p, "%s: ip_get", what), rv);
+    if (rv == APR_SUCCESS) {
+        ABTS_STR_EQUAL(tc, path, ip);
+    }
+}
+
+/* AF_UNIX addresses from APR, from the caller (with a salen short of the
+ * path's NUL) or filling sun_path up have their path's length
+ */
+static void test_unix_addr_len(abts_case *tc, void *data)
+{
+    const apr_size_t off = APR_OFFSETOF(struct sockaddr_un, sun_path);
+    apr_sockaddr_t *sa, *src, *cp, *ip, *la;
+    apr_os_sock_info_t info;
+    struct sockaddr_un un;
+    apr_socket_t *made;
+    apr_os_sock_t fd;
+    char *full;
+    apr_status_t rv;
+
+    rv = apr_sockaddr_info_get(&sa, "/x-l", APR_UNIX, 0, 0, p);
+    APR_ASSERT_SUCCESS(tc, "AF_UNIX address", rv);
+    check_unix_addr(tc, "info_get", sa, "/x-l");
+
+    /* The path with its NUL, salen set short of the NUL (simulating a
+     * system's shorter length), garbage after the NUL
+     */
+    src = apr_pcalloc(p, sizeof(*src));
+    src->pool = p;
+    src->family = APR_UNIX;
+    memset(&src->sa, 'X', sizeof(src->sa));
+    src->sa.unx.sun_family = AF_UNIX;
+    memcpy(src->sa.unx.sun_path, "/x-l", 5);
+    src->salen = (apr_socklen_t)(off + 4);
+    APR_ASSERT_SUCCESS(tc, "copy", apr_sockaddr_info_copy(&cp, src, p));
+    check_unix_addr(tc, "copy of a path with a short salen", cp, "/x-l");
+    ABTS_ASSERT(tc, "the copy equals the path's address",
+                apr_sockaddr_equal(cp, sa));
+
+    /* A path of an IPv4 address's length is not that address */
+    rv = apr_sockaddr_info_get(&ip, "47.120.45.108", APR_INET, 0, 0, p);
+    APR_ASSERT_SUCCESS(tc, "IPv4 address", rv);
+    ABTS_ASSERT(tc, "an AF_UNIX path is not an IPv4 address",
+                !apr_sockaddr_equal(sa, ip) && !apr_sockaddr_equal(ip, sa));
+
+    /* A path filling sun_path up, no NUL, from apr_os_sock_make() */
+    full = apr_palloc(p, sizeof(un.sun_path) + 1);
+    memset(full, 'x', sizeof(un.sun_path));
+    full[0] = '/';
+    full[sizeof(un.sun_path)] = '\0';
+    memset(&un, 0, sizeof(un));
+    un.sun_family = AF_UNIX;
+    memcpy(un.sun_path, full, sizeof(un.sun_path));
+    fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    ABTS_ASSERT(tc, "AF_UNIX socket", fd != (apr_os_sock_t)-1);
+    memset(&info, 0, sizeof(info));
+    info.os_sock = &fd;
+    info.local = (struct sockaddr *)&un;
+    info.family = APR_UNIX;
+    info.type = SOCK_STREAM;
+    APR_ASSERT_SUCCESS(tc, "make", apr_os_sock_make(&made, &info, p));
+    rv = apr_socket_addr_get(&la, APR_LOCAL, made);
+    APR_ASSERT_SUCCESS(tc, "made socket's address", rv);
+    check_unix_addr(tc, "full sun_path", la, full);
+    APR_ASSERT_SUCCESS(tc, "copy", apr_sockaddr_info_copy(&cp, la, p));
+    check_unix_addr(tc, "copy of a full sun_path", cp, full);
+    APR_ASSERT_SUCCESS(tc, "close", apr_socket_close(made));
+}
+
+/* One address receiving from a peer with a long path, then a short one, then
+ * an unnamed one has each one's address only
+ */
+static void test_unix_reused_from(abts_case *tc, void *data)
+{
+    const char *srv = apr_pstrcat(p, socket_name, "-from", NULL);
+    const char *names[3];
+    apr_sockaddr_t *sa, *ca, *la, from;
+    apr_socket_t *rs, *ss;
+    apr_size_t len;
+    char buf[8];
+    apr_status_t rv;
+    int i;
+
+    names[0] = apr_pstrcat(p, socket_name, "-longer", NULL);
+    names[1] = apr_pstrcat(p, socket_name, "-l", NULL);
+    names[2] = NULL; /* unnamed */
+    rv = apr_socket_create(&rs, APR_UNIX, SOCK_DGRAM, 0, p);
+    if (rv != APR_SUCCESS) {
+        ABTS_NOT_IMPL(tc, "no AF_UNIX datagrams here");
+        return;
+    }
+    apr_file_remove(srv, p);
+    rv = apr_sockaddr_info_get(&sa, srv, APR_UNIX, 0, 0, p);
+    APR_ASSERT_SUCCESS(tc, "receiver's address", rv);
+    APR_ASSERT_SUCCESS(tc, "receiver's bind", apr_socket_bind(rs, sa));
+
+    /* Not NUL-filled, as an address on the stack */
+    memset(&from, 'X', sizeof(from));
+    from.pool = p;
+    for (i = 0; i < 3; i++) {
+        rv = apr_socket_create(&ss, APR_UNIX, SOCK_DGRAM, 0, p);
+        APR_ASSERT_SUCCESS(tc, "sender's socket", rv);
+        if (names[i]) {
+            apr_file_remove(names[i], p);
+            rv = apr_sockaddr_info_get(&ca, names[i], APR_UNIX, 0, 0, p);
+            APR_ASSERT_SUCCESS(tc, "sender's address", rv);
+            APR_ASSERT_SUCCESS(tc, "sender's bind", apr_socket_bind(ss, ca));
+        }
+        rv = apr_socket_addr_get(&la, APR_LOCAL, ss);
+        APR_ASSERT_SUCCESS(tc, "sender's own address", rv);
+        check_unix_addr(tc, "sender", la, names[i] ? names[i] : "");
+
+        len = 1;
+        APR_ASSERT_SUCCESS(tc, "send", apr_socket_sendto(ss, sa, 0, "x", &len));
+        len = sizeof(buf);
+        rv = apr_socket_recvfrom(&from, rs, 0, buf, &len);
+        APR_ASSERT_SUCCESS(tc, "receive", rv);
+        check_unix_addr(tc, "from", &from, names[i] ? names[i] : "");
+        ABTS_ASSERT(tc, "from is the sender's address",
+                    apr_sockaddr_equal(&from, la));
+        APR_ASSERT_SUCCESS(tc, "sender's close", apr_socket_close(ss));
+    }
+    APR_ASSERT_SUCCESS(tc, "receiver's close", apr_socket_close(rs));
+}
+
+/* A caller's AF_UNIX address, whose sun_path is edited with salen, ipaddr_len
+ * and hostname left alone, is the path in sun_path: APR reads it so, and
+ * writes nothing in it
+ */
+static void test_unix_caller_path(abts_case *tc, const char *what,
+                                  const char *base, const char *path)
+{
+    apr_sockaddr_t *edited, *fresh, *cp, *la, saved;
+    apr_socket_t *ls, *cs;
+    apr_status_t rv;
+    char *ip, *msg;
+
+    apr_file_remove(base, p);
+    apr_file_remove(path, p);
+    rv = apr_sockaddr_info_get(&edited, base, APR_UNIX, 0, 0, p);
+    APR_ASSERT_SUCCESS(tc, "caller's address", rv);
+    ABTS_ASSERT(tc, "the path fits", strlen(path) < sizeof(edited->sa.unx.sun_path));
+    strcpy(edited->sa.unx.sun_path, path);
+    rv = apr_sockaddr_info_get(&fresh, path, APR_UNIX, 0, 0, p);
+    APR_ASSERT_SUCCESS(tc, "fresh address", rv);
+    memcpy(&saved, edited, sizeof(saved));
+
+    /* Not what APR made: its salen and ipaddr_len are the base's */
+    msg = apr_psprintf(p, "%s: bind", what);
+    rv = apr_socket_create(&ls, APR_UNIX, SOCK_STREAM, 0, p);
+    APR_ASSERT_SUCCESS(tc, "listener", rv);
+    APR_ASSERT_SUCCESS(tc, msg, apr_socket_bind(ls, edited));
+    APR_ASSERT_SUCCESS(tc, "listen", apr_socket_listen(ls, 2));
+    ABTS_ASSERT(tc, "bind leaves the caller's address alone",
+                memcmp(&saved, edited, sizeof(saved)) == 0);
+    rv = apr_socket_addr_get(&la, APR_LOCAL, ls);
+    APR_ASSERT_SUCCESS(tc, "listener's address", rv);
+    check_unix_addr(tc, apr_pstrcat(p, what, ": bound", NULL), la, path);
+
+    /* Both a fresh address and the edited one reach the listener */
+    rv = apr_socket_create(&cs, APR_UNIX, SOCK_STREAM, 0, p);
+    APR_ASSERT_SUCCESS(tc, "client", rv);
+    msg = apr_psprintf(p, "%s: connect with a fresh address", what);
+    APR_ASSERT_SUCCESS(tc, msg, apr_socket_connect(cs, fresh));
+    APR_ASSERT_SUCCESS(tc, "client close", apr_socket_close(cs));
+    rv = apr_socket_create(&cs, APR_UNIX, SOCK_STREAM, 0, p);
+    APR_ASSERT_SUCCESS(tc, "client", rv);
+    msg = apr_psprintf(p, "%s: connect", what);
+    APR_ASSERT_SUCCESS(tc, msg, apr_socket_connect(cs, edited));
+    ABTS_ASSERT(tc, "connect leaves the caller's address alone",
+                memcmp(&saved, edited, sizeof(saved)) == 0);
+    APR_ASSERT_SUCCESS(tc, "client close", apr_socket_close(cs));
+    APR_ASSERT_SUCCESS(tc, "listener close", apr_socket_close(ls));
+    apr_file_remove(path, p);
+
+    /* And the edited address as the one connected to, a fresh one bound */
+    rv = apr_socket_create(&ls, APR_UNIX, SOCK_STREAM, 0, p);
+    APR_ASSERT_SUCCESS(tc, "listener", rv);
+    APR_ASSERT_SUCCESS(tc, "bind fresh", apr_socket_bind(ls, fresh));
+    APR_ASSERT_SUCCESS(tc, "listen", apr_socket_listen(ls, 1));
+    rv = apr_socket_create(&cs, APR_UNIX, SOCK_STREAM, 0, p);
+    APR_ASSERT_SUCCESS(tc, "client", rv);
+    msg = apr_psprintf(p, "%s: connect to a fresh bind", what);
+    APR_ASSERT_SUCCESS(tc, msg, apr_socket_connect(cs, edited));
+    APR_ASSERT_SUCCESS(tc, "client close", apr_socket_close(cs));
+    APR_ASSERT_SUCCESS(tc, "listener close", apr_socket_close(ls));
+    apr_file_remove(path, p);
+
+    /* ip_get, equal and info_copy go by the path */
+    rv = apr_sockaddr_ip_get(&ip, edited);
+    APR_ASSERT_SUCCESS(tc, "ip_get", rv);
+    ABTS_STR_EQUAL(tc, path, ip);
+    ABTS_ASSERT(tc, "equal to a fresh address",
+                apr_sockaddr_equal(edited, fresh)
+                && apr_sockaddr_equal(fresh, edited));
+    rv = apr_sockaddr_info_copy(&cp, edited, p);
+    APR_ASSERT_SUCCESS(tc, "copy", rv);
+    check_unix_addr(tc, apr_pstrcat(p, what, ": copy", NULL), cp, path);
+    ABTS_ASSERT(tc, "the copy equals", apr_sockaddr_equal(cp, edited));
+    ABTS_ASSERT(tc, "ip_get, equal and copy leave the caller's address alone",
+                memcmp(&saved, edited, sizeof(saved)) == 0);
+}
+
+static void test_unix_edited_longer(abts_case *tc, void *data)
+{
+    test_unix_caller_path(tc, "longer",
+                          apr_pstrcat(p, socket_name, "-e", NULL),
+                          apr_pstrcat(p, socket_name, "-edited-longer", NULL));
+}
+
+static void test_unix_edited_shorter(abts_case *tc, void *data)
+{
+    test_unix_caller_path(tc, "shorter",
+                          apr_pstrcat(p, socket_name, "-edited-base-long", NULL),
+                          apr_pstrcat(p, socket_name, "-s", NULL));
+}
+
+/* A path filling sun_path (no NUL, an address the caller built) is kept
+ * whole by a copy, and read whole by ip_get, equal and, where the system
+ * allows such a path, bind and connect
+ */
+static void test_unix_edited_full(abts_case *tc, void *data)
+{
+    apr_sockaddr_t *sa, *cp, saved;
+    apr_socket_t *ls, *cs;
+    apr_size_t len, size;
+    const char *dir;
+    char *full, *ip;
+    apr_status_t rv;
+
+    rv = apr_temp_dir_get(&dir, p);
+    APR_ASSERT_SUCCESS(tc, "temp dir", rv);
+    rv = apr_sockaddr_info_get(&sa, "/x", APR_UNIX, 0, 0, p);
+    APR_ASSERT_SUCCESS(tc, "caller's address", rv);
+    size = sizeof(sa->sa.unx.sun_path);
+    len = strlen(dir);
+    if (len + 2 > size) {
+        ABTS_NOT_IMPL(tc, "temp dir too long for a full sun_path");
+        return;
+    }
+    full = apr_palloc(p, size + 1);
+    memcpy(full, dir, len);
+    full[len] = '/';
+    memset(full + len + 1, 'y', size - len - 1);
+    full[size] = '\0';
+    memcpy(sa->sa.unx.sun_path, full, size);
+    memcpy(&saved, sa, sizeof(saved));
+
+    rv = apr_sockaddr_info_copy(&cp, sa, p);
+    APR_ASSERT_SUCCESS(tc, "copy", rv);
+    check_unix_addr(tc, "copy of a full path", cp, full);
+    rv = apr_sockaddr_ip_get(&ip, sa);
+    APR_ASSERT_SUCCESS(tc, "ip_get", rv);
+    ABTS_STR_EQUAL(tc, full, ip);
+    ABTS_ASSERT(tc, "equal to its copy", apr_sockaddr_equal(sa, cp)
+                                         && apr_sockaddr_equal(cp, sa));
+    ABTS_ASSERT(tc, "the caller's address is left alone",
+                memcmp(&saved, sa, sizeof(saved)) == 0);
+
+    apr_file_remove(full, p);
+    rv = apr_socket_create(&ls, APR_UNIX, SOCK_STREAM, 0, p);
+    APR_ASSERT_SUCCESS(tc, "listener", rv);
+    rv = apr_socket_bind(ls, sa);
+    if (rv != APR_SUCCESS) {
+        apr_socket_close(ls);
+        ABTS_NOT_IMPL(tc, "no AF_UNIX path filling sun_path here");
+        return;
+    }
+    APR_ASSERT_SUCCESS(tc, "listen", apr_socket_listen(ls, 1));
+    rv = apr_socket_create(&cs, APR_UNIX, SOCK_STREAM, 0, p);
+    APR_ASSERT_SUCCESS(tc, "client", rv);
+    APR_ASSERT_SUCCESS(tc, "connect", apr_socket_connect(cs, sa));
+    ABTS_ASSERT(tc, "bind and connect leave the caller's address alone",
+                memcmp(&saved, sa, sizeof(saved)) == 0);
+    APR_ASSERT_SUCCESS(tc, "client close", apr_socket_close(cs));
+    APR_ASSERT_SUCCESS(tc, "listener close", apr_socket_close(ls));
+    apr_file_remove(full, p);
+}
+
+/* A hand-built AF_UNIX address (family, sun_family and path only, as a caller
+ * may fill it: no ipaddr_ptr, no salen) is read by its path, also when
+ * connecting to the listener bound from the same path
+ */
+static void test_unix_hand_built(abts_case *tc, void *data)
+{
+    const char *path = apr_pstrcat(p, socket_name, "-hand", NULL);
+    apr_sockaddr_t *sa, *hand, *remote;
+    apr_socket_t *ls, *cs;
+    apr_status_t rv;
+    char *ip;
+
+    apr_file_remove(path, p);
+    rv = apr_sockaddr_info_get(&sa, path, APR_UNIX, 0, 0, p);
+    APR_ASSERT_SUCCESS(tc, "listener's address", rv);
+    ABTS_ASSERT(tc, "the path fits", strlen(path) < sizeof(hand->sa.unx.sun_path));
+    hand = apr_pcalloc(p, sizeof(*hand));
+    hand->pool = p;
+    hand->family = APR_UNIX;
+    hand->sa.unx.sun_family = AF_UNIX;
+    strcpy(hand->sa.unx.sun_path, path);
+
+    rv = apr_socket_create(&ls, APR_UNIX, SOCK_STREAM, 0, p);
+    APR_ASSERT_SUCCESS(tc, "listener", rv);
+    APR_ASSERT_SUCCESS(tc, "bind", apr_socket_bind(ls, sa));
+    APR_ASSERT_SUCCESS(tc, "listen", apr_socket_listen(ls, 1));
+    rv = apr_socket_create(&cs, APR_UNIX, SOCK_STREAM, 0, p);
+    APR_ASSERT_SUCCESS(tc, "client", rv);
+    APR_ASSERT_SUCCESS(tc, "connect", apr_socket_connect(cs, hand));
+    rv = apr_socket_addr_get(&remote, APR_REMOTE, cs);
+    APR_ASSERT_SUCCESS(tc, "remote address", rv);
+    check_unix_addr(tc, "remote", remote, path);
+    APR_ASSERT_SUCCESS(tc, "ip_get", apr_sockaddr_ip_get(&ip, remote));
+    ABTS_STR_EQUAL(tc, path, ip);
+    APR_ASSERT_SUCCESS(tc, "client close", apr_socket_close(cs));
+    APR_ASSERT_SUCCESS(tc, "listener close", apr_socket_close(ls));
+    apr_file_remove(path, p);
+}
 #endif
 
 abts_suite *testsock(abts_suite *suite)
@@ -1876,6 +2291,9 @@ abts_suite *testsock(abts_suite *suite)
     abts_run_test(suite, test_nonblock_inheritance, NULL);
     abts_run_test(suite, test_freebind, NULL);
     abts_run_test(suite, test_zone, NULL);
+    abts_run_test(suite, test_addr_wrong_salen, NULL);
+    abts_run_test(suite, test_connect_wrong_salen, NULL);
+    abts_run_test(suite, test_connect_wrong_salen6, NULL);
 #if APR_HAVE_SOCKADDR_UN
     if (unix_sockets_supported()) {
         socket_name = unix_socket_name();
@@ -1896,6 +2314,12 @@ abts_suite *testsock(abts_suite *suite)
         abts_run_test(suite, test_unix_shorter_path_peer, NULL);
         abts_run_test(suite, test_unix_os_sock_put, NULL);
         abts_run_test(suite, test_unix_file_removed_once, NULL);
+        abts_run_test(suite, test_unix_addr_len, NULL);
+        abts_run_test(suite, test_unix_reused_from, NULL);
+        abts_run_test(suite, test_unix_edited_longer, NULL);
+        abts_run_test(suite, test_unix_edited_shorter, NULL);
+        abts_run_test(suite, test_unix_edited_full, NULL);
+        abts_run_test(suite, test_unix_hand_built, NULL);
     }
     else {
         abts_run_test(suite, unix_sockets_not_impl, NULL);

@@ -259,7 +259,9 @@ struct apr_sockaddr_t {
     apr_port_t port;
     /** The family */
     apr_int32_t family;
-    /** How big is the sockaddr we're using? */
+    /** How big is the sockaddr we're using?  For APR_UNIX, the address is
+     *  the path in sa.unx.sun_path, up to its NUL or the end of sun_path;
+     *  salen and ipaddr_len are set from it in the addresses APR makes. */
     apr_socklen_t salen;
     /** How big is the ip address structure we're using? */
     int ipaddr_len;
