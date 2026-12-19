@@ -128,15 +128,18 @@ static apr_size_t boundary_size;
  *            the lists are being changed.
  * @invariant kept_index is the total size of the nodes in the lists, in
  *            BOUNDARY_SIZE multiples.
- * @invariant If there is a mutex, the lists, max_index, max_free_index and
- *            kept_index are changed only while it is locked, until
- *            the allocator is destroyed. max_index and free[0] are
- *            written only with allocator_hint_set(). They may be read while
- *            the mutex is not locked, but only with allocator_hint_get(),
- *            and only if ALLOCATOR_HINT_ATOMIC is 1.
+ * @invariant While the allocator has a mutex, the lists, max_index,
+ *            max_free_index and kept_index are changed only with it locked.
+ *            max_index and free[0] are written only with
+ *            allocator_hint_set(). They may be read while the mutex is not
+ *            locked, but only with allocator_hint_get(), and only if
+ *            ALLOCATOR_HINT_ATOMIC is 1.
  * @invariant If there is an owner, the allocator is destroyed when that pool
  *            is.
  * @invariant max_free_index is changed only by apr_allocator_max_free_set().
+ * @invariant mutex is changed only by apr_allocator_mutex_set(), while no
+ *            other thread uses the allocator or a pool whose allocator it
+ *            is.
  */
 
 struct apr_allocator_t {

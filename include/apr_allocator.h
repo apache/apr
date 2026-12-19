@@ -92,9 +92,9 @@ struct apr_memnode_t {
  * @post If the result is not APR_SUCCESS, *allocator is NULL.
  * @post Nothing else the caller may use is changed, other than errno.
  * @remark The allocator, and the nodes it keeps, are given back to the
- *         system only by apr_allocator_destroy(): call it, or make the
- *         allocator's owner a pool that has it (apr_allocator_owner_set()),
- *         whose destruction destroys it.
+ *         system only by apr_allocator_destroy(): call it, or make a pool
+ *         whose allocator it is its owner (apr_allocator_owner_set()), so
+ *         that the pool's destruction destroys it.
  * @remark It uses nothing another thread may be using, so several threads
  *         may call it at once.
  */
@@ -137,7 +137,7 @@ APR_DECLARE(void) apr_allocator_destroy(apr_allocator_t *allocator)
  * @pre allocator has been created, and is not destroyed before the call
  *      returns.
  * @pre If allocator has no mutex, then during the call no other thread uses
- *      it, or a pool that has it, or creates a pool with it.
+ *      it, or a pool whose allocator it is, or creates a pool with it.
  * @pre If allocator has a mutex, the calling thread does not hold it.
  * @post If the result is not NULL, it is a node held by the caller (see
  *       apr_memnode_t). Its next is NULL, its first_avail is
@@ -171,7 +171,7 @@ APR_DECLARE(apr_memnode_t *) apr_allocator_alloc(apr_allocator_t *allocator,
  * @pre Each node's index and endp are as allocation left them; its ref,
  *      free_index and first_avail, and its bytes, may hold anything.
  * @pre If allocator has no mutex, then during the call no other thread uses
- *      it, or a pool that has it, or creates a pool with it.
+ *      it, or a pool whose allocator it is, or creates a pool with it.
  * @pre If allocator has a mutex, the calling thread does not hold it.
  * @post Each node is either kept in one of allocator's free lists, from
  *       which apr_allocator_alloc() may return it again, or its memory is
@@ -234,9 +234,45 @@ APR_DECLARE(void) apr_allocator_max_free_set(apr_allocator_t *allocator,
 
 #if APR_HAS_THREADS
 /**
- * Set a mutex for the allocator to use
+ * Set a mutex for the allocator to use, or NULL for none. While an
+ * allocator has a mutex, several threads may use it, and pools whose
+ * allocator it is, at once: see the preconditions of
+ * apr_allocator_alloc(), apr_allocator_free() and apr_palloc().
  * @param allocator The allocator to set the mutex for
- * @param mutex The mutex
+ * @param mutex The mutex, or NULL for none
+ * @pre allocator has been created and not destroyed.
+ * @pre During the call no other thread uses allocator (allocates from it,
+ *      gives nodes back to it, reads or sets its owner, mutex or
+ *      threshold, or destroys it), or uses a pool whose allocator it is,
+ *      or creates a pool with it, whether or not allocator has a mutex.
+ * @pre If mutex is not NULL, it has been created with
+ *      apr_thread_mutex_create() and not destroyed, and it is not the mutex
+ *      of another allocator.
+ * @pre If mutex is not NULL, nothing uses allocator, or a pool whose
+ *      allocator it is, or creates a pool with it, while mutex is
+ *      allocator's mutex but has been destroyed, as it is once the pool it
+ *      was allocated from has been cleared or destroyed.
+ * @post allocator's mutex is mutex: later calls that use allocator, or a
+ *       pool whose allocator it is, have the preconditions their comments
+ *       give for an allocator with a mutex, or, if mutex is NULL, for one
+ *       without.
+ * @post Neither mutex nor the mutex allocator had before, if any, is
+ *       locked, unlocked or destroyed.
+ * @post Nothing else the caller may use is changed.
+ * @remark A use by another thread is not during the call if it happens
+ *         before the call or after it (C11 5.1.2.4): in a thread started
+ *         after the call returns, say.
+ * @remark The mutex remains the caller's: nothing that uses allocator
+ *         destroys it, apr_allocator_destroy() included. It is destroyed
+ *         with apr_thread_mutex_destroy(), or with the pool it was
+ *         allocated from. If allocator's owner has allocator (see
+ *         apr_allocator_owner_set()), apr_pool_destroy() of the owner sets
+ *         allocator's mutex to NULL once the owner's cleanups have run, so
+ *         the mutex may be allocated from the owner, as
+ *         apr_pool_initialize() does for the global allocator.
+ * @remark A mutex does not let one pool be used by two threads at once
+ *         (see apr_palloc()): it lets threads that each use their own pools
+ *         share allocator.
  */
 APR_DECLARE(void) apr_allocator_mutex_set(apr_allocator_t *allocator,
                                           apr_thread_mutex_t *mutex)
@@ -245,6 +281,14 @@ APR_DECLARE(void) apr_allocator_mutex_set(apr_allocator_t *allocator,
 /**
  * Get the mutex currently set for the allocator
  * @param allocator The allocator
+ * @return The mutex last set with apr_allocator_mutex_set(), or NULL if
+ *         none has been set since allocator was created.
+ * @pre allocator has been created and not destroyed.
+ * @pre During the call no other thread sets allocator's mutex, with
+ *      apr_allocator_mutex_set() or by destroying allocator's owner. Other
+ *      threads may use allocator, and pools whose allocator it is, as the
+ *      functions they call allow.
+ * @post Nothing the caller may use is changed.
  */
 APR_DECLARE(apr_thread_mutex_t *) apr_allocator_mutex_get(
                                           apr_allocator_t *allocator)
