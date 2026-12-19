@@ -147,15 +147,24 @@ typedef enum { APR_WAIT_READ, APR_WAIT_WRITE } apr_wait_type_t;
 #endif
 #endif
 #if !defined(APR_STATIC_ASSERT) && defined(__cplusplus)
-/* A typedef has no language linkage, which could differ between two uses */
+/* A typedef has no language linkage (a prototype has, which would differ
+ * between uses inside and outside extern "C"), and is named per use (by
+ * __COUNTER__, else __LINE__), so that no use shadows another
+ */
+#ifdef __COUNTER__
 #ifdef __GNUC__
 #define APR_STATIC_ASSERT(predicate, errstring) \
-    typedef char apr__static_assert[(predicate) && sizeof("" errstring) \
-                                    ? 1 : -1] __attribute__((unused))
+    typedef char APR_CONCAT(apr__static_assert_, __COUNTER__) \
+        [(predicate) && sizeof("" errstring) ? 1 : -1] __attribute__((unused))
 #else
 #define APR_STATIC_ASSERT(predicate, errstring) \
-    typedef char apr__static_assert[(predicate) && sizeof("" errstring) \
-                                    ? 1 : -1]
+    typedef char APR_CONCAT(apr__static_assert_, __COUNTER__) \
+        [(predicate) && sizeof("" errstring) ? 1 : -1]
+#endif
+#else
+#define APR_STATIC_ASSERT(predicate, errstring) \
+    typedef char APR_CONCAT(apr__static_assert_, __LINE__) \
+        [(predicate) && sizeof("" errstring) ? 1 : -1]
 #endif
 #endif
 #ifndef APR_STATIC_ASSERT
