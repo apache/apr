@@ -100,6 +100,17 @@ jobs:
     - if: ${{ matrix.config-private != '' }}
       name: check for expected apr_private.h definitions ${{ matrix.config-private }}
       run: for var in ${{ matrix.config-private }}; do grep "^#define *${var} *1" include/arch/unix/apr_private.h; done
+    - if: ${{ matrix.name == 'Default' }}
+      name: compile the headers as C++
+      run: |
+        for cxx in g++ clang++; do
+          command -v $cxx >/dev/null || continue
+          for std in c++98 c++11 c++20; do
+            echo "$cxx -std=$std"
+            $cxx -std=$std -Wall -Wextra -Wshadow -pedantic -Werror \
+                 -fsyntax-only -Iinclude test/testcxx.cpp
+          done
+        done
     - name: make
       run: make $MARGS
     - name: install
