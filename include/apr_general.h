@@ -212,6 +212,11 @@ int strncasecmp(const char *a, const char *b, size_t n);
 #define APR_STRINGIFY_HELPER(n) #n
 #endif
 
+/** Concatenate two tokens, after expanding them, in the C preprocessor */
+#define APR_CONCAT(a, b) APR_CONCAT_HELPER(a, b)
+/** Helper macro for APR_CONCAT */
+#define APR_CONCAT_HELPER(a, b) a##b
+
 #if (!APR_HAVE_MEMMOVE)
 #define memmove(a,b,c) bcopy(b,a,c)
 #endif
