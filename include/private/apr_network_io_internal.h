@@ -44,45 +44,165 @@ static APR_INLINE char *apr__sockaddr_copy_name(char *own, const char *name,
     return apr_pstrdup(p, name);
 }
 
-/* The system may return an AF_UNIX address (of salen bytes) whose sun_path
- * has no NUL, filled up or not: NUL-terminate it just past, the address's
- * union has room there (sockaddr_storage), so that it can be read as a string
+/* Set up an AF_UNIX address from its first len bytes: the system's length
+ * when the system filled it, or sizeof(struct sockaddr_un) for a path that
+ * is already NUL-terminated.
+ *
+ * The path ends at its first NUL within len, else at len (at most the end
+ * of sun_path).  A NUL is written right after it, inside sun_path or just
+ * past it (the union has room there).  salen is then the path's offset
+ * plus its length, as SUN_LEN() gives, and ipaddr_ptr, ipaddr_len and
+ * addr_str_len describe the path.  An unnamed address (len up to the
+ * path's offset) gets an empty path.
+ *
+ * Nothing is written past that NUL, since sa may be a caller's address and
+ * smaller than ours (built with APR 1.7 on Windows).
  */
-static APR_INLINE void apr__sockaddr_unix_terminate(apr_sockaddr_t *sa)
+static APR_INLINE void apr__sockaddr_unix_set(apr_sockaddr_t *sa, apr_size_t len)
 {
 #if APR_HAVE_SOCKADDR_UN
     APR_STATIC_ASSERT(sizeof(sa->sa) > sizeof(struct sockaddr_un),
                       "no room for a NUL past sun_path in apr_sockaddr_t");
 
     if (sa->sa.unx.sun_family == AF_UNIX) {
-        const apr_size_t path = APR_OFFSETOF(struct sockaddr_un, sun_path);
-        apr_size_t end = path + sizeof(sa->sa.unx.sun_path);
+        const apr_size_t off = APR_OFFSETOF(struct sockaddr_un, sun_path);
+        char *path = sa->sa.unx.sun_path;
+        apr_size_t n = 0;
 
-        if ((apr_size_t)sa->salen > path && (apr_size_t)sa->salen < end) {
-            /* GCC 15 with ASan warns if this indexes the union */
-            sa->sa.unx.sun_path[sa->salen - path] = '\0';
+        if (len > off) {
+            const char *nul;
+
+            n = len - off;
+            if (n > sizeof(sa->sa.unx.sun_path)) {
+                n = sizeof(sa->sa.unx.sun_path);
+            }
+            nul = memchr(path, '\0', n);
+            if (nul) {
+                n = nul - path;
+            }
         }
-        else {
-            ((char *)&sa->sa)[end] = '\0';
-        }
+        path[n] = '\0';
+        sa->salen = (apr_socklen_t)(off + n);
+        sa->ipaddr_ptr = path;
+        sa->ipaddr_len = (int)n;
+        sa->addr_str_len = (int)n + 1;
     }
 #else
     (void)sa;
+    (void)len;
 #endif
 }
 
-/* *dst = *src, without reading past src->salen: the apr_sockaddr_t of a caller
- * built with APR 1.7 on Windows is smaller
+#if APR_HAVE_SOCKADDR_UN
+/* The length of an AF_UNIX address's path, up to its NUL (just past
+ * sun_path for a path filling it: the union has room there, as asserted
+ * in apr__sockaddr_unix_set())
  */
-static APR_INLINE void apr__sockaddr_assign(apr_sockaddr_t *dst,
-                                            const apr_sockaddr_t *src)
+static APR_INLINE apr_size_t apr__sockaddr_unix_pathlen(const apr_sockaddr_t *sa)
 {
-    memcpy(dst, src, APR_OFFSETOF(apr_sockaddr_t, sa));
-    memset(&dst->sa, 0, sizeof(dst->sa));
-    /* salen may be more than there is room for (a long AF_UNIX path on macOS) */
-    memcpy(&dst->sa, &src->sa,
-           (apr_size_t)src->salen < sizeof(dst->sa) ? (apr_size_t)src->salen
-                                                    : sizeof(dst->sa));
+    const char *path = sa->sa.unx.sun_path;
+    const char *nul = memchr(path, '\0', sizeof(sa->sa.unx.sun_path) + 1);
+
+    return nul ? (apr_size_t)(nul - path) : sizeof(sa->sa.unx.sun_path);
+}
+#endif
+
+/* The length of sa's address, to give the system or to copy, from the
+ * address itself (salen may be wrong in a caller's apr_sockaddr_t): an IP
+ * family's own size, an AF_UNIX path's (up to its NUL or the end of
+ * sun_path), salen within the union for another family.  IP and AF_UNIX
+ * addresses are thus read within their own size, which fits an APR 1.7
+ * apr_sockaddr_t on Windows; another family's address comes from the
+ * system, in APR's own structs.
+ */
+static APR_INLINE apr_socklen_t apr__sockaddr_len(const apr_sockaddr_t *sa)
+{
+    switch (sa->family) {
+    case APR_INET:
+        return sizeof(struct sockaddr_in);
+#if APR_HAVE_IPV6
+    case APR_INET6:
+        return sizeof(struct sockaddr_in6);
+#endif
+#if APR_HAVE_SOCKADDR_UN
+    case APR_UNIX:
+        return (apr_socklen_t)(APR_OFFSETOF(struct sockaddr_un, sun_path) + apr__sockaddr_unix_pathlen(sa));
+#endif
+    default:
+        return ((apr_size_t)sa->salen < sizeof(sa->sa)) ? sa->salen : (apr_socklen_t)sizeof(sa->sa);
+    }
+}
+
+/* Whether from, filled by recvfrom() on sock, is an unnamed AF_UNIX sender's
+ * (no address, or its family only), the family being set then
+ */
+static APR_INLINE int apr__sockaddr_unix_unnamed(apr_sockaddr_t *from, const apr_socket_t *sock)
+{
+#if APR_HAVE_SOCKADDR_UN
+    if (sock->local_addr->family == APR_UNIX
+        && (apr_size_t)from->salen <= APR_OFFSETOF(struct sockaddr_un, sun_path)) {
+        from->sa.unx.sun_family = AF_UNIX;
+        return 1;
+    }
+#else
+    (void)from;
+    (void)sock;
+#endif
+    return 0;
+}
+
+/* *dst = *src, not reading past src's address (a caller's apr_sockaddr_t
+ * may be smaller, built with APR 1.7 on Windows): sa is the last member, so
+ * the fields before it and the address (an AF_UNIX path with its NUL) go at
+ * once.  That's at most sizeof(dst->sa): an IP address is its family's
+ * size, an AF_UNIX path is bounded by sun_path with room for its NUL.
+ * The caller then completes dst with apr_sockaddr_vars_set().
+ */
+static APR_INLINE void apr__sockaddr_assign(apr_sockaddr_t *dst, const apr_sockaddr_t *src)
+{
+    apr_size_t len = apr__sockaddr_len(src);
+
+#if APR_HAVE_SOCKADDR_UN
+    if (src->family == APR_UNIX) {
+        len++; /* the NUL following the path */
+    }
+#endif
+    memcpy(dst, src, APR_OFFSETOF(apr_sockaddr_t, sa) + len);
+}
+
+/* Zero the bytes past the address in sa, one of a socket's own (returned by
+ * apr_socket_addr_get()), so that what an earlier and longer address left
+ * there doesn't show
+ */
+static APR_INLINE void apr__sockaddr_zero_tail(apr_sockaddr_t *sa)
+{
+    apr_size_t len = apr__sockaddr_len(sa);
+
+#if APR_HAVE_SOCKADDR_UN
+    if (sa->family == APR_UNIX) {
+        len++; /* the NUL following the path */
+    }
+#endif
+    memset((char *)&sa->sa + len, 0, sizeof(sa->sa) - len);
+}
+
+/* sa, an address of a socket from apr_os_sock_make(), takes the system's at
+ * os, given with no length: that of the socket's family (a whole sockaddr_un
+ * for AF_UNIX, its path ending at a NUL)
+ */
+static APR_INLINE void apr__sockaddr_os_set(apr_sockaddr_t *sa, const struct sockaddr *os)
+{
+    apr_size_t len = sa->salen;
+
+#if APR_HAVE_SOCKADDR_UN
+    if (sa->family == APR_UNIX) {
+        len = sizeof(struct sockaddr_un);
+    }
+#endif
+    memcpy(&sa->sa, os, len);
+    apr__sockaddr_unix_set(sa, len);
+    /* sin_port and sin6_port are at the same offset (RFC 3493) */
+    sa->port = ntohs(sa->sa.sin.sin_port);
 }
 
 /* dst, an address of a socket, takes a copy of src and then owns everything
@@ -105,6 +225,7 @@ static APR_INLINE void apr__sockaddr_copy_from(apr_sockaddr_t *dst,
     dst->hostname = apr__sockaddr_copy_name(hostname, src->hostname, pool);
     dst->servname = apr__sockaddr_copy_name(servname, src->servname, pool);
     apr_sockaddr_vars_set(dst, dst->family, dst->port);
+    apr__sockaddr_zero_tail(dst);
 }
 
 
@@ -193,7 +314,20 @@ static APR_INLINE void apr__socket_accept_done(apr_socket_t *new,
 static APR_INLINE void apr__socket_connect_done(apr_socket_t *sock,
                                                 const apr_sockaddr_t *sa)
 {
-    if (memcmp(sa->ipaddr_ptr, generic_inaddr_any, sa->ipaddr_len) != 0) {
+    int known;
+
+#if APR_HAVE_SOCKADDR_UN
+    if (sa->family == APR_UNIX) {
+        /* From the path: an empty one (unnamed) is unknown, and the
+         * caller's ipaddr_ptr and ipaddr_len are not trusted
+         */
+        known = (apr__sockaddr_unix_pathlen(sa) != 0);
+    }
+    else
+#endif
+    known = (memcmp(sa->ipaddr_ptr, generic_inaddr_any, sa->ipaddr_len) != 0);
+
+    if (known) {
         /* A real remote address was passed in.  If the unspecified
          * address was used, the actual remote addr will have to be
          * determined using getpeername() if required. */

@@ -109,8 +109,9 @@ static apr_status_t get_local_addr(apr_socket_t *sock)
         return apr_get_netos_error();
     }
     else {
-        apr__sockaddr_unix_terminate(sock->local_addr);
+        apr__sockaddr_unix_set(sock->local_addr, sock->local_addr->salen);
         sockaddr_family_fix(sock->local_addr);
+        apr__sockaddr_zero_tail(sock->local_addr);
         sock->local_port_unknown = sock->local_interface_unknown = 0;
         /* sin_port and sin6_port are at the same offset (RFC 3493) */
         sock->local_addr->port = ntohs(sock->local_addr->sa.sin.sin_port);
@@ -126,8 +127,9 @@ static apr_status_t get_remote_addr(apr_socket_t *sock)
         return apr_get_netos_error();
     }
     else {
-        apr__sockaddr_unix_terminate(sock->remote_addr);
+        apr__sockaddr_unix_set(sock->remote_addr, sock->remote_addr->salen);
         sockaddr_family_fix(sock->remote_addr);
+        apr__sockaddr_zero_tail(sock->remote_addr);
         sock->remote_addr_unknown = 0;
         /* sin_port and sin6_port are at the same offset (RFC 3493) */
         sock->remote_addr->port = ntohs(sock->remote_addr->sa.sin.sin_port);
@@ -140,10 +142,15 @@ APR_DECLARE(apr_status_t) apr_sockaddr_ip_getbuf(char *buf, apr_size_t buflen,
 {
 #if APR_HAVE_SOCKADDR_UN
     if (sockaddr->family == APR_UNIX) {
-        const char *ptr = sockaddr->ipaddr_ptr;
-        apr_size_t len = apr_cpystrn(buf, ptr, buflen) - buf;
-        /* assumes that sockaddr->ipaddr_ptr is nul terminated */
-        return ptr[len] ? APR_ENOSPC : APR_SUCCESS;
+        /* The path itself, whatever ipaddr_len says */
+        apr_size_t len = apr__sockaddr_unix_pathlen(sockaddr);
+
+        if (len >= buflen) {
+            return APR_ENOSPC;
+        }
+        memcpy(buf, sockaddr->sa.unx.sun_path, len);
+        buf[len] = '\0';
+        return APR_SUCCESS;
     }
 #endif
 
@@ -193,8 +200,15 @@ APR_DECLARE(apr_status_t) apr_sockaddr_ip_getbuf(char *buf, apr_size_t buflen,
 APR_DECLARE(apr_status_t) apr_sockaddr_ip_get(char **addr,
                                               apr_sockaddr_t *sockaddr)
 {
-    *addr = apr_palloc(sockaddr->pool, sockaddr->addr_str_len);
-    return apr_sockaddr_ip_getbuf(*addr, sockaddr->addr_str_len, sockaddr);
+    apr_size_t len = sockaddr->addr_str_len;
+
+#if APR_HAVE_SOCKADDR_UN
+    if (sockaddr->family == APR_UNIX) {
+        len = apr__sockaddr_unix_pathlen(sockaddr) + 1;
+    }
+#endif
+    *addr = apr_palloc(sockaddr->pool, len);
+    return apr_sockaddr_ip_getbuf(*addr, len, sockaddr);
 }
 
 void apr_sockaddr_vars_set(apr_sockaddr_t *addr, int family, apr_port_t port)
@@ -228,11 +242,10 @@ void apr_sockaddr_vars_set(apr_sockaddr_t *addr, int family, apr_port_t port)
 #endif
 #if APR_HAVE_SOCKADDR_UN
     else if (family == APR_UNIX) {
-        addr->salen = sizeof(struct sockaddr_un);
-        addr->addr_str_len = sizeof(addr->sa.unx.sun_path) + 1;
-        addr->ipaddr_ptr = &(addr->sa.unx.sun_path);
-        addr->ipaddr_len = sizeof(addr->sa.unx.sun_path);
-        apr__sockaddr_unix_terminate(addr);
+        /* From the path's NUL, whatever salen says (a copy of a caller's
+         * address, or one just set up from the system's length)
+         */
+        apr__sockaddr_unix_set(addr, sizeof(struct sockaddr_un));
     }
 #endif
 }
@@ -712,10 +725,7 @@ static apr_status_t sockaddr_unix_make(apr_sockaddr_t **sa, const char *path,
     (*sa)->hostname = apr_pstrdup(p, path);
     (*sa)->family = APR_UNIX;
     (*sa)->sa.unx.sun_family = APR_UNIX;
-    (*sa)->salen = sizeof(struct sockaddr_un);
-    (*sa)->addr_str_len = sizeof((*sa)->sa.unx.sun_path) + 1;
-    (*sa)->ipaddr_ptr = &((*sa)->sa.unx.sun_path);
-    (*sa)->ipaddr_len = sizeof((*sa)->sa.unx.sun_path);
+    apr__sockaddr_unix_set(*sa, APR_OFFSETOF(struct sockaddr_un, sun_path) + len);
 
     return APR_SUCCESS;
 #else
@@ -935,10 +945,10 @@ APR_DECLARE(apr_status_t) apr_sockaddr_info_copy(apr_sockaddr_t **dst,
 
     for (*dst = d = NULL, s = src; s; s = s->next) {
         if (!d) {
-            *dst = d = apr_palloc(p, sizeof *d);
+            *dst = d = apr_pcalloc(p, sizeof *d);
         }
         else {
-            d = d->next = apr_palloc(p, sizeof *d);
+            d = d->next = apr_pcalloc(p, sizeof *d);
         }
         apr__sockaddr_assign(d, s);
         if (s->hostname) {
@@ -1009,7 +1019,7 @@ APR_DECLARE(apr_status_t) apr_getnameinfo(char **hostname,
 #endif
     else
 #endif
-    rc = getnameinfo((const struct sockaddr *)&sockaddr->sa, sockaddr->salen,
+    rc = getnameinfo((const struct sockaddr *)&sockaddr->sa, apr__sockaddr_len(sockaddr),
                      tmphostname, sizeof(tmphostname), NULL, 0,
                      flags != 0 ? flags : NI_NAMEREQD);
     if (rc != 0) {
@@ -1174,6 +1184,19 @@ APR_DECLARE(apr_status_t) apr_getservbyname(apr_sockaddr_t *sockaddr,
 APR_DECLARE(int) apr_sockaddr_equal(const apr_sockaddr_t *addr1,
                                     const apr_sockaddr_t *addr2)
 {
+#if APR_HAVE_SOCKADDR_UN
+    if (addr1->family == APR_UNIX || addr2->family == APR_UNIX) {
+        apr_size_t len1, len2;
+
+        if (addr1->family != addr2->family) {
+            return 0;
+        }
+        /* The paths themselves, whatever ipaddr_len says */
+        len1 = apr__sockaddr_unix_pathlen(addr1);
+        len2 = apr__sockaddr_unix_pathlen(addr2);
+        return len1 == len2 && memcmp(addr1->sa.unx.sun_path, addr2->sa.unx.sun_path, len1) == 0;
+    }
+#endif
     if (addr1->ipaddr_len == addr2->ipaddr_len
         && !memcmp(addr1->ipaddr_ptr, addr2->ipaddr_ptr, addr1->ipaddr_len)
         && SCOPE_OR_ZERO(addr1) == SCOPE_OR_ZERO(addr2)) {
@@ -1200,6 +1223,12 @@ APR_DECLARE(int) apr_sockaddr_is_wildcard(const apr_sockaddr_t *addr)
 #endif
     ] = {0};
 
+#if APR_HAVE_SOCKADDR_UN
+    /* An unnamed AF_UNIX address's empty path is not a wildcard */
+    if (addr->family == APR_UNIX) {
+        return 0;
+    }
+#endif
     if (addr->ipaddr_ptr /* IP address initialized */
         && addr->ipaddr_len <= sizeof inaddr_any) { /* else bug elsewhere? */
         if (!memcmp(inaddr_any, addr->ipaddr_ptr, addr->ipaddr_len)) {

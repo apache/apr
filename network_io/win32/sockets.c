@@ -222,7 +222,7 @@ APR_DECLARE(apr_status_t) apr_socket_bind(apr_socket_t *sock,
 {
     if (bind(sock->socketdes,
              (struct sockaddr *)&sa->sa,
-             sa->salen) == -1) {
+             apr__sockaddr_len(sa)) == -1) {
         return apr_get_netos_error();
     }
     else {
@@ -279,7 +279,7 @@ APR_DECLARE(apr_status_t) apr_socket_accept(apr_socket_t **new,
     (*new)->socketdes = s;
     (*new)->remote_addr->salen = salen;
     memcpy (&(*new)->remote_addr->sa, &sa, salen);
-    apr__sockaddr_unix_terminate((*new)->remote_addr);
+    apr__sockaddr_unix_set((*new)->remote_addr, salen);
     (*new)->remote_addr_unknown = 0;
 
     apr__socket_accept_done(*new, sock);
@@ -331,7 +331,7 @@ APR_DECLARE(apr_status_t) apr_socket_connect(apr_socket_t *sock,
     }
 
     if (connect(sock->socketdes, (const struct sockaddr *)&sa->sa.sin,
-                sa->salen) == SOCKET_ERROR) {
+                apr__sockaddr_len(sa)) == SOCKET_ERROR) {
         rv = apr_get_netos_error();
     }
     else {
@@ -423,25 +423,15 @@ APR_DECLARE(apr_status_t) apr_os_sock_make(apr_socket_t **apr_sock,
     (*apr_sock)->disconnected = 0;
     (*apr_sock)->socketdes = *os_sock_info->os_sock;
     if (os_sock_info->local) {
-        memcpy(&(*apr_sock)->local_addr->sa.sin,
-               os_sock_info->local,
-               (*apr_sock)->local_addr->salen);
-        apr__sockaddr_unix_terminate((*apr_sock)->local_addr);
+        apr__sockaddr_os_set((*apr_sock)->local_addr, os_sock_info->local);
         (*apr_sock)->local_addr->pool = cont;
-        /* sin_port and sin6_port are at the same offset (RFC 3493) */
-        (*apr_sock)->local_addr->port = ntohs((*apr_sock)->local_addr->sa.sin.sin_port);
     }
     else {
         (*apr_sock)->local_port_unknown = (*apr_sock)->local_interface_unknown = 1;
     }
     if (os_sock_info->remote) {
-        memcpy(&(*apr_sock)->remote_addr->sa.sin,
-               os_sock_info->remote,
-               (*apr_sock)->remote_addr->salen);
-        apr__sockaddr_unix_terminate((*apr_sock)->remote_addr);
+        apr__sockaddr_os_set((*apr_sock)->remote_addr, os_sock_info->remote);
         (*apr_sock)->remote_addr->pool = cont;
-        /* sin_port and sin6_port are at the same offset (RFC 3493) */
-        (*apr_sock)->remote_addr->port = ntohs((*apr_sock)->remote_addr->sa.sin.sin_port);
         (*apr_sock)->remote_addr_unknown = 0;
     }
 

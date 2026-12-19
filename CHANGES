@@ -13,6 +13,12 @@ Changes for APR 1.8.0
      than APR_ENOTIMPL for a host name that isn't an absolute path.
      [Yann Ylavic]
 
+  *) apr_sockaddr_equal, apr_socket_recvfrom: An AF_UNIX address is its
+     path, up to its NUL, and has the length of that path (that of
+     SUN_LEN()) in the addresses APR makes, so that two addresses of
+     the same path compare equal and a datagram from an unnamed sender
+     doesn't keep the previous sender's path.  [Yann Ylavic]
+
   *) apr_sockaddr_zone_set: Fix a numeric zone on systems where
      if_nametoindex() doesn't fail with ENODEV, such as the BSDs, and an
      unknown zone taken as success on Windows.  Allow a numeric zone above
