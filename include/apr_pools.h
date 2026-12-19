@@ -435,7 +435,8 @@ APR_DECLARE(void) apr_pool_destroy_debug(apr_pool_t *p,
  *      destroys a subpool of it. Reading or writing blocks already allocated
  *      is not using the pool.
  * @pre If p's allocator has no mutex, then during the call no other thread
- *      uses that allocator, or a pool that has it, or creates a pool with it.
+ *      uses that allocator, or a pool whose allocator it is, or creates a
+ *      pool with it.
  * @pre p's allocator has not been destroyed, and is not destroyed during the
  *      call. (If the allocator has an owner, destroying that pool destroys it.)
  * @pre If p's allocator has a mutex, the calling thread does not hold it.
