@@ -153,21 +153,22 @@ static APR_INLINE int apr__sockaddr_unix_unnamed(apr_sockaddr_t *from, const apr
 
 /* *dst = *src, not reading past src's address (a caller's apr_sockaddr_t
  * may be smaller, built with APR 1.7 on Windows): sa is the last member, so
- * the fields before it and the address (an AF_UNIX path with its NUL) go at
- * once.  That's at most sizeof(dst->sa): an IP address is its family's
- * size, an AF_UNIX path is bounded by sun_path with room for its NUL.
- * The caller then completes dst with apr_sockaddr_vars_set().
+ * the fields before it and the address (an AF_UNIX path, NUL-terminated in
+ * dst) go at once.  That's at most sizeof(dst->sa): an IP address is its
+ * family's size, an AF_UNIX path is bounded by sun_path with room for its
+ * NUL.  The caller then completes dst with apr_sockaddr_vars_set().
  */
 static APR_INLINE void apr__sockaddr_assign(apr_sockaddr_t *dst, const apr_sockaddr_t *src)
 {
     apr_size_t len = apr__sockaddr_len(src);
 
+    memcpy(dst, src, APR_OFFSETOF(apr_sockaddr_t, sa) + len);
 #if APR_HAVE_SOCKADDR_UN
     if (src->family == APR_UNIX) {
-        len++; /* the NUL following the path */
+        /* src's path may fill sun_path with no NUL, dst has room for one */
+        ((char *)&dst->sa)[len] = '\0';
     }
 #endif
-    memcpy(dst, src, APR_OFFSETOF(apr_sockaddr_t, sa) + len);
 }
 
 /* Zero the bytes past the address in sa, one of a socket's own (returned by
