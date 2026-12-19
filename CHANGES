@@ -19,6 +19,11 @@ Changes for APR 1.8.0
      32767, and refuse one with leading spaces, a sign or leading zeros.
      [Joe Orton]
 
+  *) apr_sockaddr_parse: New function to create a socket address from a
+     numeric IPv4 or IPv6 address string or an AF_UNIX path, without using
+     the resolver.
+     [Joe Orton]
+
   *) apr_pollset, apr_pollcb: On Windows, the select and poll methods
      wake up through an AF_UNIX socket pair rather than a loopback TCP
      connection, where AF_UNIX is supported (see the APR_UNIX entry).
