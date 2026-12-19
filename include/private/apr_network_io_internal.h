@@ -44,6 +44,15 @@ static APR_INLINE char *apr__sockaddr_copy_name(char *own, const char *name,
     return apr_pstrdup(p, name);
 }
 
+#if APR_HAVE_SOCKADDR_UN
+/* An AF_UNIX path may fill sun_path with no NUL: the union has room for one
+ * right past it, which apr__sockaddr_unix_pathlen() reads and
+ * apr__sockaddr_unix_set() and apr__sockaddr_assign() write
+ */
+APR_STATIC_ASSERT(sizeof(((apr_sockaddr_t *)0)->sa) > sizeof(struct sockaddr_un),
+                  "no room for a NUL past sun_path in apr_sockaddr_t");
+#endif
+
 /* Set up an AF_UNIX address from its first len bytes: the system's length
  * when the system filled it, or sizeof(struct sockaddr_un) for a path that
  * is already NUL-terminated.
@@ -61,9 +70,6 @@ static APR_INLINE char *apr__sockaddr_copy_name(char *own, const char *name,
 static APR_INLINE void apr__sockaddr_unix_set(apr_sockaddr_t *sa, apr_size_t len)
 {
 #if APR_HAVE_SOCKADDR_UN
-    APR_STATIC_ASSERT(sizeof(sa->sa) > sizeof(struct sockaddr_un),
-                      "no room for a NUL past sun_path in apr_sockaddr_t");
-
     if (sa->sa.unx.sun_family == AF_UNIX) {
         const apr_size_t off = APR_OFFSETOF(struct sockaddr_un, sun_path);
         char *path = sa->sa.unx.sun_path;
@@ -95,8 +101,7 @@ static APR_INLINE void apr__sockaddr_unix_set(apr_sockaddr_t *sa, apr_size_t len
 
 #if APR_HAVE_SOCKADDR_UN
 /* The length of an AF_UNIX address's path, up to its NUL (just past
- * sun_path for a path filling it: the union has room there, as asserted
- * in apr__sockaddr_unix_set())
+ * sun_path for a path filling it: the union has room there)
  */
 static APR_INLINE apr_size_t apr__sockaddr_unix_pathlen(const apr_sockaddr_t *sa)
 {
