@@ -321,7 +321,7 @@ APR_DECLARE(apr_json_kv_t *)
  *   empty.
  */
 APR_DECLARE(apr_json_kv_t *) apr_json_object_first(apr_json_value_t *obj)
-        __attribute__((nonnull(1)));;
+        __attribute__((nonnull(1)));
 
 /**
  * Get the next value associated with an object.
@@ -335,7 +335,7 @@ APR_DECLARE(apr_json_kv_t *) apr_json_object_first(apr_json_value_t *obj)
  */
 APR_DECLARE(apr_json_kv_t *) apr_json_object_next(apr_json_value_t *obj,
         apr_json_kv_t *kv)
-        __attribute__((nonnull(1, 2)));;
+        __attribute__((nonnull(1, 2)));
 
 /**
  * Add the value to the end of this array.
@@ -367,7 +367,7 @@ APR_DECLARE(apr_json_value_t *)
  *   empty.
  */
 APR_DECLARE(apr_json_value_t *) apr_json_array_first(const apr_json_value_t *arr)
-        __attribute__((nonnull(1)));;
+        __attribute__((nonnull(1)));
 
 /**
  * Get the next value associated with an array.
@@ -381,7 +381,7 @@ APR_DECLARE(apr_json_value_t *) apr_json_array_first(const apr_json_value_t *arr
  */
 APR_DECLARE(apr_json_value_t *) apr_json_array_next(const apr_json_value_t *arr,
         const apr_json_value_t *val)
-        __attribute__((nonnull(1, 2)));;
+        __attribute__((nonnull(1, 2)));
 
 /**
  * Decode utf8-encoded JSON string into apr_json_value_t.
@@ -448,7 +448,7 @@ APR_DECLARE(apr_status_t) apr_json_encode(apr_bucket_brigade * brigade,
  */
 APR_DECLARE(apr_json_value_t *) apr_json_overlay(apr_pool_t *p,
         apr_json_value_t *overlay, apr_json_value_t *base,
-        int flags) __attribute__((nonnull(1)));;
+        int flags) __attribute__((nonnull(1)));
 
 #ifdef __cplusplus
 }
