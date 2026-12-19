@@ -2313,11 +2313,15 @@ static void test_unix_edited_full(abts_case *tc, void *data)
     memset(full + len + 1, 'y', size - len - 1);
     full[size] = '\0';
     memcpy(sa->sa.unx.sun_path, full, size);
+    /* No NUL right past the path either (the union has room there) */
+    ((char *)&sa->sa)[APR_OFFSETOF(struct sockaddr_un, sun_path) + size] = 'z';
     memcpy(&saved, sa, sizeof(saved));
 
     rv = apr_sockaddr_info_copy(&cp, sa, p);
     APR_ASSERT_SUCCESS(tc, "copy", rv);
     check_unix_addr(tc, "copy of a full path", cp, full);
+    ABTS_ASSERT(tc, "the copy's path is NUL-terminated",
+                ((char *)&cp->sa)[APR_OFFSETOF(struct sockaddr_un, sun_path) + size] == '\0');
     rv = apr_sockaddr_ip_get(&ip, sa);
     APR_ASSERT_SUCCESS(tc, "ip_get", rv);
     ABTS_STR_EQUAL(tc, full, ip);
