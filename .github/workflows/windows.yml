@@ -208,6 +208,17 @@ jobs:
           -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} ^
           ${{ matrix.config }}
 
+    - name: Compile the headers as C++
+      if: ${{ matrix.name == 'Default' }}
+      shell: cmd
+      run: |
+        for %%s in (c++14 c++20) do (
+          for %%z in ("" "/Zc:__cplusplus") do (
+            echo cl /std:%%s %%~z
+            cl /nologo /TP /Zs /W4 /WX /std:%%s %%~z /I build /I include test\testcxx.cpp || exit /b 1
+          )
+        )
+
     - name: Build
       # Build your program with the given configuration
       shell: cmd
