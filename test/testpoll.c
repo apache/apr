@@ -2088,7 +2088,11 @@ static DWORD windows_build(void)
     HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
 
     if (ntdll) {
-        *(FARPROC *)&rtl_get_version = GetProcAddress(ntdll, "RtlGetVersion");
+        /* Through a generic function pointer type: no type punning, nor a
+         * cast between function types that GCC warns about
+         */
+        rtl_get_version = (LONG (WINAPI *)(OSVERSIONINFOW *))
+                          (void (*)(void))GetProcAddress(ntdll, "RtlGetVersion");
         if (rtl_get_version) {
             memset(&info, 0, sizeof(info));
             info.dwOSVersionInfoSize = sizeof(info);
