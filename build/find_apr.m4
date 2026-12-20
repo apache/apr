@@ -72,7 +72,6 @@ AC_DEFUN([APR_FIND_APR], [
   apr_found="no"
 
   TEST_X="test -x"
-  fi
 
   ifelse([$4], [], [
          ifdef(AC_WARNING,AC_WARNING([$0: missing argument 4 (acceptable-majors): Defaulting to APR 0.x then APR 1.x]))
