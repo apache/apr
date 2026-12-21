@@ -24,6 +24,11 @@ Changes for APR 1.7.7
   *) apr_file_mktemp: Use mkostemp() where available to save on system
      calls.  [Joe Orton]
 
+  *) apr_pollset: On z/OS, a pollset without APR_POLLSET_THREADSAFE uses
+     the poll method rather than the asio method's own copy of it, and
+     the asio method no longer loses the descriptors found ready when
+     re-issuing a poll fails.  [Yann Ylavic]
+
   *) apr_pollset, apr_pollcb: A kqueue add failing for one of two
      filters no longer leaves the other registered.  [Jim Jagielski]
 
