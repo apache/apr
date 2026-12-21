@@ -15,6 +15,7 @@
  */
 
 #include "apr_arch_networkio.h"
+#include "apr_network_io_internal.h"
 #include "apr_network_io.h"
 #include "apr_strings.h"
 #include "apr_support.h"
@@ -41,9 +42,10 @@ static apr_status_t socket_cleanup(void *sock)
     int sd = thesocket->socketdes;
 
 #if APR_HAVE_SOCKADDR_UN
-    if (thesocket->bound && thesocket->local_addr->family == APR_UNIX) {
+    if (thesocket->bound && thesocket->local_addr->family == APR_UNIX
+        && thesocket->local_addr->sa.unx.sun_path[0] != '\0') {
         /* XXX: Check for return values ? */
-        unlink(thesocket->local_addr->hostname);
+        unlink(thesocket->local_addr->sa.unx.sun_path);
         thesocket->bound = 0; /* once, in case of another close */
     }
 #endif
@@ -217,12 +219,13 @@ apr_status_t apr_socket_close(apr_socket_t *thesocket)
 apr_status_t apr_socket_bind(apr_socket_t *sock, apr_sockaddr_t *sa)
 {
     if (bind(sock->socketdes,
-             (struct sockaddr *)&sa->sa, sa->salen) == -1) {
+             (struct sockaddr *)&sa->sa, apr__sockaddr_len(sa)) == -1) {
         return errno;
     }
     else {
-        sock->local_addr = sa;
-        /* XXX IPv6 - this assumes sin_port and sin6_port at same offset */
+        /* The socket's own copy, the caller's may not live as long */
+        apr__sockaddr_copy_from(sock->local_addr, sa);
+        /* sin_port and sin6_port are at the same offset (RFC 3493) */
 #if APR_HAVE_SOCKADDR_UN
         if (sock->local_addr->family == APR_UNIX) {
             sock->bound = 1;
@@ -251,6 +254,8 @@ apr_status_t apr_socket_accept(apr_socket_t **new, apr_socket_t *sock,
     int s;
     apr_sockaddr_t sa;
 
+    /* An unnamed AF_UNIX peer has no path set */
+    memset(&sa.sa, 0, sizeof(sa.sa));
     sa.salen = sizeof(sa.sa);
 
 #ifdef HAVE_ACCEPT4
@@ -302,31 +307,18 @@ apr_status_t apr_socket_accept(apr_socket_t **new, apr_socket_t *sock,
     /* Copy in peer's address. */
     (*new)->remote_addr->sa = sa.sa;
     (*new)->remote_addr->salen = sa.salen;
+    apr__sockaddr_unix_set((*new)->remote_addr, sa.salen);
 
-    *(*new)->local_addr = *sock->local_addr;
-
-    /* The above assignment just overwrote the pool entry. Setting the local_addr
-       pool for the accepted socket back to what it should be.  Otherwise all
-       allocations for this socket will come from a server pool that is not
-       freed until the process goes down.*/
-    (*new)->local_addr->pool = connection_context;
-
-    /* fix up any pointers which are no longer valid */
-    if (sock->local_addr->sa.sin.sin_family == AF_INET) {
-        (*new)->local_addr->ipaddr_ptr = &(*new)->local_addr->sa.sin.sin_addr;
-    }
-#if APR_HAVE_IPV6
-    else if (sock->local_addr->sa.sin.sin_family == AF_INET6) {
-        (*new)->local_addr->ipaddr_ptr = &(*new)->local_addr->sa.sin6.sin6_addr;
-    }
-#endif
+    /* The listener's address, copied into the accepted socket's (in its
+     * own pool, so that nothing is allocated from the listener's pool
+     * which is not freed until the process goes down)
+     */
+    apr__sockaddr_copy_from((*new)->local_addr, sock->local_addr);
 #if APR_HAVE_SOCKADDR_UN
-    else if (sock->local_addr->sa.sin.sin_family == AF_UNIX) {
-        *(*new)->remote_addr = *sock->local_addr;
-        (*new)->local_addr->ipaddr_ptr = &((*new)->local_addr->sa.unx.sun_path);
-        (*new)->remote_addr->ipaddr_ptr = &((*new)->remote_addr->sa.unx.sun_path);
+    if (sock->local_addr->sa.sin.sin_family == AF_UNIX) {
+        apr__sockaddr_copy_from((*new)->remote_addr, sock->local_addr);
     }
-    if (sock->local_addr->sa.sin.sin_family != AF_UNIX)
+    else
 #endif
     (*new)->remote_addr->port = ntohs((*new)->remote_addr->sa.sin.sin_port);
     if (sock->local_port_unknown) {
@@ -388,18 +380,24 @@ apr_status_t apr_socket_accept(apr_socket_t **new, apr_socket_t *sock,
 
 apr_status_t apr_socket_connect(apr_socket_t *sock, apr_sockaddr_t *sa)
 {
-    int rc;
+    int rc, err = 0;
 
     do {
         rc = connect(sock->socketdes,
                      (const struct sockaddr *)&sa->sa.sin,
-                     sa->salen);
+                     apr__sockaddr_len(sa));
     } while (rc == -1 && errno == EINTR);
+    if (rc == -1) {
+        /* Before the address bookkeeping, which allocates (and may change
+         * errno)
+         */
+        err = errno;
+    }
 
     /* we can see EINPROGRESS the first time connect is called on a non-blocking
      * socket; if called again, we can see EALREADY
      */
-    if ((rc == -1) && (errno == EINPROGRESS || errno == EALREADY)
+    if ((rc == -1) && (err == EINPROGRESS || err == EALREADY)
                    && (sock->timeout > 0)) {
         rc = apr_wait_for_io_or_timeout(NULL, sock, 0);
         if (rc != APR_SUCCESS) {
@@ -421,17 +419,21 @@ apr_status_t apr_socket_connect(apr_socket_t *sock, apr_sockaddr_t *sa)
 #endif /* SO_ERROR */
     }
 
-    if (memcmp(sa->ipaddr_ptr, generic_inaddr_any, sa->ipaddr_len)) {
+    if (
+#if APR_HAVE_SOCKADDR_UN
+        /* From the path: an empty one (unnamed) is unknown, and the
+         * caller's ipaddr_ptr and ipaddr_len are not trusted
+         */
+        (sa->family == APR_UNIX) ? apr__sockaddr_unix_pathlen(sa) != 0 :
+#endif
+        memcmp(sa->ipaddr_ptr, generic_inaddr_any, sa->ipaddr_len) != 0) {
         /* A real remote address was passed in.  If the unspecified
          * address was used, the actual remote addr will have to be
          * determined using getpeername() if required. */
         sock->remote_addr_unknown = 0;
 
-        /* Copy the address structure details in. */
-        sock->remote_addr->sa = sa->sa;
-        sock->remote_addr->salen = sa->salen;
-        /* Adjust ipaddr_ptr et al. */
-        apr_sockaddr_vars_set(sock->remote_addr, sa->family, sa->port);
+        /* The socket's own copy, with the names it was connected by */
+        apr__sockaddr_copy_from(sock->remote_addr, sa);
     }
     else {
         /* Not the address connected to before, if any */
@@ -445,8 +447,13 @@ apr_status_t apr_socket_connect(apr_socket_t *sock, apr_sockaddr_t *sa)
     }
 #if APR_HAVE_SOCKADDR_UN
     if (sock->local_addr->sa.sin.sin_family == AF_UNIX) {
-        /* Assign connect address as local. */
-        sock->local_addr = sa;
+        /* Assign connect address as local (the socket's own copy), as a
+         * stand-in for an unbound socket's unnamed address; a bound one
+         * has its own path
+         */
+        if (!sock->bound) {
+            apr__sockaddr_copy_from(sock->local_addr, sa);
+        }
     }
     else
 #endif
@@ -459,8 +466,8 @@ apr_status_t apr_socket_connect(apr_socket_t *sock, apr_sockaddr_t *sa)
         sock->local_interface_unknown = 1;
     }
 
-    if (rc == -1 && errno != EISCONN) {
-        return errno;
+    if (rc == -1 && err != EISCONN) {
+        return err;
     }
 
 #ifndef HAVE_POLL
@@ -524,11 +531,7 @@ apr_status_t apr_os_sock_make(apr_socket_t **apr_sock,
     (*apr_sock)->timeout = -1;
     (*apr_sock)->socketdes = *os_sock_info->os_sock;
     if (os_sock_info->local) {
-        memcpy(&(*apr_sock)->local_addr->sa.sin,
-               os_sock_info->local,
-               (*apr_sock)->local_addr->salen);
-        /* XXX IPv6 - this assumes sin_port and sin6_port at same offset */
-        (*apr_sock)->local_addr->port = ntohs((*apr_sock)->local_addr->sa.sin.sin_port);
+        apr__sockaddr_os_set((*apr_sock)->local_addr, os_sock_info->local);
     }
     else {
         (*apr_sock)->local_port_unknown = (*apr_sock)->local_interface_unknown = 1;
@@ -537,11 +540,7 @@ apr_status_t apr_os_sock_make(apr_socket_t **apr_sock,
 #ifndef HAVE_POLL
         (*apr_sock)->connected = 1;
 #endif
-        memcpy(&(*apr_sock)->remote_addr->sa.sin,
-               os_sock_info->remote,
-               (*apr_sock)->remote_addr->salen);
-        /* XXX IPv6 - this assumes sin_port and sin6_port at same offset */
-        (*apr_sock)->remote_addr->port = ntohs((*apr_sock)->remote_addr->sa.sin.sin_port);
+        apr__sockaddr_os_set((*apr_sock)->remote_addr, os_sock_info->remote);
     }
     else {
         (*apr_sock)->remote_addr_unknown = 1;

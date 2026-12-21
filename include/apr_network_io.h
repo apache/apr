@@ -247,7 +247,9 @@ struct apr_sockaddr_t {
     apr_port_t port;
     /** The family */
     apr_int32_t family;
-    /** How big is the sockaddr we're using? */
+    /** How big is the sockaddr we're using?  For APR_UNIX, the address is
+     *  the path in sa.unx.sun_path, up to its NUL or the end of sun_path;
+     *  salen and ipaddr_len are set from it in the addresses APR makes. */
     apr_socklen_t salen;
     /** How big is the ip address structure we're using? */
     int ipaddr_len;
@@ -423,6 +425,8 @@ APR_DECLARE(apr_status_t) apr_socket_atreadeof(apr_socket_t *sock,
  *                                 with APR_IPV4_ADDR_OK
  * </PRE>
  * @param p The pool for the apr_sockaddr_t and associated storage.
+ * @remark An AF_UNIX path longer than the system allows fails with
+ *         APR_ENAMETOOLONG.
  */
 APR_DECLARE(apr_status_t) apr_sockaddr_info_get(apr_sockaddr_t **sa,
                                           const char *hostname,
@@ -756,6 +760,8 @@ APR_DECLARE(apr_status_t) apr_socket_atmark(apr_socket_t *sock,
  * @param sa The returned apr_sockaddr_t.
  * @param which Whether to retrieve the local or remote address
  * @param sock The socket to use
+ * @remark The remote address of a socket connected by apr_socket_connect()
+ *         has the hostname and servname of the address it was given.
  */
 APR_DECLARE(apr_status_t) apr_socket_addr_get(apr_sockaddr_t **sa,
                                               apr_interface_e which,

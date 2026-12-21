@@ -20,9 +20,33 @@ Changes for APR 1.7.7
   *) apr_socket_timeout_set: On Windows, a positive timeout under 1 ms
      no longer means no timeout.  [Yann Ylavic]
 
+  *) apr_sockaddr_equal, apr_socket_recvfrom: An AF_UNIX address is its
+     path, up to its NUL, and has the length of that path (that of
+     SUN_LEN()) in the addresses APR makes, so that two addresses of the
+     same path compare equal and a datagram from an unnamed sender
+     doesn't keep the previous sender's path.  An address is read by its
+     path (or, for an IP address, its family's size), whatever its salen
+     and ipaddr_len say, and a copy takes the path only.  [Yann Ylavic]
+
   *) apr.h: APR_INLINE is now defined for non-GNU compilers that have an
      inline keyword (inline with C99 or C++, else the one configure
      finds), rather than empty.  [Yann Ylavic]
+
+  *) apr_sockaddr_info_get: Refuse an AF_UNIX path too long for the
+     system with APR_ENAMETOOLONG, rather than truncating it.  A bound
+     AF_UNIX socket's close removes the path it is bound to.
+     [Yann Ylavic]
+
+  *) apr_socket_connect: Don't take the connected path as the local
+     address of an AF_UNIX socket bound to its own, whose close then
+     removed the server's file rather than its own.  [Yann Ylavic]
+
+  *) apr_socket_bind, apr_socket_connect, apr_socket_accept: Keep the
+     socket's own copy of its addresses, rather than the caller's or the
+     listener's, which may not live as long.  Binding or connecting
+     several sockets with one apr_sockaddr_t no longer makes them share
+     (and overwrite) it: use apr_socket_addr_get() for a socket's
+     address.  [Yann Ylavic]
 
   *) apr_socket_close, apr_pool_destroy: Remove the file of a bound
      AF_UNIX socket once only: a second close of the socket could remove

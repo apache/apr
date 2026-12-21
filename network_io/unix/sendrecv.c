@@ -118,7 +118,7 @@ apr_status_t apr_socket_sendto(apr_socket_t *sock, apr_sockaddr_t *where,
     do {
         rv = sendto(sock->socketdes, buf, (*len), flags,
                     (const struct sockaddr*)&where->sa,
-                    where->salen);
+                    apr__sockaddr_len(where));
     } while (rv == -1 && errno == EINTR);
 
     while ((rv == -1) && (errno == EAGAIN || errno == EWOULDBLOCK)
@@ -131,7 +131,7 @@ apr_status_t apr_socket_sendto(apr_socket_t *sock, apr_sockaddr_t *where,
             do {
                 rv = sendto(sock->socketdes, buf, (*len), flags,
                             (const struct sockaddr*)&where->sa,
-                            where->salen);
+                            apr__sockaddr_len(where));
             } while (rv == -1 && errno == EINTR);
         }
     }
@@ -178,7 +178,12 @@ apr_status_t apr_socket_recvfrom(apr_sockaddr_t *from, apr_socket_t *sock,
      * Check if we have a valid address. recvfrom() with MSG_PEEK may return
      * success without filling in the address.
      */
-    if (from->salen > APR_OFFSETOF(struct sockaddr_in, sin_port)) {
+    if (from->salen > APR_OFFSETOF(struct sockaddr_in, sin_port)
+        || apr__sockaddr_unix_unnamed(from, sock)) {
+        /* The system's length for an AF_UNIX sender, an unnamed one's
+         * included
+         */
+        apr__sockaddr_unix_set(from, from->salen);
         apr_sockaddr_vars_set(from, from->sa.sin.sin_family,
                               ntohs(from->sa.sin.sin_port));
     }
