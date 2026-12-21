@@ -15,7 +15,7 @@
  */
 
 /* This header file is where you should put ANY platform specific information.
- * This should be the only header file that programs need to include that 
+ * This should be the only header file that programs need to include that
  * actually has platform dependent code which refers to the .
  */
 #ifndef APR_PORTABLE_H
@@ -56,7 +56,7 @@ extern "C" {
 
 /**
  * @defgroup apr_portabile Portability Routines
- * @ingroup APR 
+ * @ingroup APR
  * @{
  */
 
@@ -68,7 +68,7 @@ typedef SOCKET                apr_os_sock_t;
 typedef HANDLE                apr_os_proc_mutex_t;
 typedef HANDLE                apr_os_thread_t;
 typedef HANDLE                apr_os_proc_t;
-typedef DWORD                 apr_os_threadkey_t; 
+typedef DWORD                 apr_os_threadkey_t;
 typedef FILETIME              apr_os_imp_time_t;
 typedef SYSTEMTIME            apr_os_exp_time_t;
 typedef HANDLE                apr_os_dso_handle_t;
@@ -81,7 +81,7 @@ typedef int                   apr_os_sock_t;
 typedef HMTX                  apr_os_proc_mutex_t;
 typedef TID                   apr_os_thread_t;
 typedef PID                   apr_os_proc_t;
-typedef PULONG                apr_os_threadkey_t; 
+typedef PULONG                apr_os_threadkey_t;
 typedef struct timeval        apr_os_imp_time_t;
 typedef struct tm             apr_os_exp_time_t;
 typedef HMODULE               apr_os_dso_handle_t;
@@ -115,7 +115,7 @@ typedef int                   apr_os_sock_t;
 typedef NXMutex_t             apr_os_proc_mutex_t;
 typedef NXThreadId_t          apr_os_thread_t;
 typedef long                  apr_os_proc_t;
-typedef NXKey_t               apr_os_threadkey_t; 
+typedef NXKey_t               apr_os_threadkey_t;
 typedef struct timeval        apr_os_imp_time_t;
 typedef struct tm             apr_os_exp_time_t;
 typedef void *                apr_os_dso_handle_t;
@@ -139,7 +139,7 @@ struct apr_os_proc_mutex_t {
 #if APR_HAS_THREADS
     /* If no threads, no need for thread locks */
 #if APR_USE_PTHREAD_SERIALIZE
-    /** This value is currently unused within APR and Apache */ 
+    /** This value is currently unused within APR and Apache */
     pthread_mutex_t *intraproc;
 #endif
 #endif
@@ -155,7 +155,7 @@ typedef int                   apr_os_sock_t;        /**< native dir */
 typedef struct apr_os_proc_mutex_t  apr_os_proc_mutex_t; /**< native process
                                                           *   mutex
                                                           */
-#if APR_HAS_THREADS && APR_HAVE_PTHREAD_H 
+#if APR_HAS_THREADS && APR_HAVE_PTHREAD_H
 typedef pthread_t             apr_os_thread_t;      /**< native thread */
 typedef pthread_key_t         apr_os_threadkey_t;   /**< native thread address
                                                      *   space */
@@ -216,7 +216,7 @@ typedef struct apr_os_sock_info_t apr_os_sock_info_t;
     };
     typedef struct apr_os_global_mutex_t apr_os_global_mutex_t;
 
-APR_DECLARE(apr_status_t) apr_os_global_mutex_get(apr_os_global_mutex_t *ospmutex, 
+APR_DECLARE(apr_status_t) apr_os_global_mutex_get(apr_os_global_mutex_t *ospmutex,
                                                 apr_global_mutex_t *pmutex);
 #endif
 
@@ -225,7 +225,7 @@ APR_DECLARE(apr_status_t) apr_os_global_mutex_get(apr_os_global_mutex_t *ospmute
  * convert the file from apr type to os specific type.
  * @param thefile The os specific file we are converting to
  * @param file The apr file to convert.
- * @remark On Unix, it is only possible to get a file descriptor from 
+ * @remark On Unix, it is only possible to get a file descriptor from
  *         an apr file type.
  */
 APR_DECLARE(apr_status_t) apr_os_file_get(apr_os_file_t *thefile,
@@ -235,8 +235,8 @@ APR_DECLARE(apr_status_t) apr_os_file_get(apr_os_file_t *thefile,
  * convert the dir from apr type to os specific type.
  * @param thedir The os specific dir we are converting to
  * @param dir The apr dir to convert.
- */   
-APR_DECLARE(apr_status_t) apr_os_dir_get(apr_os_dir_t **thedir, 
+ */
+APR_DECLARE(apr_status_t) apr_os_dir_get(apr_os_dir_t **thedir,
                                          apr_dir_t *dir);
 
 /**
@@ -252,7 +252,7 @@ APR_DECLARE(apr_status_t) apr_os_sock_get(apr_os_sock_t *thesock,
  * @param ospmutex The os specific proc mutex we are converting to.
  * @param pmutex The apr proc mutex to convert.
  */
-APR_DECLARE(apr_status_t) apr_os_proc_mutex_get(apr_os_proc_mutex_t *ospmutex, 
+APR_DECLARE(apr_status_t) apr_os_proc_mutex_get(apr_os_proc_mutex_t *ospmutex,
                                                 apr_proc_mutex_t *pmutex);
 
 /**
@@ -264,7 +264,7 @@ APR_DECLARE(apr_status_t) apr_os_proc_mutex_get(apr_os_proc_mutex_t *ospmutex,
  * @remark Allows for disambiguation for platforms with multiple mechanisms
  *         available.
  */
-APR_DECLARE(apr_status_t) apr_os_proc_mutex_get_ex(apr_os_proc_mutex_t *ospmutex, 
+APR_DECLARE(apr_status_t) apr_os_proc_mutex_get_ex(apr_os_proc_mutex_t *ospmutex,
                                                    apr_proc_mutex_t *pmutex,
                                                    apr_lockmech_e *mech);
 
@@ -281,28 +281,28 @@ APR_DECLARE(apr_status_t) apr_os_exp_time_get(apr_os_exp_time_t **ostime,
  * @param ostime  the native time format
  * @param aprtime the time to convert
  */
-APR_DECLARE(apr_status_t) apr_os_imp_time_get(apr_os_imp_time_t **ostime, 
+APR_DECLARE(apr_status_t) apr_os_imp_time_get(apr_os_imp_time_t **ostime,
                                               apr_time_t *aprtime);
 
 /**
  * convert the shm from apr type to os specific type.
  * @param osshm The os specific shm representation
  * @param shm The apr shm to convert.
- */   
+ */
 APR_DECLARE(apr_status_t) apr_os_shm_get(apr_os_shm_t *osshm,
                                          apr_shm_t *shm);
 
 #if APR_HAS_THREADS || defined(DOXYGEN)
-/** 
+/**
  * @defgroup apr_os_thread Thread portability Routines
- * @{ 
+ * @{
  */
 /**
  * convert the thread to os specific type from apr type.
  * @param thethd The apr thread to convert
  * @param thd The os specific thread we are converting to
  */
-APR_DECLARE(apr_status_t) apr_os_thread_get(apr_os_thread_t **thethd, 
+APR_DECLARE(apr_status_t) apr_os_thread_get(apr_os_thread_t **thethd,
                                             apr_thread_t *thd);
 
 /**
@@ -342,8 +342,8 @@ APR_DECLARE(apr_os_thread_t) apr_os_thread_current(void);
  * @param tid1 1st Thread ID to compare
  * @param tid2 2nd Thread ID to compare
  * @return non-zero if the two threads are equal, zero otherwise
- */ 
-APR_DECLARE(int) apr_os_thread_equal(apr_os_thread_t tid1, 
+ */
+APR_DECLARE(int) apr_os_thread_equal(apr_os_thread_t tid1,
                                      apr_os_thread_t tid2);
 
 /** @} */
@@ -360,7 +360,7 @@ APR_DECLARE(int) apr_os_thread_equal(apr_os_thread_t tid1,
  */
 APR_DECLARE(apr_status_t) apr_os_file_put(apr_file_t **file,
                                           apr_os_file_t *thefile,
-                                          apr_int32_t flags, apr_pool_t *cont); 
+                                          apr_int32_t flags, apr_pool_t *cont);
 
 /**
  * convert the file from os specific type to apr type.
@@ -397,7 +397,7 @@ APR_DECLARE(apr_status_t) apr_os_pipe_put_ex(apr_file_t **file,
  */
 APR_DECLARE(apr_status_t) apr_os_dir_put(apr_dir_t **dir,
                                          apr_os_dir_t *thedir,
-                                         apr_pool_t *cont); 
+                                         apr_pool_t *cont);
 
 /**
  * Convert a socket from the os specific type to the APR type. If
@@ -410,8 +410,8 @@ APR_DECLARE(apr_status_t) apr_os_dir_put(apr_dir_t **dir,
  * @remark If it is a true socket, it is best to call apr_os_sock_make()
  *         and provide APR with more information about the socket.
  */
-APR_DECLARE(apr_status_t) apr_os_sock_put(apr_socket_t **sock, 
-                                          apr_os_sock_t *thesock, 
+APR_DECLARE(apr_status_t) apr_os_sock_put(apr_socket_t **sock,
+                                          apr_os_sock_t *thesock,
                                           apr_pool_t *cont);
 
 /**
@@ -436,7 +436,7 @@ APR_DECLARE(apr_status_t) apr_os_sock_make(apr_socket_t **apr_sock,
  */
 APR_DECLARE(apr_status_t) apr_os_proc_mutex_put(apr_proc_mutex_t **pmutex,
                                                 apr_os_proc_mutex_t *ospmutex,
-                                                apr_pool_t *cont); 
+                                                apr_pool_t *cont);
 
 /**
  * Convert the proc mutex from os specific type to apr type, using the
@@ -454,7 +454,7 @@ APR_DECLARE(apr_status_t) apr_os_proc_mutex_put_ex(apr_proc_mutex_t **pmutex,
                                                 apr_os_proc_mutex_t *ospmutex,
                                                 apr_lockmech_e mech,
                                                 int register_cleanup,
-                                                apr_pool_t *cont); 
+                                                apr_pool_t *cont);
 
 /**
  * Put the imploded time in the APR format.
@@ -464,7 +464,7 @@ APR_DECLARE(apr_status_t) apr_os_proc_mutex_put_ex(apr_proc_mutex_t **pmutex,
  */
 APR_DECLARE(apr_status_t) apr_os_imp_time_put(apr_time_t *aprtime,
                                               apr_os_imp_time_t **ostime,
-                                              apr_pool_t *cont); 
+                                              apr_pool_t *cont);
 
 /**
  * Put the exploded time in the APR format.
@@ -474,7 +474,7 @@ APR_DECLARE(apr_status_t) apr_os_imp_time_put(apr_time_t *aprtime,
  */
 APR_DECLARE(apr_status_t) apr_os_exp_time_put(apr_time_exp_t *aprtime,
                                               apr_os_exp_time_t **ostime,
-                                              apr_pool_t *cont); 
+                                              apr_pool_t *cont);
 
 /**
  * convert the shared memory from os specific type to apr type.
@@ -487,11 +487,11 @@ APR_DECLARE(apr_status_t) apr_os_exp_time_put(apr_time_exp_t *aprtime,
  */
 APR_DECLARE(apr_status_t) apr_os_shm_put(apr_shm_t **shm,
                                          apr_os_shm_t *osshm,
-                                         apr_pool_t *cont); 
+                                         apr_pool_t *cont);
 
 
 #if APR_HAS_DSO || defined(DOXYGEN)
-/** 
+/**
  * @defgroup apr_os_dso DSO (Dynamic Loading) Portability Routines
  * @{
  */

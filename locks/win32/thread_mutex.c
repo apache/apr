@@ -61,7 +61,7 @@ APR_DECLARE(apr_status_t) apr_thread_mutex_create(apr_thread_mutex_t **mutex,
     else {
 #if APR_HAS_UNICODE_FS
         /* Critical Sections are terrific, performance-wise, on NT.
-         * On Win9x, we cannot 'try' on a critical section, so we 
+         * On Win9x, we cannot 'try' on a critical section, so we
          * use a [slower] mutex object, instead.
          */
         IF_WIN_OS_IS_UNICODE {
@@ -94,7 +94,7 @@ APR_DECLARE(apr_status_t) apr_thread_mutex_lock(apr_thread_mutex_t *mutex)
         if ((rv != WAIT_OBJECT_0) && (rv != WAIT_ABANDONED)) {
             return (rv == WAIT_TIMEOUT) ? APR_EBUSY : apr_get_os_error();
         }
-    }        
+    }
     return APR_SUCCESS;
 }
 
@@ -110,7 +110,7 @@ APR_DECLARE(apr_status_t) apr_thread_mutex_trylock(apr_thread_mutex_t *mutex)
         if ((rv != WAIT_OBJECT_0) && (rv != WAIT_ABANDONED)) {
             return (rv == WAIT_TIMEOUT) ? APR_EBUSY : apr_get_os_error();
         }
-    }        
+    }
     return APR_SUCCESS;
 }
 
@@ -143,7 +143,7 @@ APR_DECLARE(apr_status_t) apr_thread_mutex_timedlock(apr_thread_mutex_t *mutex,
             return (rv == WAIT_TIMEOUT) ? APR_TIMEUP : apr_get_os_error();
         }
         return APR_SUCCESS;
-    }        
+    }
 
     return APR_ENOTIMPL;
 }

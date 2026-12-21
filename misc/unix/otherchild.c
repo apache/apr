@@ -71,7 +71,7 @@ APR_DECLARE(void) apr_proc_other_child_register(apr_proc_t *proc,
         /* This should either go away as part of eliminating apr_proc_probe_writable_fds
          * or write_fd should point to an apr_file_t
          */
-        ocr->write_fd = write_fd->filehand; 
+        ocr->write_fd = write_fd->filehand;
 #else
         ocr->write_fd = write_fd->filedes;
 #endif
@@ -79,7 +79,7 @@ APR_DECLARE(void) apr_proc_other_child_register(apr_proc_t *proc,
     }
     ocr->next = other_children;
     other_children = ocr;
-    apr_pool_cleanup_register(p, ocr->data, other_child_cleanup, 
+    apr_pool_cleanup_register(p, ocr->data, other_child_cleanup,
                               apr_pool_cleanup_null);
 }
 
@@ -121,7 +121,7 @@ APR_DECLARE(apr_status_t) apr_proc_other_child_alert(apr_proc_t *proc,
 APR_DECLARE(void) apr_proc_other_child_refresh(apr_other_child_rec_t *ocr,
                                                int reason)
 {
-    /* Todo: 
+    /* Todo:
      * Implement code to detect if pipes are still alive.
      */
 #ifdef WIN32
@@ -154,7 +154,7 @@ APR_DECLARE(void) apr_proc_other_child_refresh(apr_other_child_rec_t *ocr,
     }
 
 #else /* ndef Win32 */
-    pid_t waitret; 
+    pid_t waitret;
     int status;
 
     if (ocr->proc == NULL)

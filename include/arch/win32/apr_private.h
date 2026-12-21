@@ -15,7 +15,7 @@
  */
 
 /*
- * Note: 
+ * Note:
  * This is the windows specific autoconf-like config file
  * which unix would create at build time.
  */
@@ -30,7 +30,7 @@
  */
 #include "apr.h"
 
-/* 
+/*
  * Add a _very_few_ declarations missing from the restricted set of headers
  * (If this list becomes extensive, re-enable the required headers above!)
  * winsock headers were excluded by WIN32_LEAN_AND_MEAN, so include them now
@@ -39,7 +39,7 @@
 #define SW_HIDE             0
 #endif
 
-/* For the misc.h late-loaded dynamic symbols, we need some obscure types 
+/* For the misc.h late-loaded dynamic symbols, we need some obscure types
  * Avoid dragging in wtypes.h unless it's absolutely necessary [generally
  * not with APR itself, until some GUI-related security is introduced.]
  */
@@ -98,7 +98,7 @@
 #define SIGALRM    14
 /* 15 is used for SIGTERM on windows */
 #define SIGSTKFLT  16
-#define SIGCHLD    17 
+#define SIGCHLD    17
 #define SIGCONT    18
 #define SIGSTOP    19
 #define SIGTSTP    20

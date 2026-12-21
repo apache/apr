@@ -24,7 +24,7 @@ static int thread_count = 0;
 apr_status_t apr_threadattr_create(apr_threadattr_t **new,
                                                 apr_pool_t *pool)
 {
-    (*new) = (apr_threadattr_t *)apr_palloc(pool, 
+    (*new) = (apr_threadattr_t *)apr_palloc(pool,
               sizeof(apr_threadattr_t));
 
     if ((*new) == NULL) {
@@ -41,7 +41,7 @@ apr_status_t apr_threadattr_create(apr_threadattr_t **new,
 apr_status_t apr_threadattr_detach_set(apr_threadattr_t *attr,apr_int32_t on)
 {
     attr->detach = on;
-    return APR_SUCCESS;   
+    return APR_SUCCESS;
 }
 
 apr_status_t apr_threadattr_detach_get(apr_threadattr_t *attr)
@@ -71,7 +71,7 @@ static void *dummy_worker(void *opaque)
 }
 
 apr_status_t apr_thread_create(apr_thread_t **new,
-                               apr_threadattr_t *attr, 
+                               apr_threadattr_t *attr,
                                apr_thread_start_t func,
                                void *data,
                                apr_pool_t *pool)
@@ -96,26 +96,26 @@ apr_status_t apr_thread_create(apr_thread_t **new,
     if (attr && (attr->stack_size >= 0)) {
         stack_size = attr->stack_size;
     }
-    
+
     (*new) = (apr_thread_t *)apr_palloc(pool, sizeof(apr_thread_t));
 
     if ((*new) == NULL) {
         return APR_ENOMEM;
     }
-    
+
     (*new)->data = data;
     (*new)->func = func;
     (*new)->thread_name = (char*)apr_pstrdup(pool, threadName);
-    
+
     stat = apr_pool_create(&(*new)->pool, pool);
     if (stat != APR_SUCCESS) {
         return stat;
     }
-    
+
     if (attr && attr->detach) {
         flags |= NX_THR_DETACHED;
     }
-    
+
     (*new)->ctx = NXContextAlloc(
         /* void(*start_routine)(void *arg) */ (void (*)(void *)) dummy_worker,
         /* void *arg */                       (*new),
@@ -135,8 +135,8 @@ apr_status_t apr_thread_create(apr_thread_t **new,
 
     if (stat == 0)
         return APR_SUCCESS;
-        
-    return(stat); /* if error */    
+
+    return(stat); /* if error */
 }
 
 apr_os_thread_t apr_os_thread_current()
@@ -166,7 +166,7 @@ apr_status_t apr_thread_exit(apr_thread_t *thd,
 apr_status_t apr_thread_join(apr_status_t *retval,
                                           apr_thread_t *thd)
 {
-    apr_status_t  stat;    
+    apr_status_t  stat;
     NXThreadId_t dthr;
 
     if ((stat = NXThreadJoin(thd->td, &dthr, NULL)) == 0) {

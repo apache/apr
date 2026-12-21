@@ -23,10 +23,10 @@ APR_DECLARE(apr_status_t) apr_file_lock(apr_file_t *thefile, int type)
     return APR_ENOTIMPL;
 #else
     const DWORD len = 0xffffffff;
-    DWORD flags; 
+    DWORD flags;
 
     flags = ((type & APR_FLOCK_NONBLOCK) ? LOCKFILE_FAIL_IMMEDIATELY : 0)
-          + (((type & APR_FLOCK_TYPEMASK) == APR_FLOCK_SHARED) 
+          + (((type & APR_FLOCK_TYPEMASK) == APR_FLOCK_SHARED)
                                        ? 0 : LOCKFILE_EXCLUSIVE_LOCK);
     if (apr_os_level >= APR_WIN_NT) {
         /* Syntax is correct, len is passed for LengthLow and LengthHigh*/
@@ -41,7 +41,7 @@ APR_DECLARE(apr_status_t) apr_file_lock(apr_file_t *thefile, int type)
          * Note that this hack exposes threads to being unserviced forever,
          * in the situation that the given lock has low availability.
          * When implemented in the kernel, LockFile will typically use
-         * FIFO or round robin distribution to ensure all threads get 
+         * FIFO or round robin distribution to ensure all threads get
          * one crack at the lock; but in this case we can't emulate that.
          *
          * However Win9x are barely maintainable anyways, if the user does

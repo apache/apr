@@ -74,13 +74,13 @@ static void apr_thread_begin(void *arg)
 
 
 
-APR_DECLARE(apr_status_t) apr_thread_create(apr_thread_t **new, apr_threadattr_t *attr, 
-                                            apr_thread_start_t func, void *data, 
+APR_DECLARE(apr_status_t) apr_thread_create(apr_thread_t **new, apr_threadattr_t *attr,
+                                            apr_thread_start_t func, void *data,
                                             apr_pool_t *pool)
 {
     apr_status_t stat;
     apr_thread_t *thread;
- 
+
     thread = (apr_thread_t *)apr_palloc(pool, sizeof(apr_thread_t));
     *new = thread;
 
@@ -92,24 +92,24 @@ APR_DECLARE(apr_status_t) apr_thread_create(apr_thread_t **new, apr_threadattr_t
     thread->func = func;
     thread->data = data;
     stat = apr_pool_create(&thread->pool, pool);
-    
+
     if (stat != APR_SUCCESS) {
         return stat;
     }
 
     if (attr == NULL) {
         stat = apr_threadattr_create(&thread->attr, thread->pool);
-        
+
         if (stat != APR_SUCCESS) {
             return stat;
         }
     }
 
-    thread->tid = _beginthread(apr_thread_begin, NULL, 
+    thread->tid = _beginthread(apr_thread_begin, NULL,
                                thread->attr->stacksize > 0 ?
                                thread->attr->stacksize : APR_THREAD_STACKSIZE,
                                thread);
-        
+
     if (thread->tid < 0) {
         return errno;
     }
@@ -180,7 +180,7 @@ APR_DECLARE(apr_status_t) apr_os_thread_get(apr_os_thread_t **thethd, apr_thread
 
 
 
-APR_DECLARE(apr_status_t) apr_os_thread_put(apr_thread_t **thd, apr_os_thread_t *thethd, 
+APR_DECLARE(apr_status_t) apr_os_thread_put(apr_thread_t **thd, apr_os_thread_t *thethd,
                                             apr_pool_t *pool)
 {
     if ((*thd) == NULL) {
@@ -243,7 +243,7 @@ APR_DECLARE(apr_status_t) apr_thread_once_init(apr_thread_once_t **control,
 
 
 
-APR_DECLARE(apr_status_t) apr_thread_once(apr_thread_once_t *control, 
+APR_DECLARE(apr_status_t) apr_thread_once(apr_thread_once_t *control,
                                           void (*func)(void))
 {
     if (!control->hit) {

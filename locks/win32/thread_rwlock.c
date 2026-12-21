@@ -24,13 +24,13 @@
 static apr_status_t thread_rwlock_cleanup(void *data)
 {
     apr_thread_rwlock_t *rwlock = data;
-    
+
     if (! CloseHandle(rwlock->read_event))
         return apr_get_os_error();
 
     if (! CloseHandle(rwlock->write_mutex))
         return apr_get_os_error();
-    
+
     return APR_SUCCESS;
 }
 
@@ -69,16 +69,16 @@ static apr_status_t apr_thread_rwlock_rdlock_core(apr_thread_rwlock_t *rwlock,
 
     /* We've successfully acquired the writer mutex, we can't be locked
      * for write, so it's OK to add the reader lock.  The writer mutex
-     * doubles as race condition protection for the readers counter.   
+     * doubles as race condition protection for the readers counter.
      */
     InterlockedIncrement(&rwlock->readers);
-    
+
     if (! ResetEvent(rwlock->read_event))
         return apr_get_os_error();
-    
+
     if (! ReleaseMutex(rwlock->write_mutex))
         return apr_get_os_error();
-    
+
     return APR_SUCCESS;
 }
 
@@ -87,13 +87,13 @@ APR_DECLARE(apr_status_t) apr_thread_rwlock_rdlock(apr_thread_rwlock_t *rwlock)
     return apr_thread_rwlock_rdlock_core(rwlock, INFINITE);
 }
 
-APR_DECLARE(apr_status_t) 
+APR_DECLARE(apr_status_t)
 apr_thread_rwlock_tryrdlock(apr_thread_rwlock_t *rwlock)
 {
     return apr_thread_rwlock_rdlock_core(rwlock, 0);
 }
 
-static apr_status_t 
+static apr_status_t
 apr_thread_rwlock_wrlock_core(apr_thread_rwlock_t *rwlock, DWORD milliseconds)
 {
     DWORD   code = WaitForSingleObject(rwlock->write_mutex, milliseconds);
@@ -111,12 +111,12 @@ apr_thread_rwlock_wrlock_core(apr_thread_rwlock_t *rwlock, DWORD milliseconds)
         code = milliseconds
           ? WaitForSingleObject(rwlock->read_event, milliseconds)
           : WAIT_TIMEOUT;
-        
+
         if (code == WAIT_FAILED || code == WAIT_TIMEOUT) {
             /* Unable to wait for readers to finish, release write lock: */
             if (! ReleaseMutex(rwlock->write_mutex))
                 return apr_get_os_error();
-            
+
             return APR_FROM_OS_ERROR(code);
         }
     }
@@ -141,7 +141,7 @@ APR_DECLARE(apr_status_t) apr_thread_rwlock_unlock(apr_thread_rwlock_t *rwlock)
     /* First, guess that we're unlocking a writer */
     if (! ReleaseMutex(rwlock->write_mutex))
         rv = apr_get_os_error();
-    
+
     if (rv == APR_FROM_OS_ERROR(ERROR_NOT_OWNER)) {
         /* Nope, we must have a read lock */
         if (rwlock->readers &&

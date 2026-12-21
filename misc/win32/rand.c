@@ -29,7 +29,7 @@ APR_DECLARE(apr_status_t) apr_generate_random_bytes(unsigned char * buf,
     HCRYPTPROV hProv;
     apr_status_t res = APR_SUCCESS;
 
-    /* 0x40 bit = CRYPT_SILENT, only introduced in more recent PSDKs 
+    /* 0x40 bit = CRYPT_SILENT, only introduced in more recent PSDKs
      * and will only work for Win2K and later.
      */
     DWORD flags = CRYPT_VERIFYCONTEXT
@@ -52,7 +52,7 @@ APR_DECLARE(apr_status_t) apr_generate_random_bytes(unsigned char * buf,
 
 APR_DECLARE(apr_status_t) apr_os_uuid_get(unsigned char *uuid_data)
 {
-    /* Note: this call doesn't actually require CoInitialize() first 
+    /* Note: this call doesn't actually require CoInitialize() first
      *
      * XXX: we should scramble the bytes or some such to eliminate the
      * possible misuse/abuse since uuid is based on the NIC address, and
