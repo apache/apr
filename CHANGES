@@ -17,6 +17,9 @@ Changes for APR 1.7.7
      headers don't declare NETIOAPI_API_ and IF_NAMESIZE for the default
      Windows XP target.  [Yann Ylavic]
 
+  *) apr_getopt: Fix error message. The "-" is the invalid character,
+     not the empty string.  [Daniel Sahlberg]
+
   *) apr_socket_timeout_set: On Windows, a positive timeout under 1 ms
      no longer means no timeout.  [Yann Ylavic]
 
