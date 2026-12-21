@@ -24,6 +24,9 @@ Changes for APR 1.7.7
   *) apr_file_mktemp: Use mkostemp() where available to save on system
      calls.  [Joe Orton]
 
+  *) apr_pollset, apr_pollcb: A kqueue add failing for one of two
+     filters no longer leaves the other registered.  [Jim Jagielski]
+
   *) apr_pollset, apr_pollcb: A creation failing after the kernel set
      was created no longer leaks it.  [Jim Jagielski]
 
