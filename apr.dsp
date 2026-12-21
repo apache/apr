@@ -359,6 +359,10 @@ SOURCE=.\network_io\unix\sockaddr.c
 # End Source File
 # Begin Source File
 
+SOURCE=.\network_io\win32\socket_pipe.c
+# End Source File
+# Begin Source File
+
 SOURCE=.\network_io\win32\sockets.c
 # End Source File
 # Begin Source File

@@ -1,6 +1,14 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.7.7
 
+  *) apr_pollset, apr_pollcb: On Windows, creating the socket pair of
+     the wakeup no longer hangs when its identifier comes in several
+     parts or after another local process connected to it first, and no
+     longer closes a socket twice then.  [Yann Ylavic]
+
+  *) apr_pollset, apr_pollcb: On Windows, the wakeup uses a pair of
+     sockets rather than sockets emulated as files.  [Ivan Zhakov]
+
   *) apr.h: APR_INLINE is now defined for non-GNU compilers that have an
      inline keyword (inline with C99 or C++, else the one configure
      finds), rather than empty.  [Yann Ylavic]
