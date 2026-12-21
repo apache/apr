@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include <assert.h>
+
 #include "apr.h"
 #include "apr_private.h"
 #include "apr_general.h"
@@ -33,6 +35,9 @@
 #if APR_HAVE_STDIO_H
 #include <stdio.h>
 #endif
+#if APR_HAVE_UNISTD_H
+#include <unistd.h>  /* for sysconf() */
+#endif
 #ifdef HAVE_SYS_STAT_H
 #include <sys/stat.h>
 #endif
@@ -41,6 +46,27 @@
 #endif
 
 #if APR_HAS_MMAP || defined(BEOS)
+
+#ifndef BEOS
+/* Returns the offset of ADDR from the start of the page containing
+ * it.  The start of a mapping is always page-aligned, so for the
+ * ->mm pointer of an apr_mmap_t this is the offset of the data from
+ * the start of the underlying mapping; no state beyond apr_mmap_t
+ * (the size of which cannot change) is needed to track it. */
+static apr_size_t page_offset(apr_uintptr_t addr)
+{
+#if defined(_SC_PAGESIZE)
+    long psize = sysconf(_SC_PAGESIZE);
+
+    /* the page size should be a power of two */
+    assert(psize > 0 && (psize & (psize - 1)) == 0);
+
+    return (apr_size_t)(addr & (apr_uintptr_t)(psize - 1));
+#else
+    return 0;
+#endif
+}
+#endif
 
 static apr_status_t mmap_cleanup(void *themmap)
 {
@@ -61,7 +87,11 @@ static apr_status_t mmap_cleanup(void *themmap)
 #ifdef BEOS
     rv = delete_area(mm->area);
 #else
-    rv = munmap(mm->mm, mm->size);
+    {
+        apr_size_t poffset = page_offset((apr_uintptr_t)mm->mm);
+
+        rv = munmap((char *)mm->mm - poffset, mm->size + poffset);
+    }
 #endif
     mm->mm = (void *)-1;
 
@@ -81,6 +111,7 @@ APR_DECLARE(apr_status_t) apr_mmap_create(apr_mmap_t **new,
     area_id aid = -1;
     uint32 pages = 0;
 #else
+    apr_size_t poffset;
     apr_int32_t native_flags = 0;
 #endif
 
@@ -130,13 +161,20 @@ APR_DECLARE(apr_status_t) apr_mmap_create(apr_mmap_t **new,
         native_flags |= PROT_READ;
     }
 
-    mm = mmap(NULL, size, native_flags, MAP_SHARED, file->filedes, offset);
+    /* Map from the start of the page containing the offset. */
+    poffset = page_offset((apr_uintptr_t)offset);
+
+    mm = mmap(NULL, size + poffset,
+              native_flags, MAP_SHARED,
+              file->filedes, offset - poffset);
 
     if (mm == (void *)-1) {
         /* we failed to get an mmap'd file... */
         *new = NULL;
         return errno;
     }
+
+    mm = (char *)mm + poffset;
 #endif
 
     (*new)->mm = mm;
