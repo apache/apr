@@ -261,6 +261,7 @@ APR_DECLARE(apr_status_t) apr_threadattr_guardsize_set(apr_threadattr_t *attr,
  * giving blocks back to the system.
  * @param attr The threadattr to affect
  * @param on Non-zero if detached threads should be created.
+ * @since New in 1.8.0.
  */
 APR_DECLARE(apr_status_t) apr_threadattr_max_free_set(apr_threadattr_t *attr,
                                                       apr_size_t size);
@@ -285,6 +286,7 @@ APR_DECLARE(apr_status_t) apr_thread_create(apr_thread_t **new_thread,
  * @param pool The parent pool of the current thread
  * @return APR_SUCCESS, APR_EEXIST if the current thread is already set,
  *         any error otherwise
+ * @since New in 1.8.0.
  */
 APR_DECLARE(apr_status_t) apr_thread_current_create(apr_thread_t **current,
                                                     apr_threadattr_t *attr,
@@ -292,6 +294,7 @@ APR_DECLARE(apr_status_t) apr_thread_current_create(apr_thread_t **current,
 
 /**
  * Clear the current thread after fork()
+ * @since New in 1.8.0.
  */
 APR_DECLARE(void) apr_thread_current_after_fork(void);
 
@@ -299,6 +302,7 @@ APR_DECLARE(void) apr_thread_current_after_fork(void);
  * Get the current thread
  * @param The current apr_thread, NULL if it is not an apr_thread or if
  *        it could not be determined.
+ * @since New in 1.8.0.
  */
 APR_DECLARE(apr_thread_t *) apr_thread_current(void);
 

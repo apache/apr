@@ -569,6 +569,7 @@ APR_DECLARE(void) apr_pool_tag(apr_pool_t *pool, const char *tag)
  * Retrieve the tag name.
  * @param pool The pool
  * @return Tag name, or NULL if no name is set.
+ * @since New in 1.8.0.
  */
 APR_DECLARE(const char *) apr_pool_get_tag(apr_pool_t *pool)
                   __attribute__((nonnull(1)));

@@ -53,15 +53,19 @@ extern "C" {
 #define APR_POLLERR   0x010     /**< Pending error */
 #define APR_POLLHUP   0x020     /**< Hangup occurred */
 #define APR_POLLNVAL  0x040     /**< Descriptor invalid */
-#define APR_POLLEXCL  0x080     /**< Exclusive wake up */
+#define APR_POLLEXCL  0x080     /**< Exclusive wake up
+                                 *   @since New in 1.8.0. */
 #define APR_POLLONESHOT 0x100   /**< Disarmed once returned, re-armed by
-                                 *   the next add (see apr_pollset_add()) */
+                                 *   the next add (see apr_pollset_add())
+                                 *   @since New in 1.8.0. */
 #define APR_POLLET    0x200     /**< Edge-triggered: returned when a
                                  *   condition becomes true, not while it
-                                 *   stays so (see apr_pollset_add()) */
+                                 *   stays so (see apr_pollset_add())
+                                 *   @since New in 1.8.0. */
 #define APR_POLLRDHUP 0x400     /**< Peer's half-close, requested with and
                                  *   returned with APR_POLLIN (see
-                                 *   apr_pollset_add()) */
+                                 *   apr_pollset_add())
+                                 *   @since New in 1.8.0. */
 /** @} */
 
 /**
@@ -96,11 +100,13 @@ typedef enum {
     APR_POLLSET_EPOLL,          /**< Poll uses epoll method */
     APR_POLLSET_POLL,           /**< Poll uses poll method */
     APR_POLLSET_AIO_MSGQ,       /**< Poll uses z/OS asio method */
-    APR_POLLSET_AFD             /**< Poll uses Windows' AFD method (sockets only) */
+    APR_POLLSET_AFD             /**< Poll uses Windows' AFD method (sockets only)
+                                 *   @since New in 1.8.0. */
 } apr_pollset_method_e;
 
 /** Poll method (an alias of apr_pollset_method_e, for the methods of
- * apr_pollset, apr_pollcb and apr_poll()) */
+ * apr_pollset, apr_pollcb and apr_poll())
+ * @since New in 1.8.0. */
 typedef apr_pollset_method_e apr_poll_method_e;
 
 /** Used in apr_pollfd_t to determine what the apr_descriptor is */
@@ -357,10 +363,12 @@ APR_DECLARE(const char *) apr_pollset_method_name(apr_pollset_t *pollset);
  * Return the method used by a pollset: the one it was created with, or the
  * default one it resolved or fell back to (never APR_POLLSET_DEFAULT).
  * @param pollset The pollset
+ * @since New in 1.8.0.
  */
 APR_DECLARE(apr_poll_method_e) apr_pollset_method_get(apr_pollset_t *pollset);
 
-/** Opaque structure used for one thread's polls of a pollset */
+/** Opaque structure used for one thread's polls of a pollset
+ * @since New in 1.8.0. */
 typedef struct apr_pollset_poller_t apr_pollset_poller_t;
 
 /**
@@ -379,6 +387,7 @@ typedef struct apr_pollset_poller_t apr_pollset_poller_t;
  * @remark Several threads polling the pollset concurrently, each with its
  *         own poller, need an APR_POLLSET_THREADSAFE pollset; without it,
  *         one poller at a time.
+ * @since New in 1.8.0.
  */
 APR_DECLARE(apr_status_t) apr_pollset_poller_create(apr_pollset_poller_t **poller,
                                                     apr_pollset_t *pollset,
@@ -403,6 +412,7 @@ APR_DECLARE(apr_status_t) apr_pollset_poller_create(apr_pollset_poller_t **polle
  *         descriptors while polling, needs an APR_POLLSET_THREADSAFE
  *         pollset; with the poll and select methods, a descriptor added
  *         during the call is polled as with apr_pollset_poll().
+ * @since New in 1.8.0.
  */
 APR_DECLARE(apr_status_t) apr_pollset_poller_poll(apr_pollset_poller_t *poller,
                                                   apr_interval_time_t timeout,
@@ -449,12 +459,14 @@ APR_DECLARE(const char *) apr_poll_method_defname(void);
 /**
  * Return the method used by apr_poll(): APR_POLLSET_POLL or
  * APR_POLLSET_SELECT.
+ * @since New in 1.8.0.
  */
 APR_DECLARE(apr_poll_method_e) apr_poll_method_get(void);
 
 /**
  * Return the default method of apr_pollset and apr_pollcb (what
  * APR_POLLSET_DEFAULT resolves to).
+ * @since New in 1.8.0.
  */
 APR_DECLARE(apr_poll_method_e) apr_poll_method_default(void);
 
@@ -464,6 +476,7 @@ APR_DECLARE(apr_poll_method_e) apr_poll_method_default(void);
  * @param method The method
  * @remark apr_poll_method_defname() is
  *         apr_poll_method_name(apr_poll_method_default()).
+ * @since New in 1.8.0.
  */
 APR_DECLARE(const char *) apr_poll_method_name(apr_poll_method_e method);
 
@@ -478,6 +491,7 @@ APR_DECLARE(const char *) apr_poll_method_name(apr_poll_method_e method);
  *         APR_POLLEXCL) are ignored, as by apr_poll().
  * @remark For apr_poll(), use apr_poll_method_options(apr_poll_method_get()),
  *         APR_POLLONESHOT and APR_POLLET not applying.
+ * @since New in 1.8.0.
  */
 APR_DECLARE(apr_int16_t) apr_poll_method_options(apr_poll_method_e method);
 
@@ -666,6 +680,7 @@ APR_DECLARE(const char *) apr_pollcb_method_name(apr_pollcb_t *pollcb);
  * Return the method used by a pollcb: the one it was created with, or the
  * default one it resolved or fell back to (never APR_POLLSET_DEFAULT).
  * @param pollcb The pollcb
+ * @since New in 1.8.0.
  */
 APR_DECLARE(apr_poll_method_e) apr_pollcb_method_get(apr_pollcb_t *pollcb);
 

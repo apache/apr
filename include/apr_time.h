@@ -97,6 +97,7 @@ APR_DECLARE(apr_time_t) apr_time_now(void);
  *         platform provides such a clock (CLOCK_BOOTTIME on Linux, FreeBSD
  *         and OpenBSD, CLOCK_MONOTONIC on macOS, the performance counter on
  *         Windows), otherwise it depends on the platform.
+ * @since New in 1.8.0.
  */
 APR_DECLARE(apr_interval_time_t) apr_time_monotonic(void);
 

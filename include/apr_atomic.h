@@ -201,6 +201,7 @@ APR_DECLARE(void*) apr_atomic_casptr(volatile void **mem, void *with, const void
  * @param with what to swap it with
  * @param cmp the value to compare it to
  * @return the old value of the pointer
+ * @since New in 1.8.0.
  */
 APR_DECLARE(void*) apr_atomic_casptr2(void *volatile *mem, void *with, const void *cmp);
 
@@ -220,6 +221,7 @@ APR_DECLARE(void*) apr_atomic_xchgptr(volatile void **mem, void *with);
  * @param mem pointer to the pointer
  * @param with what to swap it with
  * @return the old value of the pointer
+ * @since New in 1.8.0.
  */
 APR_DECLARE(void*) apr_atomic_xchgptr2(void *volatile *mem, void *with);
 

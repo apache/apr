@@ -203,6 +203,7 @@ APR_DECLARE(apr_status_t) apr_memzero_explicit(void *buffer, apr_size_t size);
  * @param buf2 second buffer to compare
  * @param n number of bytes to compare
  * @return 1 if equal, 0 otherwise
+ * @since New in 1.8.0.
  */
 APR_DECLARE(int) apr_memeq_timingsafe(const void *buf1, const void *buf2,
                                       apr_size_t n);
@@ -220,6 +221,7 @@ APR_DECLARE(int) apr_memeq_timingsafe(const void *buf1, const void *buf2,
  * @remark The function will compare as much characters as there are in
  *         \c str2, so the length of \c str2 might leak through side channel,
  *         while the length of \c sec1 does not.
+ * @since New in 1.8.0.
  */
 APR_DECLARE(int) apr_streq_timingsafe(const char *sec1, const char *str2);
 
@@ -237,6 +239,7 @@ APR_DECLARE(int) apr_streq_timingsafe(const char *sec1, const char *str2);
  * @remark The function will compare as much characters as there are in
  *         \c str2 if it's less than \c n, so the length of \c str2 might
  *         leak through side channel, while the length of \c sec1 does not.
+ * @since New in 1.8.0.
  */
 APR_DECLARE(int) apr_strneq_timingsafe(const char *sec1, const char *str2,
                                        apr_size_t n);
