@@ -28,17 +28,31 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     env: 
-      VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
+      # Build the commit checked out, not 1.7.x's head downloaded from the
+      # GitHub API (unauthenticated, rate-limited)
+      APR_VCPKG_SOURCE: ${{ github.workspace }}
+      VCPKG_KEEP_ENV_VARS: APR_VCPKG_SOURCE
 
     steps:
-    - name: Export GitHub Actions cache environment variables
-      uses: actions/github-script@v7
-      with:
-        script: |
-          core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
-          core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
-
     - uses: actions/checkout@v6
 
+    - name: Get the runner's vcpkg version
+      id: vcpkg
+      shell: pwsh
+      run: echo "commit=$(git -C C:\vcpkg rev-parse HEAD)" >> $env:GITHUB_OUTPUT
+
+    # vcpkg's binaries of the dependencies (the port itself, built with
+    # --head, is not cached), kept between runs per job (a key can't have
+    # the port's commas) and renewed with the runner's vcpkg or our port
+    - name: Cache vcpkg binaries
+      uses: actions/cache@v5
+      with:
+        path: ${{ runner.temp }}\vcpkg-cache
+        key: vcpkg-${{ matrix.triplet }}-${{ strategy.job-index }}-${{ steps.vcpkg.outputs.commit }}-${{ hashFiles('build/vcpkg/**') }}
+        restore-keys: |
+          vcpkg-${{ matrix.triplet }}-${{ strategy.job-index }}-
+
     - name: Vcpkg Install
+      env:
+        VCPKG_BINARY_SOURCES: "clear;files,${{ runner.temp }}\\vcpkg-cache,readwrite"
       run: C:\vcpkg\vcpkg.exe install ${{ matrix.port }} --head --overlay-ports ${{ github.workspace }}\build\vcpkg --triplet ${{ matrix.triplet }} --enforce-port-checks

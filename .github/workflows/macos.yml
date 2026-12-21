@@ -5,7 +5,7 @@ on:
     branches: [ "*" ]
     tags: [ "*" ]
   pull_request:
-    branches: [ "trunk" ]
+    branches: [ "trunk", "1.7.x" ]
 
 jobs:
 

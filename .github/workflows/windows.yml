@@ -5,7 +5,7 @@ on:
     branches: [ "*" ]
     tags: [ "*" ]
   pull_request:
-    branches: [ "trunk" ]
+    branches: [ "trunk", "1.7.x" ]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -15,31 +15,156 @@ jobs:
   build:
     strategy:
       matrix:
-        os: [windows-latest]
-        build-type: [Debug, Release]
-        generator: [ "Visual Studio 17 2022" ]
-        arch: [ "Win32", "x64" ]
-        toolset: [ "v143", "v142" ]
-        test-static: [ "ON", "OFF" ]
+        include:
+          - name: Default
+            os: windows-latest
+            triplet: x64-windows
+            arch: x64
+            build-type: Debug
+            generator: Ninja
+            build-shared: ON
+            build-static: ON
+            test-static: OFF
+          - name: Default x86
+            os: windows-latest
+            triplet: x86-windows
+            arch: x86
+            build-type: Debug
+            generator: Ninja
+            build-shared: ON
+            build-static: ON
+            test-static: OFF
+          - name: Default arm64
+            os: windows-11-arm
+            triplet: arm64-windows
+            arch: arm64
+            build-type: Debug
+            generator: Ninja
+            build-shared: ON
+            build-static: ON
+            test-static: OFF
+          - name: Test static libraries
+            os: windows-latest
+            triplet: x64-windows
+            arch: x64
+            build-type: Debug
+            generator: Ninja
+            build-shared: ON
+            build-static: ON
+            test-static: ON
+          - name: Shared only
+            os: windows-latest
+            triplet: x64-windows
+            arch: x64
+            build-type: Debug
+            generator: Ninja
+            build-shared: ON
+            build-static: OFF
+            test-static: OFF
+          - name: Static only
+            os: windows-latest
+            triplet: x64-windows-static
+            arch: x64
+            build-type: Debug
+            generator: Ninja
+            build-shared: OFF
+            build-static: ON
+            test-static: ON
+          - name: Release
+            os: windows-latest
+            triplet: x64-windows
+            arch: x64
+            build-type: Release
+            generator: Ninja
+            build-shared: ON
+            build-static: ON
+            test-static: OFF
+          - name: Visual Studio x64
+            os: windows-latest
+            triplet: x64-windows
+            arch: x64
+            build-type: Release
+            generator: Visual Studio 18 2026
+            build-shared: ON
+            build-static: ON
+            test-static: OFF
+            config: -A x64
+          - name: Visual Studio Win32
+            os: windows-latest
+            triplet: x86-windows
+            arch: x86
+            build-type: Debug
+            generator: Visual Studio 18 2026
+            build-shared: ON
+            build-static: ON
+            test-static: OFF
+            config: -A Win32
       fail-fast: false
-    
-    name: "MSVC ${{ matrix.toolset }} ${{ matrix.arch }} [${{ matrix.build-type }}] test-static=${{ matrix.test-static }} on ${{ matrix.os }}"
+
+    name: ${{ matrix.name }}
     # The CMake configure and build commands are platform agnostic and should work equally well on Windows or Mac.
     # You can convert this to a matrix build if you need cross-platform coverage.
     # See: https://docs.github.com/en/free-pro-team@latest/actions/learn-github-actions/managing-complex-workflows#using-a-build-matrix
     runs-on: ${{ matrix.os }}
 
     steps:
+    - name: Prepare Environment
+      shell: pwsh
+      run: |
+        $root = &(Join-Path ${env:ProgramFiles(x86)} "\Microsoft Visual Studio\Installer\vswhere.exe") -property installationpath -latest
+        Import-Module (Join-Path $root "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+        $OldEnv = ls env:
+        Enter-VsDevShell -VsInstallPath $root -DevCmdArguments "-arch=${{ matrix.arch }}"
+        $NewEnv = ls env:
+
+        Compare-Object $OldEnv $NewEnv -Property Name, Value -CaseSensitive | Where-Object -Property SideIndicator -EQ "=>" | foreach { "$($_.Name)=$($_.Value)" >> $env:GITHUB_ENV }
+
+    - name: Get the runner's vcpkg version
+      if: ${{ matrix.packages != '' }}
+      id: vcpkg
+      shell: pwsh
+      run: echo "commit=$(git -C C:\vcpkg rev-parse HEAD)" >> $env:GITHUB_OUTPUT
+
+    # vcpkg's binaries of the dependencies, kept between runs per job and
+    # renewed with the runner's vcpkg
+    - name: Cache vcpkg binaries
+      if: ${{ matrix.packages != '' }}
+      uses: actions/cache@v5
+      with:
+        path: ${{ runner.temp }}\vcpkg-cache
+        key: vcpkg-${{ matrix.triplet }}-${{ strategy.job-index }}-${{ steps.vcpkg.outputs.commit }}
+        restore-keys: |
+          vcpkg-${{ matrix.triplet }}-${{ strategy.job-index }}-
+
+    - name: Install dependencies
+      if: ${{ matrix.packages != '' }}
+      env:
+        VCPKG_BINARY_SOURCES: "clear;files,${{ runner.temp }}\\vcpkg-cache,readwrite"
+      run: vcpkg install --triplet ${{ matrix.triplet }} ${{ matrix.packages }}
+
     - uses: actions/checkout@v6
 
     - name: Configure CMake
       # Configure CMake in a 'build' subdirectory. `CMAKE_BUILD_TYPE` is only required if you are using a single-configuration generator such as make.
       # See https://cmake.org/cmake/help/latest/variable/CMAKE_BUILD_TYPE.html?highlight=cmake_build_type
-      run: cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{ matrix.build-type }} -DAPR_BUILD_TESTAPR=ON -DTEST_STATIC_LIBS=${{ matrix.test-static }} -G "${{ matrix.generator }}" -A ${{ matrix.arch }} -T ${{ matrix.toolset }}
+      shell: cmd
+      run: |
+        cmake -B ${{github.workspace}}/build ^
+          -G "${{ matrix.generator }}" ^
+          -DCMAKE_BUILD_TYPE=${{ matrix.build-type }} ^
+          -DAPR_BUILD_SHARED=${{ matrix.build-shared }} ^
+          -DAPR_BUILD_STATIC=${{ matrix.build-static }} ^
+          -DTEST_STATIC_LIBS=${{ matrix.test-static }} ^
+          -DAPR_BUILD_TESTAPR=ON ^
+          -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake ^
+          -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} ^
+          ${{ matrix.config }}
 
     - name: Build
       # Build your program with the given configuration
-      run: cmake --build ${{github.workspace}}/build --config ${{ matrix.build-type }}
+      shell: cmd
+      run: |
+        cmake --build ${{github.workspace}}/build --config ${{ matrix.build-type }}
 
     - name: Test
       working-directory: ${{github.workspace}}/build
