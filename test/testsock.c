@@ -671,6 +671,107 @@ static void test_zone(abts_case *tc, void *data)
 #endif /* APR_HAVE_IPV6 */
 }
 
+#if APR_HAS_SENDFILE
+/* A connected pair of TCP sockets, over the loopback */
+static apr_status_t tcp_pair(apr_socket_t **s1, apr_socket_t **s2)
+{
+    apr_sockaddr_t *sa;
+    apr_socket_t *ls;
+    apr_status_t rv;
+
+    rv = apr_sockaddr_info_get(&sa, IPV4_SOCKET_NAME, APR_INET, 0, 0, p);
+    if (rv == APR_SUCCESS) {
+        rv = apr_socket_create(s1, sa->family, SOCK_STREAM, APR_PROTO_TCP, p);
+    }
+    if (rv == APR_SUCCESS) {
+        rv = apr_socket_create(&ls, sa->family, SOCK_STREAM, APR_PROTO_TCP, p);
+    }
+    if (rv == APR_SUCCESS) {
+        rv = apr_socket_bind(ls, sa);
+    }
+    if (rv == APR_SUCCESS) {
+        rv = apr_socket_listen(ls, 1);
+    }
+    if (rv == APR_SUCCESS) {
+        rv = apr_socket_addr_get(&sa, APR_LOCAL, ls);
+    }
+    if (rv == APR_SUCCESS) {
+        rv = apr_socket_connect(*s1, sa);
+    }
+    if (rv == APR_SUCCESS) {
+        rv = apr_socket_accept(s2, ls, p);
+    }
+    return rv;
+}
+
+/* apr_socket_sendfile() leaves the socket as it was, not corked, whether
+ * there are headers, trailers or both, and when it times out
+ */
+static void test_sendfile_uncorked(abts_case *tc, void *data)
+{
+    static const char fname[] = "data/sendfile_uncorked.dat";
+    struct iovec hdr, trl;
+    apr_hdtr_t hdtr;
+    apr_socket_t *s1, *s2;
+    apr_file_t *f;
+    apr_off_t off;
+    apr_size_t len;
+    apr_int32_t on;
+    apr_status_t rv;
+    int i;
+
+    hdr.iov_base = "header";
+    hdr.iov_len = 6;
+    trl.iov_base = "trailer";
+    trl.iov_len = 7;
+    rv = apr_file_open(&f, fname, APR_FOPEN_READ | APR_FOPEN_WRITE | APR_FOPEN_CREATE
+                                  | APR_FOPEN_TRUNCATE | APR_FOPEN_BINARY
+                                  | APR_FOPEN_SENDFILE_ENABLED,
+                       APR_FPROT_OS_DEFAULT, p);
+    APR_ASSERT_SUCCESS(tc, "create the file", rv);
+    APR_ASSERT_SUCCESS(tc, "extend the file", apr_file_trunc(f, 16 * 1024 * 1024));
+
+    for (i = 1; i <= 4; i++) {
+        memset(&hdtr, 0, sizeof(hdtr));
+        if (i & 1) {
+            hdtr.headers = &hdr;
+            hdtr.numheaders = 1;
+        }
+        if (i & 2 || i == 4) {
+            hdtr.trailers = &trl;
+            hdtr.numtrailers = 1;
+        }
+        rv = tcp_pair(&s1, &s2);
+        APR_ASSERT_SUCCESS(tc, "socket pair", rv);
+        if (rv != APR_SUCCESS) {
+            break;
+        }
+        off = 0;
+        if (i < 4) {
+            len = 100;
+            rv = apr_socket_sendfile(s1, f, &hdtr, &off, &len, 0);
+            APR_ASSERT_SUCCESS(tc, "sendfile", rv);
+        }
+        else {
+            /* The peer doesn't read */
+            apr_socket_timeout_set(s1, apr_time_from_msec(50));
+            do {
+                len = 1024 * 1024;
+                rv = apr_socket_sendfile(s1, f, &hdtr, &off, &len, 0);
+            } while (rv == APR_SUCCESS);
+            ABTS_ASSERT(tc, "sendfile times out", APR_STATUS_IS_TIMEUP(rv));
+        }
+        rv = apr_socket_opt_get(s1, APR_TCP_NOPUSH, &on);
+        APR_ASSERT_SUCCESS(tc, "get APR_TCP_NOPUSH", rv);
+        ABTS_ASSERT(tc, apr_psprintf(p, "not corked after sendfile %d", i), !on);
+        apr_socket_close(s1);
+        apr_socket_close(s2);
+    }
+    apr_file_close(f);
+    apr_file_remove(fname, p);
+}
+#endif
+
 abts_suite *testsock(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -685,6 +786,9 @@ abts_suite *testsock(abts_suite *suite)
     abts_run_test(suite, test_timeout, NULL);
     abts_run_test(suite, test_print_addr, NULL);
     abts_run_test(suite, test_get_addr, NULL);
+#if APR_HAS_SENDFILE
+    abts_run_test(suite, test_sendfile_uncorked, NULL);
+#endif
     abts_run_test(suite, test_nonblock_inheritance, NULL);
     abts_run_test(suite, test_freebind, NULL);
     abts_run_test(suite, test_zone, NULL);

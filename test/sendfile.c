@@ -146,7 +146,7 @@ static void spawn_server(apr_pool_t *p, apr_proc_t *out_proc)
     apr_proc_t proc = {0};
     apr_procattr_t *procattr;
     apr_status_t rv;
-    const char *args[3];
+    const char *args[4];
 
     rv = apr_procattr_create(&procattr, p);
     if (rv != APR_SUCCESS) {
@@ -171,13 +171,55 @@ static void spawn_server(apr_pool_t *p, apr_proc_t *out_proc)
 
     args[0] = "sendfile" EXTENSION;
     args[1] = "server";
-    args[2] = NULL;
+    args[2] = "0"; /* any free port, the server tells which */
+    args[3] = NULL;
     rv = apr_proc_create(&proc, TESTBINPATH "sendfile" EXTENSION, args, NULL, procattr, p);
     if (rv != APR_SUCCESS) {
         aprerr("apr_proc_create()", rv);
     }
 
     *out_proc = proc;
+}
+
+/* Wait for the server to listen and return its port, or show why it
+ * didn't (its stderr and exit status) and exit.
+ */
+static apr_port_t server_port(apr_proc_t *server)
+{
+    apr_status_t rv;
+    apr_size_t nbytes;
+    apr_exit_why_e exitwhy;
+    int exitcode, port = 0;
+    char line[120], end;
+
+    /* a slow build (sanitizers) on a busy machine may take a while */
+    rv = apr_file_pipe_timeout_set(server->out, apr_time_from_sec(30));
+    if (rv != APR_SUCCESS) {
+        aprerr("apr_file_pipe_timeout_set()", rv);
+    }
+    rv = apr_file_gets(line, sizeof line, server->out);
+    if (rv == APR_SUCCESS
+        && sscanf(line, "Listening on port %d%c", &port, &end) == 2
+        && (end == '\n' || end == '\r') && port > 0 && port < 65536) {
+        return (apr_port_t)port;
+    }
+
+    fprintf(stderr, "sendfile server didn't start (%d), its output:\n", rv);
+    apr_file_pipe_timeout_set(server->err, apr_time_from_sec(1));
+    nbytes = sizeof line;
+    while (apr_file_read(server->err, line, &nbytes) == APR_SUCCESS) {
+        fprintf(stderr, "%.*s", (int)nbytes, line);
+        nbytes = sizeof line;
+    }
+    if (rv == APR_TIMEUP) {
+        apr_proc_kill(server, SIGTERM);
+    }
+    if (apr_proc_wait(server, &exitcode, &exitwhy, APR_WAIT) == APR_CHILD_DONE) {
+        fprintf(stderr, "sendfile server %s %d\n",
+                APR_PROC_CHECK_SIGNALED(exitwhy) ? "killed by signal"
+                                                 : "returned", exitcode);
+    }
+    exit(1);
 }
 
 static int client(apr_pool_t *p, client_socket_mode_t socket_mode,
@@ -196,16 +238,15 @@ static int client(apr_pool_t *p, client_socket_mode_t socket_mode,
     apr_size_t bytes_read;
     apr_pollset_t *pset;
     apr_int32_t nsocks;
-    int connect_tries = 1;
     int i;
     int family;
     apr_sockaddr_t *destsa;
     apr_proc_t server;
-    apr_interval_time_t connect_retry_interval = apr_time_from_msec(50);
+    apr_port_t port = TESTSF_PORT;
 
     if (start_server) {
         spawn_server(p, &server);
-        connect_tries = 5; /* give it a chance to start up */
+        port = server_port(&server);
     }
 
     create_testfile(p, TESTFILE);
@@ -219,26 +260,13 @@ static int client(apr_pool_t *p, client_socket_mode_t socket_mode,
         host = "127.0.0.1";
     }
     family = APR_INET;
-    rv = apr_sockaddr_info_get(&destsa, host, family, TESTSF_PORT, 0, p);
+    rv = apr_sockaddr_info_get(&destsa, host, family, port, 0, p);
     if (rv != APR_SUCCESS) {
         aprerr("apr_sockaddr_info_get()", rv);
     }
 
-    while (connect_tries--) {
-        apr_setup(p, &sock, &family);
-        rv = apr_socket_connect(sock, destsa);
-        if (connect_tries && APR_STATUS_IS_ECONNREFUSED(rv)) {
-            apr_status_t tmprv = apr_socket_close(sock);
-            if (tmprv != APR_SUCCESS) {
-                aprerr("apr_socket_close()", tmprv);
-            }
-            apr_sleep(connect_retry_interval);
-            connect_retry_interval *= 2;
-        }
-        else {
-            break;
-        }
-    }
+    apr_setup(p, &sock, &family);
+    rv = apr_socket_connect(sock, destsa);
     if (rv != APR_SUCCESS) {
         aprerr("apr_socket_connect()", rv);
     }
@@ -516,7 +544,7 @@ static int client(apr_pool_t *p, client_socket_mode_t socket_mode,
     return 0;
 }
 
-static int server(apr_pool_t *p)
+static int server(apr_pool_t *p, apr_port_t port)
 {
     apr_status_t rv;
     apr_socket_t *sock;
@@ -535,7 +563,7 @@ static int server(apr_pool_t *p)
         aprerr("apr_socket_opt_set()", rv);
     }
 
-    rv = apr_sockaddr_info_get(&localsa, NULL, family, TESTSF_PORT, 0, p);
+    rv = apr_sockaddr_info_get(&localsa, NULL, family, port, 0, p);
     if (rv != APR_SUCCESS) {
         aprerr("apr_sockaddr_info_get()", rv);
     }
@@ -549,6 +577,14 @@ static int server(apr_pool_t *p)
     if (rv != APR_SUCCESS) {
         aprerr("apr_socket_listen()", rv);
     }
+
+    rv = apr_socket_addr_get(&localsa, APR_LOCAL, sock);
+    if (rv != APR_SUCCESS) {
+        aprerr("apr_socket_addr_get()", rv);
+    }
+    /* the client that started us waits for this line */
+    printf("Listening on port %d\n", (int)localsa->port);
+    fflush(stdout);
 
     printf("Waiting for a client to connect...\n");
 
@@ -756,13 +792,13 @@ int main(int argc, char *argv[])
         }
         return client(p, mode, host, start_server);
     }
-    else if (argc == 2 && !strcmp(argv[1], "server")) {
-        return server(p);
+    else if ((argc == 2 || argc == 3) && !strcmp(argv[1], "server")) {
+        return server(p, argc == 3 ? (apr_port_t)atoi(argv[2]) : TESTSF_PORT);
     }
 
     fprintf(stderr,
             "Usage: %s client {blocking|nonblocking|timeout} [startserver] [server-host]\n"
-            "       %s server\n",
+            "       %s server [port]\n",
             argv[0], argv[0]);
     return -1;
 }
