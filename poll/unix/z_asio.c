@@ -775,7 +775,9 @@ static const apr_pollset_provider_t impl = {
     asio_pollset_remove,
     asio_pollset_poll,
     asio_pollset_cleanup,
-    "asio"
+    "asio",
+    APR_POLLSET_AIO_MSGQ,
+    NULL
 };
 
 const apr_pollset_provider_t *apr_pollset_provider_aio_msgq = &impl;

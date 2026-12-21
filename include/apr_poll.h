@@ -63,7 +63,8 @@ extern "C" {
                                       * thread-safe
                                       */
 #define APR_POLLSET_NOCOPY     0x002 /**< Descriptors passed to apr_pollset_add()
-                                      * are not copied
+                                      * need not be copied (see
+                                      * apr_pollset_add())
                                       */
 #define APR_POLLSET_WAKEABLE   0x004 /**< Poll operations are interruptable by
                                       * apr_pollset_wakeup() or apr_pollcb_wakeup()
@@ -164,7 +165,10 @@ APR_DECLARE(apr_status_t) apr_pollset_create(apr_pollset_t **pollset,
  * @param flags Optional flags to modify the operation of the pollset.
  * @param method Poll method to use. See #apr_pollset_method_e.  If this
  *         method cannot be used, the default method will be used unless the
- *         APR_POLLSET_NODEFAULT flag has been specified.
+ *         APR_POLLSET_NODEFAULT flag has been specified.  If the default
+ *         method is not implemented at run time (APR_ENOTIMPL), the poll
+ *         method is used where available, unless an explicit method was
+ *         asked with APR_POLLSET_NODEFAULT.
  *
  * @remark If flags contains APR_POLLSET_THREADSAFE, then a pollset is
  *         created on which it is safe to make concurrent calls to
@@ -217,7 +221,7 @@ APR_DECLARE(apr_status_t) apr_pollset_destroy(apr_pollset_t *pollset);
  *         allowed for implementations where option (1) is impossible
  *         or impractical.
  * @remark If the pollset has been created with APR_POLLSET_NOCOPY, the
- *         apr_pollfd_t structure referenced by descriptor will not be copied
+ *         apr_pollfd_t structure referenced by descriptor may not be copied
  *         and must have a lifetime at least as long as the pollset.
  * @remark Do not add the same socket or file descriptor to the same pollset
  *         multiple times, even if the requested events differ for the
@@ -246,6 +250,9 @@ APR_DECLARE(apr_status_t) apr_pollset_add(apr_pollset_t *pollset,
  * @remark apr_pollset_remove() cannot be used to remove a subset of requested
  *         events for a descriptor.  The reqevents field in the apr_pollfd_t
  *         parameter must contain the same value when removing as when adding.
+ * @remark A descriptor must be removed before its socket or file is closed,
+ *         and before the pool holding them is cleared (or the one holding
+ *         its apr_pollfd_t, with APR_POLLSET_NOCOPY).
  */
 APR_DECLARE(apr_status_t) apr_pollset_remove(apr_pollset_t *pollset,
                                              const apr_pollfd_t *descriptor);
@@ -295,7 +302,7 @@ APR_DECLARE(apr_status_t) apr_pollset_wakeup(apr_pollset_t *pollset);
  *                maximum, not a minimum.  If a descriptor is signalled, the
  *                function will return before this time.  If timeout is
  *                negative, the function will block until a descriptor is
- *                signalled or until apr_pollset_wakeup() has been called.
+ *                signalled.
  * @remark The number of descriptors signalled is returned in the third argument.
  *         This is a blocking call, and it will not return until either a
  *         descriptor has been signalled or the timeout has expired.
@@ -334,6 +341,10 @@ typedef struct apr_pollcb_t apr_pollcb_t;
  *         in that case @a size + 1.
  * @remark Pollcb is only supported on some platforms; the apr_pollcb_create()
  *         call will fail with APR_ENOTIMPL on platforms where it is not supported.
+ * @remark apr_pollcb_add() and apr_pollcb_remove() may be called from any
+ *         thread, also during apr_pollcb_poll(), except on OS/2.
+ *         APR_POLLSET_THREADSAFE is implied.  apr_pollcb_poll() is called by
+ *         one thread at a time.
  */
 APR_DECLARE(apr_status_t) apr_pollcb_create(apr_pollcb_t **pollcb,
                                             apr_uint32_t size,
@@ -356,6 +367,7 @@ APR_DECLARE(apr_status_t) apr_pollcb_create(apr_pollcb_t **pollcb,
  *         in that case @a size + 1.
  * @remark Pollcb is only supported on some platforms; the apr_pollcb_create_ex()
  *         call will fail with APR_ENOTIMPL on platforms where it is not supported.
+ * @remark See apr_pollcb_create() for the threads.
  */
 APR_DECLARE(apr_status_t) apr_pollcb_create_ex(apr_pollcb_t **pollcb,
                                                apr_uint32_t size,
@@ -390,6 +402,16 @@ APR_DECLARE(apr_status_t) apr_pollcb_add(apr_pollcb_t *pollcb,
  * @remark apr_pollcb_remove() cannot be used to remove a subset of requested
  *         events for a descriptor.  The reqevents field in the apr_pollfd_t
  *         parameter must contain the same value when removing as when adding.
+ * @remark Once apr_pollcb_remove() has returned, the descriptor is not passed
+ *         to the callback anymore, unless added again.  Called from another
+ *         thread while the descriptor's callback runs, it waits for that
+ *         callback.  So the callback must not wait for the caller then, for
+ *         a lock it holds, its thread's end or work it does.
+ * @remark A descriptor must be removed before its socket or file is closed,
+ *         or the pool holding them or its apr_pollfd_t is cleared.
+ * @remark If the descriptor's running callback removed it, APR_NOTFOUND is
+ *         returned, and the descriptor is removed again if that callback
+ *         adds it back.
  */
 APR_DECLARE(apr_status_t) apr_pollcb_remove(apr_pollcb_t *pollcb,
                                             apr_pollfd_t *descriptor);
@@ -402,6 +424,10 @@ APR_DECLARE(apr_status_t) apr_pollcb_remove(apr_pollcb_t *pollcb,
  *                   for this descriptor.
  * @remark If the pollcb handler does not return APR_SUCCESS, the apr_pollcb_poll()
  *         call returns with the handler's return value.
+ * @remark The callback may add or remove descriptors.  To hand its
+ *         descriptor to another thread, the callback removes it, and that
+ *         thread adds it again when done.  Otherwise it may be reported
+ *         again.
  */
 typedef apr_status_t (*apr_pollcb_cb_t)(void *baton, apr_pollfd_t *descriptor);
 
@@ -420,7 +446,15 @@ typedef apr_status_t (*apr_pollcb_cb_t)(void *baton, apr_pollfd_t *descriptor);
  *         implementation.
  * @remark APR_EINTR will be returned if the pollset has been created with
  *         APR_POLLSET_WAKEABLE and apr_pollcb_wakeup() has been called while
- *         waiting for activity.
+ *         waiting for activity, after calling back the descriptors signalled
+ *         with it.  If a callback fails, its error is returned and the
+ *         wakeup is reported by the next call.
+ * @remark A descriptor is passed to the callback only if it is still in the
+ *         pollcb as signalled.  A descriptor removed meanwhile is not, and
+ *         one added again is polled from the next call.
+ * @remark After a callback's error, the descriptors not called back yet are
+ *         reported by the next call.
+ * @remark apr_pollcb_poll() fails with APR_EINVAL if called from a callback.
  */
 APR_DECLARE(apr_status_t) apr_pollcb_poll(apr_pollcb_t *pollcb,
                                           apr_interval_time_t timeout,
