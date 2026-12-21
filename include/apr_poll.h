@@ -47,7 +47,8 @@ extern "C" {
  * @{
  */
 #define APR_POLLIN    0x001     /**< Can read without blocking */
-#define APR_POLLPRI   0x002     /**< Priority data available */
+#define APR_POLLPRI   0x002     /**< Priority data available (e.g. TCP
+                                 *   out-of-band data) */
 #define APR_POLLOUT   0x004     /**< Can write without blocking */
 #define APR_POLLERR   0x010     /**< Pending error */
 #define APR_POLLHUP   0x020     /**< Hangup occurred */
@@ -229,6 +230,8 @@ APR_DECLARE(apr_status_t) apr_pollset_destroy(apr_pollset_t *pollset);
  *         for a descriptor change, you must first remove the descriptor
  *         from the pollset with apr_pollset_remove(), then add it again
  *         specifying all requested events.
+ * @remark APR_POLLPRI is not returned by kqueue, nor by poll on macOS,
+ *         whose poll() never reports TCP out-of-band data.
  */
 APR_DECLARE(apr_status_t) apr_pollset_add(apr_pollset_t *pollset,
                                           const apr_pollfd_t *descriptor);
@@ -308,6 +311,8 @@ APR_DECLARE(apr_status_t) apr_pollset_wakeup(apr_pollset_t *pollset);
  *         descriptor has been signalled or the timeout has expired.
  * @remark The rtnevents field in the apr_pollfd_t array will only be filled-
  *         in if the return value is APR_SUCCESS.
+ * @remark APR_POLLPRI is not returned for TCP out-of-band data on macOS,
+ *         whose poll() never reports it.
  */
 APR_DECLARE(apr_status_t) apr_poll(apr_pollfd_t *aprset, apr_int32_t numsock,
                                    apr_int32_t *nsds,
