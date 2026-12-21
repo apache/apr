@@ -24,6 +24,10 @@ Changes for APR 1.7.7
   *) apr_file_mktemp: Use mkostemp() where available to save on system
      calls.  [Joe Orton]
 
+  *) apr_poll, apr_pollset, apr_pollcb: Honor microsecond timeouts with
+     ppoll() and epoll_pwait2() (Linux 5.11+) where available, rather
+     than rounding them up to the millisecond.  [Yann Ylavic]
+
   *) apr_pollset: With the port method, several threads polling an
      APR_POLLSET_THREADSAFE pollset could get the wrong descriptor for
      an event when another one was removed meanwhile.  [Yann Ylavic]
