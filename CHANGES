@@ -1,6 +1,11 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.7.7
 
+  *) apr_mmap_create: On Unix, accept an offset which is not a multiple of
+     the page size, by mapping from the start of the page containing it.
+     The size and layout of apr_mmap_t are unchanged.  PR 65158.
+     [Yann Ylavic, Joe Orton]
+
   *) apr_allocator: With --with-valgrind, running under Valgrind, mark as
      usable exactly the bytes of a node after its header.  Giving a node
      back marked the APR_MEMNODE_T_SIZE bytes that follow it as no-access,
