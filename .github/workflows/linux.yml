@@ -7,9 +7,6 @@ on:
   pull_request:
     branches: [ "trunk", "1.7.x" ]
 
-env:
-  MARGS: "-j2"
-
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -72,7 +69,7 @@ jobs:
       name: check for expected configure output ${{ matrix.config-output }}
       run: for var in ${{ matrix.config-output }}; do grep "^#define *${var} *1" include/apr.h; done
     - name: make
-      run: make $MARGS
+      run: make -j"$(nproc)"
     - name: install
       run: make install
     - name: check
