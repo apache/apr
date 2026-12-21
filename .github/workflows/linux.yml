@@ -52,6 +52,10 @@ jobs:
           - name: Maintainer-mode
             os: ubuntu-latest
             config: --enable-maintainer-mode
+            # Check for false negatives with warning flags in CFLAGS,
+            # particularly from tests using APR_TRY_COMPILE_NO_WARNING
+            config-private: >-
+              HAVE_C_VARARRAYS GETHOSTBYNAME_R_GLIBC2 GETSERVBYNAME_R_GLIBC2
           - name: Named SHM - SysV, Maintainer-mode
             os: ubuntu-latest
             config: --enable-maintainer-mode --enable-sysv-shm
