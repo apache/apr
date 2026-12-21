@@ -390,6 +390,7 @@ static void pipe_consumer(toolbox_t *box)
      * a solid test to ensure one thread is not starved.
      * ABTS_INT_EQUAL(tc, 1, !!consumed);
      */
+    (void)consumed; /* silence GCC warnings without the above. */
 }
 
 static void pipe_write(toolbox_t *box, char ch)
