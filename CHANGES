@@ -17,6 +17,10 @@ Changes for APR 1.7.7
      headers don't declare NETIOAPI_API_ and IF_NAMESIZE for the default
      Windows XP target.  [Yann Ylavic]
 
+  *) apr_proc_mutex_timedlock() now returns APR_TIMEUP on systems
+     where semtimedop() returns ETIMEDOUT rather than EAGAIN.  Likely
+     AIX-only.  [Eric Covener]
+
   *) apr_getopt: Fix error message. The "-" is the invalid character,
      not the empty string.  [Daniel Sahlberg]
 
