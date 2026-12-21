@@ -148,4 +148,4 @@ jobs:
     - name: install
       run: make install
     - name: check
-      run: make check
+      run: make -C test -j"$(nproc)" && make check
