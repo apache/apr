@@ -24,6 +24,9 @@ Changes for APR 1.7.7
   *) apr_file_mktemp: Use mkostemp() where available to save on system
      calls.  [Joe Orton]
 
+  *) apr_pollset: Implement APR_POLLSET_NOCOPY for kqueue, without the
+     copies and their lock, as with epoll.  [Yann Ylavic]
+
   *) apr_pollset, apr_pollcb: Concurrent wakeups no longer fill up the
      wakeup pipe, which is written once until the poll drains it.
      [Mladen Turk, Yann Ylavic]

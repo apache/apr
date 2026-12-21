@@ -861,6 +861,75 @@ static void pollcb_wakeup(abts_case *tc, void *data)
     ABTS_INT_EQUAL(tc, APR_EINTR, rv);
 }
 
+/* The methods that keep a NOCOPY pollset's descriptors, those not available
+ * here are skipped
+ */
+static const apr_pollset_method_e nocopy_methods[] = {
+    APR_POLLSET_EPOLL, APR_POLLSET_KQUEUE
+};
+#define NUM_NOCOPY_METHODS \
+    (sizeof(nocopy_methods) / sizeof(nocopy_methods[0]))
+
+/* A NOCOPY pollset returns the caller's descriptor as it is when returned,
+ * its client_data changed since the add.
+ */
+static void nocopy_method(abts_case *tc, apr_pollset_method_e m, int *n)
+{
+    static char old_data[] = "old", new_data[] = "new";
+    apr_status_t rv;
+    apr_pollset_t *pollset;
+    apr_pollfd_t pfd;
+    apr_file_t *rd, *wr;
+    apr_int32_t num = 0;
+    apr_size_t len = 1;
+    const apr_pollfd_t *descriptors;
+
+    rv = apr_pollset_create_ex(&pollset, 1, p,
+                               APR_POLLSET_NOCOPY | APR_POLLSET_NODEFAULT, m);
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+    ++*n;
+
+    rv = apr_file_pipe_create(&rd, &wr, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.desc_type = APR_POLL_FILE;
+    pfd.desc.f = rd;
+    pfd.reqevents = APR_POLLIN;
+    pfd.client_data = old_data;
+    rv = apr_pollset_add(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    pfd.client_data = new_data;
+    rv = apr_file_write(wr, "x", &len);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_pollset_poll(pollset, apr_time_from_sec(1), &num, &descriptors);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_INT_EQUAL(tc, 1, num);
+    if (rv == APR_SUCCESS && num == 1) {
+        ABTS_PTR_EQUAL(tc, new_data, descriptors[0].client_data);
+        ABTS_INT_EQUAL(tc, APR_POLLIN, descriptors[0].rtnevents & APR_POLLIN);
+    }
+
+    rv = apr_pollset_remove(pollset, &pfd);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    apr_pollset_destroy(pollset);
+    apr_file_close(rd);
+    apr_file_close(wr);
+}
+
+static void pollset_nocopy(abts_case *tc, void *data)
+{
+    int i, n = 0;
+
+    for (i = 0; i < NUM_NOCOPY_METHODS; i++) {
+        nocopy_method(tc, nocopy_methods[i], &n);
+    }
+    if (!n) {
+        ABTS_NOT_IMPL(tc, "no epoll nor kqueue");
+    }
+}
+
 #define JUSTSLEEP_DELAY apr_time_from_msec(200)
 #if HAVE_EPOLL_WAIT_RELIABLE_TIMEOUT
 #define JUSTSLEEP_ENOUGH(ts, te) \
@@ -971,6 +1040,7 @@ abts_suite *testpoll(abts_suite *suite)
     abts_run_test(suite, timeout_pollin_pollcb, NULL);
     abts_run_test(suite, pollset_wakeup, NULL);
     abts_run_test(suite, pollcb_wakeup, NULL);
+    abts_run_test(suite, pollset_nocopy, NULL);
     abts_run_test(suite, close_all_sockets, NULL);
     abts_run_test(suite, pollset_default, NULL);
     abts_run_test(suite, pollcb_default, NULL);
