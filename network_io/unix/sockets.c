@@ -44,6 +44,7 @@ static apr_status_t socket_cleanup(void *sock)
     if (thesocket->bound && thesocket->local_addr->family == APR_UNIX) {
         /* XXX: Check for return values ? */
         unlink(thesocket->local_addr->hostname);
+        thesocket->bound = 0; /* once, in case of another close */
     }
 #endif
     /* Set socket descriptor to -1 before close(), so that there is no
@@ -432,6 +433,11 @@ apr_status_t apr_socket_connect(apr_socket_t *sock, apr_sockaddr_t *sa)
         /* Adjust ipaddr_ptr et al. */
         apr_sockaddr_vars_set(sock->remote_addr, sa->family, sa->port);
     }
+    else {
+        /* Not the address connected to before, if any */
+        sock->remote_addr_unknown = 1;
+        sock->remote_addr->hostname = sock->remote_addr->servname = NULL;
+    }
 
     if (sock->local_addr->port == 0) {
         /* connect() got us an ephemeral port */
@@ -543,7 +549,7 @@ apr_status_t apr_os_sock_make(apr_socket_t **apr_sock,
 
     (*apr_sock)->inherit = 0;
     apr_pool_cleanup_register((*apr_sock)->pool, (void *)(*apr_sock),
-                              socket_cleanup, socket_cleanup);
+                              socket_cleanup, socket_child_cleanup);
     return APR_SUCCESS;
 }
 
@@ -569,4 +575,23 @@ APR_POOL_IMPLEMENT_ACCESSOR(socket)
 
 APR_IMPLEMENT_INHERIT_SET(socket, inherit, pool, socket_cleanup)
 
-APR_IMPLEMENT_INHERIT_UNSET(socket, inherit, pool, socket_cleanup)
+/* By hand like apr_file_inherit_unset(): the macro sets both cleanups to the
+ * same function, and a child must not remove an AF_UNIX socket's file.
+ */
+apr_status_t apr_socket_inherit_unset(apr_socket_t *thesocket)
+{
+    if (thesocket->inherit & APR_INHERIT) {
+        int flags = fcntl(thesocket->socketdes, F_GETFD);
+        if (flags == -1)
+            return errno;
+
+        flags |= FD_CLOEXEC;
+        if (fcntl(thesocket->socketdes, F_SETFD, flags) == -1)
+            return errno;
+
+        thesocket->inherit &= ~APR_INHERIT;
+        apr_pool_child_cleanup_set(thesocket->pool, thesocket,
+                                   socket_cleanup, socket_child_cleanup);
+    }
+    return APR_SUCCESS;
+}

@@ -9,6 +9,10 @@ Changes for APR 1.7.7
   *) apr_pollset, apr_pollcb: On Windows, the wakeup uses a pair of
      sockets rather than sockets emulated as files.  [Ivan Zhakov]
 
+  *) apr_socket_accept: On Windows, set the real length of the remote
+     address (its salen), rather than the size of the whole union.
+     [Jim Jagielski]
+
   *) win32: Build with NMake again with a current Windows SDK, whose
      headers don't declare NETIOAPI_API_ and IF_NAMESIZE for the default
      Windows XP target.  [Yann Ylavic]
@@ -19,6 +23,21 @@ Changes for APR 1.7.7
   *) apr.h: APR_INLINE is now defined for non-GNU compilers that have an
      inline keyword (inline with C99 or C++, else the one configure
      finds), rather than empty.  [Yann Ylavic]
+
+  *) apr_socket_close, apr_pool_destroy: Remove the file of a bound
+     AF_UNIX socket once only: a second close of the socket could remove
+     the file of another socket bound to the same path since, and a
+     child process removed the one that its parent still uses, after
+     apr_os_sock_make() or apr_socket_inherit_unset().  [Jim Jagielski]
+
+  *) apr_socket_connect: Don't keep the old remote address of a socket
+     when it is connected to the unspecified address (0.0.0.0 or ::), as
+     the system connects it to a local one: ask the system for the
+     remote address.  [Jim Jagielski]
+
+  *) apr_socket_addr_get: Fix the family of the address of an AF_UNIX or
+     IPv6 socket made by apr_os_sock_put(), which was reported as an
+     IPv4 one (APR_INET).  [Jim Jagielski]
 
   *) configure: Add --enable-thread-debug, to check for errors in the
      use of mutexes.  [Joe Orton]

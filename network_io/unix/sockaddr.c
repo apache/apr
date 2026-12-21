@@ -85,6 +85,21 @@ static void *getservbyname(const char *name, const char *proto)
 }
 #endif
 
+/* The system's address is of another family than the one supposed, for a
+ * socket from apr_os_sock_put()
+ */
+static void sockaddr_family_fix(apr_sockaddr_t *addr)
+{
+    if (addr->family != addr->sa.sin.sin_family) {
+        apr_socklen_t salen = addr->salen;
+
+        /* sin_port and sin6_port are at the same offset (RFC 3493) */
+        apr_sockaddr_vars_set(addr, addr->sa.sin.sin_family,
+                              ntohs(addr->sa.sin.sin_port));
+        addr->salen = salen;
+    }
+}
+
 static apr_status_t get_local_addr(apr_socket_t *sock)
 {
     sock->local_addr->salen = sizeof(sock->local_addr->sa);
@@ -93,6 +108,7 @@ static apr_status_t get_local_addr(apr_socket_t *sock)
         return apr_get_netos_error();
     }
     else {
+        sockaddr_family_fix(sock->local_addr);
         sock->local_port_unknown = sock->local_interface_unknown = 0;
         /* XXX assumes sin_port and sin6_port at same offset */
         sock->local_addr->port = ntohs(sock->local_addr->sa.sin.sin_port);
@@ -108,6 +124,7 @@ static apr_status_t get_remote_addr(apr_socket_t *sock)
         return apr_get_netos_error();
     }
     else {
+        sockaddr_family_fix(sock->remote_addr);
         sock->remote_addr_unknown = 0;
         /* XXX assumes sin_port and sin6_port at same offset */
         sock->remote_addr->port = ntohs(sock->remote_addr->sa.sin.sin_port);
