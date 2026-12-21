@@ -9,6 +9,13 @@ Changes for APR 1.7.7
   *) apr_pollset, apr_pollcb: On Windows, the wakeup uses a pair of
      sockets rather than sockets emulated as files.  [Ivan Zhakov]
 
+  *) win32: Build with NMake again with a current Windows SDK, whose
+     headers don't declare NETIOAPI_API_ and IF_NAMESIZE for the default
+     Windows XP target.  [Yann Ylavic]
+
+  *) apr_socket_timeout_set: On Windows, a positive timeout under 1 ms
+     no longer means no timeout.  [Yann Ylavic]
+
   *) apr.h: APR_INLINE is now defined for non-GNU compilers that have an
      inline keyword (inline with C99 or C++, else the one configure
      finds), rather than empty.  [Yann Ylavic]
@@ -42,6 +49,10 @@ Changes for APR 1.7.7
      when done: it stayed corked after a timeout, or after headers
      without trailers, so that the end of the data left 200 ms late.
      [Yann Ylavic, Jim Jagielski]
+
+  *) apr_file_write: On Windows, unlock a file opened with
+     APR_FOPEN_APPEND when the seek to its end fails.
+     [GitHub user 296995966]
 
   *) apr_poll, apr_pollset, apr_pollcb: On Windows, the select method
      reports a failed non-blocking connect() polled for APR_POLLOUT, as

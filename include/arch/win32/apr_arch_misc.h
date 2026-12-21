@@ -502,6 +502,15 @@ APR_DECLARE_LATE_DLL_FUNC(DLL_IPHLPAPI, NET_IFINDEX, WINAPI, if_nametoindex, 0, 
 #endif
 
 #if HAVE_IF_INDEXTONAME
+/* The SDK's netioapi.h declares these for Vista and later only, while the
+ * NMake build targets XP by default (_WIN32_WINNT 0x0501 in apr.hw)
+ */
+#ifndef NETIOAPI_API_
+#define NETIOAPI_API_ WINAPI
+#endif
+#ifndef IF_NAMESIZE
+#define IF_NAMESIZE 256 /* NDIS_IF_MAX_STRING_SIZE */
+#endif
 #ifdef if_indextoname
 #undef if_indextoname
 #endif
