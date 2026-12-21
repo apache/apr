@@ -975,6 +975,10 @@ else
 fi
 AC_SUBST(apr_has_monotonic_time)
 
+AC_CHECK_HEADERS([time.h])
+AC_CHECK_FUNCS([nanosleep])
+AC_SEARCH_LIBS(nanosleep, rt)
+
 dnl ----------------------------- Checking for Threads
 echo "${nl}Checking for Threads..."
 
