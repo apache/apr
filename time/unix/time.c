@@ -277,6 +277,11 @@ APR_DECLARE(void) apr_sleep(apr_interval_time_t t)
     DosSleep((t + 999) / 1000);
 #elif defined(BEOS)
     snooze(t);
+#elif defined(HAVE_NANOSLEEP)
+    struct timespec ts;
+    ts.tv_sec = t / APR_USEC_PER_SEC;
+    ts.tv_nsec = (t % APR_USEC_PER_SEC) * 1000;
+    nanosleep(&ts, NULL);
 #else
     struct timeval tv;
     tv.tv_usec = t % APR_USEC_PER_SEC;

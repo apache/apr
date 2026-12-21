@@ -171,7 +171,7 @@ typedef struct apr_proc_t {
  * @param err APR error code describing the error
  * @param description Text description of type of processing which failed
  */
-typedef void (apr_child_errfn_t)(apr_pool_t *proc, apr_status_t err,
+typedef void (apr_child_errfn_t)(apr_pool_t *pool, apr_status_t err,
                                  const char *description);
 
 /** Opaque Thread structure. */
@@ -260,7 +260,7 @@ APR_DECLARE(apr_status_t) apr_threadattr_guardsize_set(apr_threadattr_t *attr,
  * Set the threshold at which the thread pool allocator should start
  * giving blocks back to the system.
  * @param attr The threadattr to affect
- * @param on Non-zero if detached threads should be created.
+ * @param size Non-zero if detached threads should be created.
  * @since New in 1.8.0.
  */
 APR_DECLARE(apr_status_t) apr_threadattr_max_free_set(apr_threadattr_t *attr,
@@ -300,8 +300,8 @@ APR_DECLARE(void) apr_thread_current_after_fork(void);
 
 /**
  * Get the current thread
- * @param The current apr_thread, NULL if it is not an apr_thread or if
- *        it could not be determined.
+ * @return The current apr_thread, NULL if it is not an apr_thread or if
+ *         it could not be determined.
  * @since New in 1.8.0.
  */
 APR_DECLARE(apr_thread_t *) apr_thread_current(void);
@@ -880,4 +880,3 @@ APR_POOL_DECLARE_ACCESSOR(thread);
 #endif
 
 #endif  /* ! APR_THREAD_PROC_H */
-
