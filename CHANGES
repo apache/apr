@@ -24,6 +24,10 @@ Changes for APR 1.7.7
   *) apr_file_mktemp: Use mkostemp() where available to save on system
      calls.  [Joe Orton]
 
+  *) apr_pollset: With the port method, several threads polling an
+     APR_POLLSET_THREADSAFE pollset could get the wrong descriptor for
+     an event when another one was removed meanwhile.  [Yann Ylavic]
+
   *) apr_pollset: Implement APR_POLLSET_NOCOPY for kqueue, without the
      copies and their lock, as with epoll.  [Yann Ylavic]
 
