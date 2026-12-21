@@ -1583,7 +1583,7 @@ static void pollset_threadsafe_remove_close(abts_case *tc, void *data)
         remove_close_method(tc, pollset_methods[i], &n);
     }
     if (!n) {
-        ABTS_NOT_IMPL(tc, "APR_POLLSET_THREADSAFE not supported");
+        ABTS_NOT_IMPL(tc, "APR_POLLSET_THREADSAFE not supported by any method's pollset here");
     }
 }
 #endif
@@ -4068,7 +4068,7 @@ static void poll_implicit_wakeup(abts_case *tc, void *data)
         implicit_wakeup_method(tc, pollset_methods[i], 1, 1, &n);
     }
     if (!n) {
-        ABTS_NOT_IMPL(tc, "APR_POLLSET_THREADSAFE not supported");
+        ABTS_NOT_IMPL(tc, "APR_POLLSET_THREADSAFE not supported by any method here");
     }
 }
 #endif

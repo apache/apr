@@ -51,7 +51,7 @@ int main(void)
     boxes = apr_shm_baseaddr_get(shm);
 
     /* consume messages on all of the boxes */
-    recvd = msgwait(MSG, N_MESSAGES, 30, 1);
+    recvd = msgwait(MSG, N_BOXES, 30, 1);
 
     rv = apr_shm_detach(shm);
     if (rv != APR_SUCCESS) {
