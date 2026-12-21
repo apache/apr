@@ -640,6 +640,34 @@ static void test_zone(abts_case *tc, void *data)
         ABTS_STR_EQUAL(tc, TEST_ZONE_NAME, name);
         ABTS_INT_NEQUAL(tc, 0, id); /* Only guarantee is that it should be non-zero */
 
+        {
+            /* Neither the name of an interface nor a valid index */
+            static const char *const bad[] = {
+                "", "0", "01", "+1", "-1", " 1", "\t1", "1 ", "1x",
+                "2147483648", "no-such-zone",
+            };
+            apr_uint32_t id2 = 0;
+            int i;
+
+            rv = apr_sockaddr_info_copy(&sa2, sa, p);
+            APR_ASSERT_SUCCESS(tc, "Problem copying sockaddr", rv);
+
+            for (i = 0; i < (int)(sizeof(bad) / sizeof(bad[0])); i++) {
+                ABTS_INT_EQUAL(tc, APR_EGENERAL,
+                               apr_sockaddr_zone_set(sa2, bad[i]));
+            }
+            /* ... which leave the zone as it was */
+            APR_ASSERT_SUCCESS(tc, "Get zone",
+                               apr_sockaddr_zone_get(sa2, NULL, &id2, p));
+            ABTS_INT_EQUAL(tc, id, id2);
+
+            APR_ASSERT_SUCCESS(tc, "Set numeric zone",
+                               apr_sockaddr_zone_set(sa2, "2147483647"));
+            APR_ASSERT_SUCCESS(tc, "Get zone",
+                               apr_sockaddr_zone_get(sa2, NULL, &id2, p));
+            ABTS_INT_EQUAL(tc, APR_INT32_MAX, id2);
+        }
+
         /* Check string translation. */
         APR_ASSERT_SUCCESS(tc, "get IP address",
                            apr_sockaddr_ip_getbuf(buf, 50, sa));

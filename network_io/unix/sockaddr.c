@@ -1344,20 +1344,30 @@ APR_DECLARE(apr_status_t) apr_sockaddr_zone_set(apr_sockaddr_t *sa,
         return APR_EBADIP;
     }
 
+    /* For an unknown interface errno is ENODEV on Linux, ENXIO on BSDs, and
+     * is not set on Windows.
+     */
+    errno = 0;
     idx = if_nametoindex(zone_id);
     if (idx) {
         sa->sa.sin6.sin6_scope_id = idx;
         return APR_SUCCESS;
     }
 
-    if (errno != ENODEV) {
+    if (errno && errno != ENODEV && errno != ENXIO) {
         return errno;
     }
     else {
         char *endptr;
-        apr_int64_t i = apr_strtoi64(zone_id, &endptr, 10);
+        apr_int64_t i;
 
-        if (*endptr != '\0' || errno || i < 1 || i > APR_INT16_MAX) {
+        /* Digits only: apr_strtoi64() allows leading spaces and a sign */
+        if (*zone_id < '1' || *zone_id > '9') {
+            return APR_EGENERAL;
+        }
+
+        i = apr_strtoi64(zone_id, &endptr, 10);
+        if (*endptr != '\0' || errno || i > APR_INT32_MAX) {
             return APR_EGENERAL;
         }
 

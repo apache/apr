@@ -32,6 +32,12 @@ Changes for APR 1.7.7
      inline keyword (inline with C99 or C++, else the one configure
      finds), rather than empty.  [Yann Ylavic]
 
+  *) apr_sockaddr_zone_set: Fix a numeric zone on systems where
+     if_nametoindex() doesn't fail with ENODEV, such as the BSDs, and an
+     unknown zone taken as success on Windows.  Allow a numeric zone
+     above 32767, and refuse one with leading spaces, a sign or leading
+     zeros.  [Joe Orton]
+
   *) apr_sockaddr_info_get: Refuse an AF_UNIX path too long for the
      system with APR_ENAMETOOLONG, rather than truncating it.  A bound
      AF_UNIX socket's close removes the path it is bound to.
