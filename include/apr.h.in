@@ -48,7 +48,8 @@
 /* So that we can use inline on some critical functions, and use
  * GNUC attributes (such as to get -Wall warnings for printf-like
  * functions).  Both __inline__ and __attribute__ exist for gcc >= 2.7,
- * other !__GNUC__ compilers may provide __attribute__ still.
+ * other !__GNUC__ compilers may provide __attribute__ still, and inline
+ * with C99 or C++, else the keyword configure found (if any).
  *
  * We've since discovered that the gcc shipped with NeXT systems
  * as "cc" is completely broken.  It claims to be __GNUC__ and so
@@ -62,8 +63,14 @@
 #define APR_INLINE  __inline__
 #define APR_HAS_INLINE          1
 #else  /* !__GNUC__ */
-#define APR_INLINE
-#define APR_HAS_INLINE          0
+#if defined(__cplusplus) \
+    || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L)
+#define APR_INLINE  inline
+#define APR_HAS_INLINE          1
+#else  /* C89: the compiler's keyword found by configure, if any */
+#define APR_INLINE              @apr_inline@
+#define APR_HAS_INLINE          @apr_has_inline@
+#endif
 /* __has_attribute should always be a pre-defined macro, but not
  * necessarily __attribute__ (e.g. builtin), so check for both to
  * avoid overriding __attribute__.

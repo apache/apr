@@ -1,6 +1,18 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.7.7
 
+  *) apr.h: APR_INLINE is now defined for non-GNU compilers that have an
+     inline keyword (inline with C99 or C++, else the one configure
+     finds), rather than empty.  [Yann Ylavic]
+
+  *) configure: Add --enable-thread-debug, to check for errors in the
+     use of mutexes.  [Joe Orton]
+
+  *) CMake: Require CMake 3.12 or later.  [Yann Ylavic]
+
+  *) apr_sleep: On OS/2 and NetWare, don't sleep less than the requested
+     time (the milliseconds are rounded up).  [Yann Ylavic]
+
   *) apr_mmap_create: On Unix, accept an offset which is not a multiple of
      the page size, by mapping from the start of the page containing it.
      The size and layout of apr_mmap_t are unchanged.  PR 65158.

@@ -132,6 +132,10 @@
 #if defined(_MSC_VER)
 #define APR_INLINE  __inline
 #define APR_HAS_INLINE          1
+#elif defined(__cplusplus) \
+      || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L)
+#define APR_INLINE  inline
+#define APR_HAS_INLINE          1
 #else  /* !_MSC_VER */
 #define APR_INLINE
 #define APR_HAS_INLINE          0
