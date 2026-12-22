@@ -506,20 +506,20 @@ APR_DECLARE(char *) apr_itoa(apr_pool_t *p, int n)
     unsigned int un;
     int negative;
     if (n < 0) {
-	negative = 1;
-	un = 0U - (unsigned int)n;
+        negative = 1;
+        un = 0U - (unsigned int)n;
     }
     else {
-	negative = 0;
+        negative = 0;
         un = n;
     }
     *start = 0;
     do {
-	*--start = '0' + (un % 10);
-	un /= 10;
+        *--start = '0' + (un % 10);
+        un /= 10;
     } while (un);
     if (negative) {
-	*--start = '-';
+        *--start = '-';
     }
     return start;
 }
@@ -532,20 +532,20 @@ APR_DECLARE(char *) apr_ltoa(apr_pool_t *p, long n)
     int negative;
     unsigned long un;
     if (n < 0) {
-	negative = 1;
-	un = 0UL - (unsigned long)n;
+        negative = 1;
+        un = 0UL - (unsigned long)n;
     }
     else {
-	negative = 0;
+        negative = 0;
         un = n;
     }
     *start = 0;
     do {
-	*--start = (char)('0' + (un % 10));
-	un /= 10;
+        *--start = (char)('0' + (un % 10));
+        un /= 10;
     } while (un);
     if (negative) {
-	*--start = '-';
+        *--start = '-';
     }
     return start;
 }
@@ -558,20 +558,20 @@ APR_DECLARE(char *) apr_off_t_toa(apr_pool_t *p, apr_off_t n)
     apr_uint64_t un;
     int negative;
     if (n < 0) {
-	negative = 1;
-	un = APR_UINT64_C(0) - (apr_uint64_t)n;
+        negative = 1;
+        un = APR_UINT64_C(0) - (apr_uint64_t)n;
     }
     else {
-	negative = 0;
+        negative = 0;
         un = (apr_uint64_t)n;
     }
     *start = 0;
     do {
-	*--start = '0' + (char)(un % 10);
-	un /= 10;
+        *--start = '0' + (char)(un % 10);
+        un /= 10;
     } while (un);
     if (negative) {
-	*--start = '-';
+        *--start = '-';
     }
     return start;
 }
