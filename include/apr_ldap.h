@@ -652,6 +652,18 @@ typedef enum {
  */
 #define APR_LDAP_CA_TYPE_URI        18
 /**
+ * IBM CMS key database (.kdb) holding the trusted CA certificates.
+ *
+ * Used by the IBM (Tivoli) LDAP SDK, and only process wide: set it with
+ * a NULL LDAP handle, before any ldaps:// or StartTLS connection. The
+ * SDK accepts one key database per process; setting a different one
+ * later fails. If the password is NULL, the SDK reads it from the stash
+ * file next to the key database (the same name ending in .sth).
+ * @see APR_LDAP_OPT_TLS_CERT
+ * @see apr_ldap_opt_tls_cert_t
+ */
+#define APR_LDAP_CA_TYPE_CMS        19
+/**
  * Client certificate type unknown
  * @see APR_LDAP_OPT_TLS_CERT
  * @see apr_ldap_opt_tls_cert_t

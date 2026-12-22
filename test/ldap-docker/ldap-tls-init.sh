@@ -17,7 +17,9 @@
 # and scripts/suffix.ldif).
 #
 # Environment:
-#   DOCKER   docker or podman binary
+#   DOCKER      docker or podman binary
+#   GSKCAPICMD  IBM GSKit key tool; if found, an IBM CMS key database
+#               (certs/ca.kdb) trusting the CA is built for the IBM LDAP SDK
 
 here=$(cd "$(dirname "$0")" && pwd)
 DOCKER=${DOCKER:-$(command -v docker || command -v podman)}
@@ -46,8 +48,26 @@ fi
 # Environment testldap needs. Use 127.0.0.1, not localhost: the server
 # certificate's SAN covers it, whereas OpenLDAP rejects "localhost" here (it
 # may resolve to ::1).
+# IBM CMS key database (with a .sth stash) trusting the CA, for the IBM
+# (Tivoli) LDAP SDK. Skipped if GSKit's key tool is not available.
+make_kdb() {
+    local gsk=${GSKCAPICMD:-$(command -v gsk8capicmd_64 || command -v gsk8capicmd || command -v gskcapicmd || true)}
+    [ -f $CERTS/ca.kdb ] && return 0
+    [ -n "$gsk" ] && [ -f $CERTS/ca.crt ] || return 0
+    $gsk -keydb -create -db $CERTS/ca.kdb -pw apr-ldap-test -stash
+    $gsk -cert -add -db $CERTS/ca.kdb -stashed -label "APR LDAP test CA" \
+        -file $CERTS/ca.crt -trust enable
+}
+
 set_test_env() {
-    export LDAPTLS_CACERT=$CERTS/ca.crt
+    # pass the CA through APR (APR_LDAP_OPT_TLS_CERT), not LDAPTLS_CACERT,
+    # so the tests exercise APR's own certificate handling
+    unset LDAPTLS_CACERT
+    export TESTLDAP_CACERT=$CERTS/ca.crt
+    make_kdb
+    if [ -f $CERTS/ca.kdb ]; then
+        export TESTLDAP_KDB=$CERTS/ca.kdb
+    fi
     export TESTLDAP=127.0.0.1:$LDAP_PORT
     export TESTLDAP_TLS=127.0.0.1:$LDAP_PORT
     export TESTLDAPS=127.0.0.1:$LDAPS_PORT
@@ -148,7 +168,7 @@ LDAP with TLS is up. To run the tests, either:
 
 or by hand, from the APR test directory:
 
-  LDAPTLS_CACERT=$CERTS/ca.crt \\
+  TESTLDAP_CACERT=$CERTS/ca.crt [TESTLDAP_KDB=$CERTS/ca.kdb] \\
   TESTLDAP=127.0.0.1:$LDAP_PORT TESTLDAP_TLS=127.0.0.1:$LDAP_PORT \\
   TESTLDAPS=127.0.0.1:$LDAPS_PORT \\
   TESTLDAP_DN=cn=admin,dc=example,dc=com TESTLDAP_PASS=travis \\
@@ -161,10 +181,4 @@ Verify the server independently of APR with:
   LDAPTLS_CACERT=$CERTS/ca.crt ldapwhoami -x -ZZ -H ldap://127.0.0.1:$LDAP_PORT \\
       -D cn=admin,dc=example,dc=com -w travis
 
-Known APR limitations (not container problems): testldap only logs, and does
-not fail on, ldaps:// connect errors; APR_HAS_LDAP_SSL is never defined so
-APR_LDAP_OPT_TLS_CERT and APR_LDAP_OPT_TLS (StartTLS) are compiled out; and
-apr_ldap_connect() creates a new TLS context, discarding a CA given only via
-LDAPTLS_CACERT. Until that is fixed, test_ldaps and test_ldap_tls cannot
-verify the server certificate.
 EOF

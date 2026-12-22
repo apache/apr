@@ -92,6 +92,12 @@
 #define TO_BV_LEN(a) (a)
 #endif
 
+#if APR_HAS_TIVOLI_LDAPSDK && APR_HAS_LDAP_SSL
+/* The key database given to ldap_ssl_client_init(). The IBM SDK accepts
+ * one per process, so remember it to tell a repeat from a conflict. */
+static char *tivoli_ssl_keyfile = NULL;
+#endif
+
 struct apr_ldap_t {
     apr_pool_t *pool;
 #if !APR_HAS_OPENLDAP_LDAPSDK
@@ -106,6 +112,8 @@ struct apr_ldap_t {
     LDAPControl **clientctrls;
     apu_err_t err;
     apr_status_t status;
+    /* TLS options were set on this handle, its TLS context must be rebuilt */
+    int tls_ctx_stale;
 };
 
 
@@ -580,11 +588,32 @@ static apr_status_t option_set_uri(apr_ldap_t *ldap, const char *uri,
 
         secure = apr_ldap_is_ldaps_url(uri);
 
+        int port = urld->lud_port ? urld->lud_port
+                                  : (secure ? APR_LDAPS_PORT : APR_LDAP_PORT);
+
 #if APR_HAS_MICROSOFT_LDAPSDK
-        ld = ldap_sslinit(urld->lud_host, urld->lud_port, secure);
+        ld = ldap_sslinit(urld->lud_host, port, secure);
+#elif APR_HAS_TIVOLI_LDAPSDK && APR_HAS_LDAP_SSL
+        if (secure) {
+            /* uses the key database from ldap_ssl_client_init() */
+            ld = ldap_ssl_init((char *)urld->lud_host, port, NULL);
+        }
+        else {
+            ld = ldap_init((char *)urld->lud_host, port);
+        }
 #else
-        ld = ldap_init((char *)urld->lud_host, urld->lud_port);
+        ld = ldap_init((char *)urld->lud_host, port);
 #endif
+
+        if (!ld) {
+            err->rc = LDAP_LOCAL_ERROR;
+            err->msg = ldap_err2string(err->rc);
+            err->reason = secure
+                ? "LDAP: Could not initialise an ldaps:// connection, is a "
+                  "key database or CA certificate set?"
+                : "LDAP: Could not initialise";
+            return APR_EINVAL;
+        }
 
         ldap->uri = apr_pstrdup(ldap->pool, uri);
 
@@ -753,12 +782,12 @@ static int option_set_tls(LDAP *ldap, const void *invalue,
 {
 #if APR_HAS_LDAP_SSL /* compiled with ssl support */
 
-    int tls = * (const int *)invalue;
+    apr_ldap_tls_e tls = * (const apr_ldap_tls_e *)invalue;
 
     /* OpenLDAP SDK */
 #if APR_HAS_OPENLDAP_LDAPSDK
 #ifdef LDAP_OPT_X_TLS
-    if (tls == APR_LDAP_SSL) {
+    if (tls == APR_LDAP_TLS_SSL) {
         int SSLmode = LDAP_OPT_X_TLS_HARD;
         result->rc = ldap_set_option(ldap, LDAP_OPT_X_TLS, &SSLmode);
         if (result->rc != LDAP_SUCCESS) {
@@ -768,20 +797,20 @@ static int option_set_tls(LDAP *ldap, const void *invalue,
             result->msg = ldap_err2string(result->rc);
         }   
     }
-    else if (tls == APR_LDAP_STARTTLS) {
+    else if (tls == APR_LDAP_TLS_STARTTLS) {
         result->rc = ldap_start_tls_s(ldap, NULL, NULL);
         if (result->rc != LDAP_SUCCESS) {
             result->reason = "LDAP: ldap_start_tls_s() failed";
             result->msg = ldap_err2string(result->rc);
         }
     }
-    else if (tls == APR_LDAP_STOPTLS) {
+    else if (tls == APR_LDAP_TLS_STOPTLS) {
         result->reason = "LDAP: STOPTLS is not supported by the "
                          "OpenLDAP SDK";
         result->rc = -1;
     }
 #else
-    if (tls != APR_LDAP_NONE) {
+    if (tls != APR_LDAP_TLS_NONE) {
         result->reason = "LDAP: SSL/TLS not yet supported by APR on this "
                          "version of the OpenLDAP toolkit";
         result->rc = -1;
@@ -789,9 +818,38 @@ static int option_set_tls(LDAP *ldap, const void *invalue,
 #endif
 #endif
 
+    /* IBM (Tivoli) SDK */
+#if APR_HAS_TIVOLI_LDAPSDK
+    if (tls != APR_LDAP_TLS_NONE && !ldap) {
+        result->reason = "LDAP: SSL/TLS needs an LDAP handle with the IBM "
+                         "LDAP SDK";
+        result->rc = LDAP_PARAM_ERROR;
+    }
+    else if (tls == APR_LDAP_TLS_SSL) {
+        result->reason = "LDAP: Use an ldaps:// URL for SSL with the IBM "
+                         "LDAP SDK";
+        result->rc = LDAP_NOT_SUPPORTED;
+    }
+    else if (tls == APR_LDAP_TLS_STARTTLS) {
+        /* uses the key database from ldap_ssl_client_init() */
+        result->rc = ldap_start_tls_s_np(ldap, NULL);
+        if (result->rc != LDAP_SUCCESS) {
+            result->reason = "LDAP: ldap_start_tls_s_np() failed";
+            result->msg = ldap_err2string(result->rc);
+        }
+    }
+    else if (tls == APR_LDAP_TLS_STOPTLS) {
+        result->rc = ldap_stop_tls_s_np(ldap);
+        if (result->rc != LDAP_SUCCESS) {
+            result->reason = "LDAP: ldap_stop_tls_s_np() failed";
+            result->msg = ldap_err2string(result->rc);
+        }
+    }
+#endif
+
     /* Microsoft SDK */
 #if APR_HAS_MICROSOFT_LDAPSDK
-    if (tls == APR_LDAP_NONE) {
+    if (tls == APR_LDAP_TLS_NONE) {
         result->rc = ldap_set_option(ldap, LDAP_OPT_SSL, LDAP_OPT_OFF);
         if (result->rc != LDAP_SUCCESS) {
             result->reason = "LDAP: an attempt to set LDAP_OPT_SSL off "
@@ -799,7 +857,7 @@ static int option_set_tls(LDAP *ldap, const void *invalue,
             result->msg = ldap_err2string(result->rc);
         }
     }
-    else if (tls == APR_LDAP_SSL) {
+    else if (tls == APR_LDAP_TLS_SSL) {
         result->rc = ldap_set_option(ldap, LDAP_OPT_SSL, LDAP_OPT_ON);
         if (result->rc != LDAP_SUCCESS) {
             result->reason = "LDAP: an attempt to set LDAP_OPT_SSL on "
@@ -807,14 +865,14 @@ static int option_set_tls(LDAP *ldap, const void *invalue,
             result->msg = ldap_err2string(result->rc);
         }
     }
-    else if (tls == APR_LDAP_STARTTLS) {
+    else if (tls == APR_LDAP_TLS_STARTTLS) {
         result->rc = ldap_start_tls_s(ldap, NULL, NULL, NULL, NULL);
         if (result->rc != LDAP_SUCCESS) {
             result->reason = "LDAP: ldap_start_tls_s() failed";
             result->msg = ldap_err2string(result->rc);
         }
     }
-    else if (tls == APR_LDAP_STOPTLS) {
+    else if (tls == APR_LDAP_TLS_STOPTLS) {
         result->rc = ldap_stop_tls_s(ldap);
         if (result->rc != LDAP_SUCCESS) {
             result->reason = "LDAP: ldap_stop_tls_s() failed";
@@ -824,12 +882,19 @@ static int option_set_tls(LDAP *ldap, const void *invalue,
 #endif
 
 #if APR_HAS_OTHER_LDAPSDK
-    if (tls != APR_LDAP_NONE) {
+    if (tls != APR_LDAP_TLS_NONE) {
         result->reason = "LDAP: SSL/TLS is currently not supported by "
                          "APR on this LDAP SDK";
         result->rc = -1;
     }
 #endif
+
+#else  /* not compiled with SSL Support */
+
+    if (* (const apr_ldap_tls_e *)invalue != APR_LDAP_TLS_NONE) {
+        result->reason = "LDAP: SSL/TLS not supported by APR on this LDAP SDK";
+        result->rc = LDAP_NOT_SUPPORTED;
+    }
 
 #endif /* APR_HAS_LDAP_SSL */
 
@@ -850,7 +915,7 @@ static int option_set_cert(LDAP *ldap,
                            const void *invalue, apu_err_t *result)
 {
 #if APR_HAS_LDAP_SSL
-#if APR_HAS_LDAPSSL_CLIENT_INIT || APR_HAS_OPENLDAP_LDAPSDK
+#if APR_HAS_LDAPSSL_CLIENT_INIT || APR_HAS_OPENLDAP_LDAPSDK || APR_HAS_TIVOLI_LDAPSDK
     apr_array_header_t *certs = (apr_array_header_t *)invalue;
     struct apr_ldap_opt_tls_cert_t *ents = (struct apr_ldap_opt_tls_cert_t *)certs->elts;
     int i = 0;
@@ -886,7 +951,7 @@ static int option_set_cert(LDAP *ldap,
             break;
 #endif
         default:
-            result->rc = -1;
+            result->rc = LDAP_NOT_SUPPORTED;
             result->reason = "LDAP: The OpenLDAP SDK only understands the "
                 "PEM (BASE64) file type.";
             break;
@@ -901,6 +966,52 @@ static int option_set_cert(LDAP *ldap,
                      "authority file not set";
     result->rc = -1;
 #endif
+#endif
+
+    /* IBM (Tivoli) SDK */
+#if APR_HAS_TIVOLI_LDAPSDK
+    if (ldap) {
+        result->reason = "LDAP: The IBM LDAP SDK only supports a process "
+                         "wide key database, set with a NULL LDAP handle";
+        result->rc = LDAP_NOT_SUPPORTED;
+        return result->rc;
+    }
+    for (i = 0; i < certs->nelts; i++) {
+        int sslrc = 0;
+
+        if (ents[i].type != APR_LDAP_CA_TYPE_CMS) {
+            result->reason = "LDAP: The IBM LDAP SDK only understands the "
+                             "CMS key database (APR_LDAP_CA_TYPE_CMS) type";
+            result->rc = LDAP_NOT_SUPPORTED;
+            break;
+        }
+
+        /* a NULL password reads the stash (.sth) file */
+        result->rc = ldap_ssl_client_init((char *)ents[i].path,
+                                          (char *)ents[i].password, 0,
+                                          &sslrc);
+        if (result->rc == LDAP_SSL_ALREADY_INITIALIZED) {
+            if (tivoli_ssl_keyfile && !strcmp(tivoli_ssl_keyfile,
+                                              ents[i].path)) {
+                result->rc = LDAP_SUCCESS;
+            }
+            else {
+                result->reason = "LDAP: A different key database is already "
+                                 "initialised for this process";
+            }
+        }
+        else if (result->rc == LDAP_SUCCESS) {
+            free(tivoli_ssl_keyfile);
+            tivoli_ssl_keyfile = strdup(ents[i].path);
+        }
+        else {
+            result->reason = "LDAP: ldap_ssl_client_init() failed";
+        }
+        if (result->rc != LDAP_SUCCESS) {
+            result->msg = ldap_err2string(result->rc);
+            break;
+        }
+    }
 #endif
 
     /* Microsoft SDK */
@@ -1312,6 +1423,9 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_option_set(apr_pool_t *pool, apr_ldap_t 
         }
 
         rc = ldap_set_option(ldap ? ldap->ld : NULL, LDAP_OPT_X_TLS_URIS, uris);
+        if (ldap && rc == LDAP_SUCCESS) {
+            ldap->tls_ctx_stale = 1;
+        }
 
         break;
 #else
@@ -1334,6 +1448,9 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_option_set(apr_pool_t *pool, apr_ldap_t 
         }
 
         rc = ldap_set_option(ldap ? ldap->ld : NULL, LDAP_OPT_X_TLS_CACERTURIS, uris);
+        if (ldap && rc == LDAP_SUCCESS) {
+            ldap->tls_ctx_stale = 1;
+        }
 
         break;
 #else
@@ -1345,6 +1462,9 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_option_set(apr_pool_t *pool, apr_ldap_t 
     }
     case APR_LDAP_OPT_TLS_CERT:
         rc = option_set_cert(ldap ? ldap->ld : NULL, invalue->certs, result);
+        if (ldap && rc == LDAP_SUCCESS) {
+            ldap->tls_ctx_stale = 1;
+        }
         break;
 
     case APR_LDAP_OPT_TLS:
@@ -1447,7 +1567,7 @@ end:
         if (!result->msg) {
             result->msg = ldap_err2string(result->rc);
         }
-        if (result->reason) {
+        if (!result->reason) {
             result->reason = "LDAP: Could not set an option";
         }
 
@@ -1519,14 +1639,20 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_connect(apr_pool_t *pool,
          * them will have any effect unless the TLS context is replaced
          * using LDAP_OPT_X_TLS_NEWCTX.
          *
-         * We do this just before ldap_connect().
+         * We do this just before ldap_connect(), and only when TLS options
+         * were set on this handle. The new context is built from the
+         * handle's own TLS options alone, so replacing it otherwise would
+         * discard the global ones (such as a global CA certificate).
          */
-        int is_server = 0;
-        err->rc = ldap_set_option(ld, LDAP_OPT_X_TLS_NEWCTX, &is_server);
-        if (err->rc != LDAP_SUCCESS) {
-            err->msg = ldap_err2string(err->rc);
-            err->reason = "LDAP: Could not refresh TLS context";
-            return APR_EINVAL;
+        if (ldap->tls_ctx_stale) {
+            int is_server = 0;
+            err->rc = ldap_set_option(ld, LDAP_OPT_X_TLS_NEWCTX, &is_server);
+            if (err->rc != LDAP_SUCCESS) {
+                err->msg = ldap_err2string(err->rc);
+                err->reason = "LDAP: Could not refresh TLS context";
+                return APR_EINVAL;
+            }
+            ldap->tls_ctx_stale = 0;
         }
     }
 #endif
