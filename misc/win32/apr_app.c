@@ -53,7 +53,7 @@ int wmain(int argc, const wchar_t **wargv, const wchar_t **wenv)
     int envc;
     int i;
 
-    (void)apr_wastrtoastr(&argv, wargv, argc);
+    (void)apr_wastrtoastr((char const * const **)&argv, wargv, argc);
 
     envc = 0;
     while (wenv[envc]) {
@@ -99,5 +99,5 @@ int wmain(int argc, const wchar_t **wargv, const wchar_t **wenv)
 
     apr_app_init_complete = 1;
 
-    return main(argc, argv, env);
+    return main(argc, (const char **)argv, (const char **)env);
 }
