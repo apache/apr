@@ -1,6 +1,11 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 2.0.0
 
+  *) apr_itoa, apr_ltoa, apr_off_t_toa: Fix the conversion of values
+     beyond the range of an unsigned int with apr_ltoa() (r1836519),
+     and of the smallest negative value with apr_off_t_toa().
+     [Yann Ylavic]
+
   *) apr_sockaddr_equal, apr_socket_recvfrom: An AF_UNIX address is its
      path, up to its NUL, and has the length of that path (that of
      SUN_LEN()) in the addresses APR makes, so that two addresses of

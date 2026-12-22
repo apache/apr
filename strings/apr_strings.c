@@ -507,7 +507,7 @@ APR_DECLARE(char *) apr_itoa(apr_pool_t *p, int n)
     int negative;
     if (n < 0) {
 	negative = 1;
-	un = -n;
+	un = 0U - (unsigned int)n;
     }
     else {
 	negative = 0;
@@ -530,10 +530,10 @@ APR_DECLARE(char *) apr_ltoa(apr_pool_t *p, long n)
     char *buf = apr_palloc(p, BUFFER_SIZE);
     char *start = buf + BUFFER_SIZE - 1;
     int negative;
-    unsigned int un;
+    unsigned long un;
     if (n < 0) {
 	negative = 1;
-	un = -n;
+	un = 0UL - (unsigned long)n;
     }
     else {
 	negative = 0;
@@ -555,19 +555,21 @@ APR_DECLARE(char *) apr_off_t_toa(apr_pool_t *p, apr_off_t n)
     const int BUFFER_SIZE = sizeof(apr_off_t) * 3 + 2;
     char *buf = apr_palloc(p, BUFFER_SIZE);
     char *start = buf + BUFFER_SIZE - 1;
+    apr_uint64_t un;
     int negative;
     if (n < 0) {
 	negative = 1;
-	n = -n;
+	un = APR_UINT64_C(0) - (apr_uint64_t)n;
     }
     else {
 	negative = 0;
+        un = (apr_uint64_t)n;
     }
     *start = 0;
     do {
-	*--start = '0' + (char)(n % 10);
-	n /= 10;
-    } while (n);
+	*--start = '0' + (char)(un % 10);
+	un /= 10;
+    } while (un);
     if (negative) {
 	*--start = '-';
     }
