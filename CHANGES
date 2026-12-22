@@ -1,6 +1,10 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.7.7
 
+  *) Windows: Fix the build with mingw-w64 (GCC 14), which refused the
+     pointer types of apr_app_initialize(), wmain() and the 32bit atomics.
+     [Yann Ylavic]
+
   *) apr_pollset, apr_pollcb: On Windows, creating the socket pair of
      the wakeup no longer hangs when its identifier comes in several
      parts or after another local process connected to it first, and no
