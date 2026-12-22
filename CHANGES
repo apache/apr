@@ -1,6 +1,10 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) Windows: Fix the build with mingw-w64 (GCC 14), which refused the
+     pointer types of apr_app_initialize(), wmain() and the 32bit atomics.
+     [Yann Ylavic]
+
   *) apr_file_mktemp: Use mkostemp() where available to save on system
      calls.  [Joe Orton]
 

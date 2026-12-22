@@ -39,7 +39,7 @@ int APR_DECLARE_DATA apr_app_init_complete = 0;
  * as a list of strings.  These are allocated from the MSVCRT's
  * _CRT_BLOCK to trick the system into trusting our store.
  */
-static int warrsztoastr(const char * const * *retarr,
+static int warrsztoastr(char ***retarr,
                         const wchar_t * arrsz)
 {
     const apr_wchar_t *wch;
@@ -127,7 +127,9 @@ APR_DECLARE(apr_status_t) apr_app_initialize(int *argc,
         if (sysstr) {
             wstrs = CommandLineToArgvW(sysstr, &wstrc);
             if (wstrs) {
-                *argc = apr_wastrtoastr(argv, wstrs, wstrc);
+                *argc = apr_wastrtoastr(argv,
+                                        (wchar_t const * const *)wstrs,
+                                        wstrc);
                 GlobalFree(wstrs);
             }
         }
