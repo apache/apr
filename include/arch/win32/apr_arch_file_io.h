@@ -157,12 +157,12 @@ apr_status_t more_finfo(apr_finfo_t *finfo, const apr_wchar_t *wfile,
 typedef enum {
     APR_FILETYPE_FILE   = 0,
     APR_FILETYPE_PIPE
-} apr_filetype_e;
+} apr_file_ftype_e;
 
 struct apr_file_t {
     apr_pool_t *pool;
     HANDLE filehand;
-    apr_filetype_e ftype;      /* Is this a pipe, a socket or a file? */
+    apr_file_ftype_e ftype;     /* Is this a pipe, a socket or a file? */
     OVERLAPPED *pOverlapped;
     apr_interval_time_t timeout;
     apr_int32_t flags;
