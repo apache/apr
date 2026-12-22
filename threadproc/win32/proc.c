@@ -924,22 +924,22 @@ APR_DECLARE(apr_status_t) apr_proc_create(apr_proc_t *new,
                                      stderr_reset, stderr_reset);
         }
 
-        if (rv == APR_SUCCESS) {
-            /* Close our copy of pipes before releasing lock: otherwise they
-             * could leak to other process when apr_proc_create() is used from
-             * from multiple threads.
-             */
-            if ((attr->child_in) && (attr->child_in != &no_file)) {
-                apr_file_close(attr->child_in);
-            }
-            if ((attr->child_out) && (attr->child_out != &no_file)) {
-                apr_file_close(attr->child_out);
-            }
-            if ((attr->child_err) && (attr->child_err != &no_file)) {
-                apr_file_close(attr->child_err);
-            }
+        /* Close our copy of the child-side pipes before releasing the lock:
+         * otherwise they could leak to another process when apr_proc_create()
+         * is used from multiple threads. This is needed whether or not
+         * CreateProcess[AsUser]W() succeeded.
+         */
+        if ((attr->child_in) && (attr->child_in != &no_file)) {
+            apr_file_close(attr->child_in);
         }
-        else {
+        if ((attr->child_out) && (attr->child_out != &no_file)) {
+            apr_file_close(attr->child_out);
+        }
+        if ((attr->child_err) && (attr->child_err != &no_file)) {
+            apr_file_close(attr->child_err);
+        }
+
+        if (rv != APR_SUCCESS) {
             /* CreateProcess[AsUser]W() failed: the child will never run, so
              * the parent-side ends (attr->parent_in/out/err, later copied
              * into new->in/out/err above) will never be read/written by the
@@ -949,15 +949,6 @@ APR_DECLARE(apr_status_t) apr_proc_create(apr_proc_t *new,
              * (seen as a steady handle-count climb when a misconfigured
              * command is retried, e.g. mod_md's MDNotifyCmd).
              */
-            if ((attr->child_in) && (attr->child_in != &no_file)) {
-                apr_file_close(attr->child_in);
-            }
-            if ((attr->child_out) && (attr->child_out != &no_file)) {
-                apr_file_close(attr->child_out);
-            }
-            if ((attr->child_err) && (attr->child_err != &no_file)) {
-                apr_file_close(attr->child_err);
-            }
             if (attr->parent_in) {
                 apr_file_close(attr->parent_in);
             }

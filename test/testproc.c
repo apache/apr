@@ -231,7 +231,7 @@ static void test_proc_args(abts_case* tc, void* data)
 }
 
 #ifdef WIN32
-#include <windows.h> /* for GetProcessHandleCount() */
+/* GetProcessHandleCount() comes in via apr_general.h -> apr.h -> windows.h */
 
 /* apr_proc_create() must not leak the stdio pipe handles it already
  * created when CreateProcess[AsUser]W() itself fails (e.g. the program
