@@ -51,13 +51,31 @@ static apr_status_t dso_cleanup(void *thedso)
     return APR_SUCCESS;
 }
 
+#ifndef _WIN32_WCE
+/* SetThreadErrorMode() needs Windows 7 while APR runs on Vista: fall back to
+ * the process wide SetErrorMode() where it is missing.
+ */
+static BOOL dso_error_mode_set(DWORD mode, DWORD *old_mode)
+{
+    if (APR_HAVE_LATE_DLL_FUNC(SetThreadErrorMode)) {
+        return apr_winapi_SetThreadErrorMode(mode, old_mode);
+    }
+
+    mode = SetErrorMode(mode);
+    if (old_mode) {
+        *old_mode = mode;
+    }
+    return TRUE;
+}
+#endif
+
 APR_DECLARE(apr_status_t) apr_dso_load(struct apr_dso_handle_t **res_handle,
                                        const char *path, apr_pool_t *ctx)
 {
     HINSTANCE os_handle;
     apr_status_t rv;
 #ifndef _WIN32_WCE
-    UINT em;
+    DWORD em;
 #endif
 
 #if APR_HAS_UNICODE_FS
@@ -72,7 +90,10 @@ APR_DECLARE(apr_status_t) apr_dso_load(struct apr_dso_handle_t **res_handle,
         }
         /* Prevent ugly popups from killing our app */
 #ifndef _WIN32_WCE
-        em = SetErrorMode(SEM_FAILCRITICALERRORS);
+        if (!dso_error_mode_set(SEM_FAILCRITICALERRORS, &em)) {
+            *res_handle = apr_pcalloc(ctx, sizeof(**res_handle));
+            return ((*res_handle)->load_error = apr_get_os_error());
+        }
 #endif
         os_handle = LoadLibraryExW(wpath, NULL, 0);
         if (!os_handle)
@@ -80,7 +101,7 @@ APR_DECLARE(apr_status_t) apr_dso_load(struct apr_dso_handle_t **res_handle,
         if (!os_handle)
             rv = apr_get_os_error();
 #ifndef _WIN32_WCE
-        SetErrorMode(em);
+        dso_error_mode_set(em, NULL);
 #endif
     }
 #endif /* APR_HAS_UNICODE_FS */
@@ -99,7 +120,10 @@ APR_DECLARE(apr_status_t) apr_dso_load(struct apr_dso_handle_t **res_handle,
             *p = '\\';
 
         /* Prevent ugly popups from killing our app */
-        em = SetErrorMode(SEM_FAILCRITICALERRORS);
+        if (!dso_error_mode_set(SEM_FAILCRITICALERRORS, &em)) {
+            *res_handle = apr_pcalloc(ctx, sizeof(**res_handle));
+            return ((*res_handle)->load_error = apr_get_os_error());
+        }
         os_handle = LoadLibraryEx(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
         if (!os_handle)
             os_handle = LoadLibraryEx(path, NULL, 0);
@@ -107,7 +131,7 @@ APR_DECLARE(apr_status_t) apr_dso_load(struct apr_dso_handle_t **res_handle,
             rv = apr_get_os_error();
         else
             rv = APR_SUCCESS;
-        SetErrorMode(em);
+        dso_error_mode_set(em, NULL);
     }
 #endif
 
