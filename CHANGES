@@ -1,6 +1,10 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_stat: On Windows, report APR_EBADPATH for a path
+     holding both a wildcard and a character that a file name can't
+     contain, rather than APR_EPATHWILD.  [William Rowe]
+
   *) apr_file_inherit_set, apr_file_inherit_unset: Actually set and clear
      the inheritance of the handle on Windows, they used to do nothing.
      [Ivan Zhakov]
