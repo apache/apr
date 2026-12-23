@@ -266,6 +266,42 @@ static void nonblock_pipe(abts_case *tc, void *data)
     APR_ASSERT_SUCCESS(tc, "Reading from pipe", rv);
 }
 
+/* A write that times out on a full pipe reports the bytes it wrote: what
+ * the reader gets is the sum of what the writes reported.
+ */
+static void write_timeout(abts_case *tc, void *data)
+{
+    apr_status_t rv;
+    char buf[16384];
+    apr_size_t nbytes, written = 0, read = 0;
+    unsigned iter;
+
+    rv = apr_file_pipe_create_ex(&readp, &writep, APR_FULL_NONBLOCK, p);
+    APR_ASSERT_SUCCESS(tc, "Couldn't create pipe", rv);
+    rv = apr_file_pipe_timeout_set(writep, apr_time_from_msec(100));
+    APR_ASSERT_SUCCESS(tc, "Couldn't set the write timeout", rv);
+
+    memset(buf, 'A', sizeof buf);
+    rv = APR_SUCCESS;
+    for (iter = 0; iter < 1024 && rv == APR_SUCCESS; iter++) {
+        nbytes = sizeof buf;
+        rv = apr_file_write(writep, buf, &nbytes);
+        ABTS_TRUE(tc, nbytes <= sizeof buf);
+        written += nbytes;
+    }
+    ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_TIMEUP(rv));
+
+    do {
+        nbytes = sizeof buf;
+        rv = apr_file_read(readp, buf, &nbytes);
+        if (rv == APR_SUCCESS) {
+            read += nbytes;
+        }
+    } while (rv == APR_SUCCESS);
+    ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_EAGAIN(rv));
+    ABTS_SIZE_EQUAL(tc, written, read);
+}
+
 abts_suite *testpipe(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -282,6 +318,8 @@ abts_suite *testpipe(abts_suite *suite)
     abts_run_test(suite, wait_pipe, NULL);
     abts_run_test(suite, close_pipe, NULL);
     abts_run_test(suite, nonblock_pipe, NULL);
+    abts_run_test(suite, close_pipe, NULL);
+    abts_run_test(suite, write_timeout, NULL);
     abts_run_test(suite, close_pipe, NULL);
 
     return suite;
