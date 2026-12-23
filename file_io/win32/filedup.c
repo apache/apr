@@ -65,83 +65,80 @@ APR_DECLARE(apr_status_t) apr_file_dup(apr_file_t **new_file,
 APR_DECLARE(apr_status_t) apr_file_dup2(apr_file_t *new_file,
                                         apr_file_t *old_file, apr_pool_t *p)
 {
-    HANDLE hproc = GetCurrentProcess();
+    const apr_int32_t stdflags = new_file->flags & APR_STD_FLAGS;
+    const HANDLE hproc = GetCurrentProcess();
     HANDLE newhand = NULL;
     apr_int32_t newflags;
-    int fd;
 
-    if (new_file->flags & APR_STD_FLAGS)
+    if (stdflags)
     {
-        if ((new_file->flags & APR_STD_FLAGS) == APR_STDERR_FLAG)
+        int stdio_fd, crt_fd, crt_mode;
+
+        switch (stdflags)
         {
+        case APR_STDERR_FLAG:
             /* Flush stderr and unset its buffer, then commit the fd-based buffer.
-             * This is typically a noop for Win2K/XP since services with NULL std
+             * This is typically a noop for Win2K/XP services that have NULL std
              * handles [but valid FILE *'s, oddly enough], but is required
              * for NT 4.0 and to use this code outside of services.
              */
             fflush(stderr);
             setvbuf(stderr, NULL, _IONBF, 0);
-            if (!_isatty(2)) {
-                _commit(2 /* stderr */);
-            }
+            crt_mode = _O_WRONLY | _O_BINARY;
+            stdio_fd = 2;  /* stderr */
+            break;
 
-            /* Clone a handle can _close() without harming the source handle,
-             * open an MSVCRT-based pseudo-fd for the file handle, then dup2
-             * and close our temporary pseudo-fd once it's been duplicated.
-             * This will incidently keep the FILE-based stderr in sync.
-             * Note the apparently redundant _O_BINARY coersions are required.
-             * Note the _dup2 will close the previous std Win32 handle.
-             */
-            if (!DuplicateHandle(hproc, old_file->filehand, hproc, &newhand,
-                                 0, FALSE, DUPLICATE_SAME_ACCESS)) {
-                return apr_get_os_error();
-            }
-            fd = _open_osfhandle((INT_PTR)newhand, _O_WRONLY | _O_BINARY);
-            _dup2(fd, 2);
-            _close(fd);
-            _setmode(2, _O_BINARY);
-
-            /* hPipeWrite was _close()'ed above, and _dup2()'ed
-             * to fd 2 creating a new, inherited Win32 handle.
-             * Recover that real handle from fd 2.  Note that
-             * SetStdHandle(STD_ERROR_HANDLE, _get_osfhandle(2))
-             * is implicit in the dup2() call above
-             */
-            newhand = (HANDLE)_get_osfhandle(2);
-        }
-        else if ((new_file->flags & APR_STD_FLAGS) == APR_STDOUT_FLAG) {
+        case APR_STDOUT_FLAG:
             /* For the process flow see the stderr case above */
             fflush(stdout);
             setvbuf(stdout, NULL, _IONBF, 0);
-            if (!_isatty(1)) {
-                _commit(1 /* stdout */);
-            }
+            crt_mode = _O_WRONLY | _O_BINARY;
+            stdio_fd = 1;  /* stdout */
+            break;
 
-            if (!DuplicateHandle(hproc, old_file->filehand, hproc, &newhand,
-                                 0, FALSE, DUPLICATE_SAME_ACCESS)) {
-                return apr_get_os_error();
-            }
-            fd = _open_osfhandle((INT_PTR)newhand, _O_WRONLY | _O_BINARY);
-            _dup2(fd, 1);
-            _close(fd);
-            _setmode(1, _O_BINARY);
-            newhand = (HANDLE)_get_osfhandle(1);
-        }
-        else if ((new_file->flags & APR_STD_FLAGS) == APR_STDIN_FLAG) {
+        case APR_STDIN_FLAG:
             /* For the process flow see the stderr case above */
             fflush(stdin);
             setvbuf(stdin, NULL, _IONBF, 0);
+            crt_mode = O_RDONLY | _O_BINARY;
+            stdio_fd = 0;  /* stdin */
+            break;
 
-            if (!DuplicateHandle(hproc, old_file->filehand, hproc, &newhand,
-                                 0, FALSE, DUPLICATE_SAME_ACCESS)) {
-                return apr_get_os_error();
-            }
-            fd = _open_osfhandle((INT_PTR)newhand, _O_RDONLY | _O_BINARY);
-            _dup2(fd, 0);
-            _close(fd);
-            _setmode(0, _O_BINARY);
-            newhand = (HANDLE)_get_osfhandle(0);
+        default:
+            /* This is a programming error. An APR file should never have
+             * more than one of the APR_STD_FLAGS set.
+             */
+            return APR_EGENERAL;
         }
+
+        /* Flush any internal buffers associated stdout or stderr. */
+        if (stdio_fd != 0 && !_isatty(stdio_fd)) {
+            _commit(stdio_fd);
+        }
+
+        /* Clone a handle we can _close() without harming the source handle,
+         * open an MSVCRT-based pseudo-fd for the file handle, then dup2
+         * and close our temporary pseudo-fd once it's been duplicated.
+         * This will incidently keep the FILE-based stderr in sync.
+         * Note the apparently redundant _O_BINARY coersions are required.
+         * Note the _dup2 will close the previous std Win32 handle.
+         */
+        if (!DuplicateHandle(hproc, old_file->filehand, hproc, &newhand,
+                             0, FALSE, DUPLICATE_SAME_ACCESS)) {
+            return apr_get_os_error();
+        }
+        crt_fd = _open_osfhandle((INT_PTR)newhand, crt_mode);
+
+        /* Note that _dup2() makes 'newhand' invalid. It also implies
+         * SetStdHandle(STD_*_HANDLE, _get_osfhandle(crd_fd)).
+         */
+        _dup2(crt_fd, stdio_fd);
+        _close(crt_fd);
+        _setmode(stdio_fd, _O_BINARY);
+
+        /* Read the real duplicated handle from the CRT file descriptor. */
+        newhand = (HANDLE)_get_osfhandle(stdio_fd);
+
         newflags = (new_file->flags & APR_STD_FLAGS)
                  | (old_file->flags & ~APR_STD_FLAGS) | APR_INHERIT;
 
