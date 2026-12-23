@@ -163,6 +163,103 @@ static void test_file_redir(abts_case *tc, void *data)
     ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
 }
 
+/* APR_NO_FILE: the child has no such file, and there is no pipe to it */
+static void test_proc_no_file(abts_case *tc, void *data)
+{
+    const char *args[3];
+    apr_procattr_t *attr;
+    apr_status_t rv;
+    char *progname;
+    char buf[256];
+    apr_size_t length;
+
+    rv = apr_procattr_create(&attr, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_procattr_io_set(attr, APR_NO_FILE, APR_NO_FILE, APR_NO_FILE);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    rv = apr_procattr_create(&attr, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_procattr_io_set(attr, APR_NO_FILE, APR_FULL_BLOCK, APR_NO_FILE);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_procattr_cmdtype_set(attr, APR_PROGRAM_ENV);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    apr_filepath_merge(&progname, NULL, TESTBINPATH "echoargs" EXTENSION, 0, p);
+    args[0] = progname;
+    args[1] = "arg";
+    args[2] = NULL;
+
+    rv = apr_proc_create(&newproc, progname, args, NULL, attr, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+    ABTS_PTR_EQUAL(tc, NULL, newproc.in);
+    ABTS_PTR_NOTNULL(tc, newproc.out);
+    ABTS_PTR_EQUAL(tc, NULL, newproc.err);
+
+    length = sizeof(buf) - 1;
+    rv = apr_file_read(newproc.out, buf, &length);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    buf[length] = '\0';
+    ABTS_ASSERT(tc, "Unexpected output", strncmp(buf, "1: [arg]", 8) == 0);
+
+    rv = apr_proc_wait(&newproc, NULL, NULL, APR_WAIT);
+    ABTS_INT_EQUAL(tc, APR_CHILD_DONE, rv);
+}
+
+#ifdef WIN32
+/* A file set for a child is not inherited by another one created before it */
+static void test_proc_inherit(abts_case *tc, void *data)
+{
+    const char *args[2];
+    apr_procattr_t *attr;
+    apr_file_t *readp, *writep;
+    apr_pool_t *subpool;
+    apr_status_t rv;
+    char buf[16];
+    apr_size_t length;
+
+    rv = apr_file_pipe_create_ex(&readp, &writep, APR_FULL_NONBLOCK, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_file_pipe_timeout_set(readp, apr_time_from_sec(2));
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    apr_pool_create(&subpool, p);
+    rv = apr_procattr_create(&attr, subpool);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_procattr_child_out_set(attr, writep, NULL);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_procattr_child_err_set(attr, writep, NULL);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    /* The other child runs until its input is closed */
+    rv = apr_procattr_create(&attr, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_procattr_io_set(attr, APR_FULL_BLOCK, APR_NO_PIPE, APR_NO_PIPE);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_procattr_cmdtype_set(attr, APR_PROGRAM_ENV);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    args[0] = "proc_child" EXTENSION;
+    args[1] = NULL;
+    rv = apr_proc_create(&newproc, proc_child, args, NULL, attr, p);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    /* Nobody else has the pipe */
+    apr_pool_destroy(subpool);
+    apr_file_close(writep);
+    length = sizeof(buf);
+    rv = apr_file_read(readp, buf, &length);
+    ABTS_INT_EQUAL(tc, APR_EOF, rv);
+    apr_file_close(readp);
+
+    apr_file_close(newproc.in);
+    rv = apr_proc_wait(&newproc, NULL, NULL, APR_WAIT);
+    ABTS_INT_EQUAL(tc, APR_CHILD_DONE, rv);
+}
+#endif
+
 static void test_proc_args(abts_case* tc, void* data)
 {
     const char* args[10];
@@ -336,6 +433,10 @@ abts_suite *testproc(abts_suite *suite)
     abts_run_test(suite, test_create_proc, NULL);
     abts_run_test(suite, test_proc_wait, NULL);
     abts_run_test(suite, test_file_redir, NULL);
+    abts_run_test(suite, test_proc_no_file, NULL);
+#ifdef WIN32
+    abts_run_test(suite, test_proc_inherit, NULL);
+#endif
     abts_run_test(suite, test_proc_args, NULL);
 #ifdef WIN32
     abts_run_test(suite, test_proc_args_winbatch, NULL);
