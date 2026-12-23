@@ -1,6 +1,12 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.7.7
 
+  *) CMake: Allow to build with MinGW, using the same names as MSVC for the
+     libraries.  [Yann Ylavic]
+
+  *) apr_version.h: Fix APR_VERSION_STRING_CSV, which only some of the
+     preprocessors accepted.  [Guenter Knauf]
+
   *) apr_isascii: On EBCDIC systems, use the isascii() of the OS.
      [Greg Ames]
 
