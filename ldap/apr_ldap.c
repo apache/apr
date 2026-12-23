@@ -67,6 +67,12 @@
 #ifndef LBER_CONSTRUCTED
 #define LBER_CONSTRUCTED   0x20UL
 #endif
+/* The result codes and BER lengths WinLDAP returns are ULONGs */
+typedef ULONG apr__ldap_rc_t;
+typedef ULONG apr__ber_len_t;
+#else
+typedef int apr__ldap_rc_t;
+typedef ber_len_t apr__ber_len_t;
 #endif
 
 /* Older APIs don't define this from RFC4520 */
@@ -1855,7 +1861,7 @@ static apr_status_t apr_ldap_control_parse(apr_pool_t *pool,
 
             tag = ber_scanf(ber, "{iie", &target_posp, &list_countp, &result);
             if (tag != LBER_ERROR) {
-                ber_len_t len = 0;
+                apr__ber_len_t len = 0;
                 if (ber_peek_tag(ber, &len) == 0x04UL) {
                     tag = ber_scanf(ber, "O}", &context);
                 }
@@ -2457,7 +2463,7 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_process(apr_pool_t *pool,
             char *matcheddn = NULL;
             char *errmsg = NULL;
             LDAPControl **serverctrls = NULL;
-            int rc;
+            apr__ldap_rc_t rc;
 
             err->rc = ldap_parse_result(ldap->ld, res->message, &rc, &matcheddn, &errmsg,
                             NULL, &serverctrls, 0);
@@ -2511,7 +2517,7 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_process(apr_pool_t *pool,
             char *errmsg = NULL;
             LDAPControl **serverctrls = NULL;
             apr_hash_t *controls = NULL;
-            int rc;
+            apr__ldap_rc_t rc;
 
             err->rc = ldap_parse_result(ldap->ld, res->message, &rc, &matcheddn, &errmsg,
                                         NULL, &serverctrls, 0);
@@ -2558,7 +2564,7 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_process(apr_pool_t *pool,
             char *errmsg = NULL;
             LDAPControl **serverctrls = NULL;
             apr_hash_t *controls = NULL;
-            int rc;
+            apr__ldap_rc_t rc;
 
             err->rc = ldap_parse_result(ldap->ld, res->message, &rc, &matcheddn,
                                         &errmsg, NULL, &serverctrls, 0);
@@ -2604,7 +2610,7 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_process(apr_pool_t *pool,
             char *errmsg = NULL;
             LDAPControl **serverctrls = NULL;
             apr_hash_t *controls = NULL;
-            int rc;
+            apr__ldap_rc_t rc;
 
             err->rc = ldap_parse_result(ldap->ld, res->message, &rc, &matcheddn, &errmsg,
                                         NULL, &serverctrls, 0);
@@ -2651,7 +2657,7 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_process(apr_pool_t *pool,
             char *errmsg = NULL;
             LDAPControl **serverctrls = NULL;
             apr_hash_t *controls = NULL;
-            int rc;
+            apr__ldap_rc_t rc;
 
             err->rc = ldap_parse_result(ldap->ld, res->message, &rc, &matcheddn, &errmsg,
                                         NULL, &serverctrls, 0);
@@ -2698,7 +2704,7 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_process(apr_pool_t *pool,
             char *errmsg = NULL;
             LDAPControl **serverctrls = NULL;
             apr_hash_t *controls = NULL;
-            int rc;
+            apr__ldap_rc_t rc;
 
             err->rc = ldap_parse_result(ldap->ld, res->message, &rc, &matcheddn, &errmsg,
                                         NULL, &serverctrls, 0);
@@ -2745,7 +2751,7 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_process(apr_pool_t *pool,
             char *errmsg = NULL;
             LDAPControl **serverctrls = NULL;
             apr_hash_t *controls = NULL;
-            int rc;
+            apr__ldap_rc_t rc;
 
             err->rc = ldap_parse_result(ldap->ld, res->message, &rc, &matcheddn, &errmsg,
                                         NULL, &serverctrls, 0);
@@ -2792,7 +2798,7 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_process(apr_pool_t *pool,
             char *errmsg = NULL;
             LDAPControl **serverctrls = NULL;
             apr_hash_t *controls = NULL;
-            int rc;
+            apr__ldap_rc_t rc;
 
             char *roid = NULL;
             struct berval *rd = NULL;
