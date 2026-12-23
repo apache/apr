@@ -97,9 +97,9 @@ APR_DECLARE(apr_status_t) apr_procattr_io_set(apr_procattr_t *attr,
         else {
             stat = apr_file_pipe_create_ex(&attr->child_in, &attr->parent_in,
                                            in, attr->pool);
+            if (stat == APR_SUCCESS)
+                stat = apr_file_inherit_unset(attr->parent_in);
         }
-        if (stat == APR_SUCCESS)
-            stat = apr_file_inherit_unset(attr->parent_in);
     }
     if (out && stat == APR_SUCCESS) {
         if (out == APR_NO_FILE)
@@ -107,9 +107,9 @@ APR_DECLARE(apr_status_t) apr_procattr_io_set(apr_procattr_t *attr,
         else {
             stat = apr_file_pipe_create_ex(&attr->parent_out, &attr->child_out,
                                            out, attr->pool);
+            if (stat == APR_SUCCESS)
+                stat = apr_file_inherit_unset(attr->parent_out);
         }
-        if (stat == APR_SUCCESS)
-            stat = apr_file_inherit_unset(attr->parent_out);
     }
     if (err && stat == APR_SUCCESS) {
         if (err == APR_NO_FILE)
@@ -117,11 +117,29 @@ APR_DECLARE(apr_status_t) apr_procattr_io_set(apr_procattr_t *attr,
         else {
             stat = apr_file_pipe_create_ex(&attr->parent_err, &attr->child_err,
                                            err, attr->pool);
+            if (stat == APR_SUCCESS)
+                stat = apr_file_inherit_unset(attr->parent_err);
         }
-        if (stat == APR_SUCCESS)
-            stat = apr_file_inherit_unset(attr->parent_err);
     }
     return stat;
+}
+
+/* apr_proc_create() makes the child's handles inheritable itself, holding
+ * proc_lock: they must not be before, or the processes created meanwhile by
+ * other threads would inherit them.  Only the ANSI calls need it done here.
+ */
+static apr_status_t child_inherit_set(apr_file_t *file)
+{
+#if APR_HAS_ANSI_FS || defined(_WIN32_WCE)
+#if APR_HAS_UNICODE_FS && !defined(_WIN32_WCE)
+    if (apr_os_level >= APR_WIN_UNICODE) {
+        return APR_SUCCESS;
+    }
+#endif
+    return apr_file_inherit_set(file);
+#else
+    return APR_SUCCESS;
+#endif
 }
 
 APR_DECLARE(apr_status_t) apr_procattr_child_in_set(apr_procattr_t *attr,
@@ -137,7 +155,7 @@ APR_DECLARE(apr_status_t) apr_procattr_child_in_set(apr_procattr_t *attr,
             rv = apr_file_dup2(attr->child_in, child_in, attr->pool);
 
         if (rv == APR_SUCCESS)
-            rv = apr_file_inherit_set(attr->child_in);
+            rv = child_inherit_set(attr->child_in);
     }
 
     if (parent_in && rv == APR_SUCCESS) {
@@ -163,7 +181,7 @@ APR_DECLARE(apr_status_t) apr_procattr_child_out_set(apr_procattr_t *attr,
             rv = apr_file_dup2(attr->child_out, child_out, attr->pool);
 
         if (rv == APR_SUCCESS)
-            rv = apr_file_inherit_set(attr->child_out);
+            rv = child_inherit_set(attr->child_out);
     }
 
     if (parent_out && rv == APR_SUCCESS) {
@@ -189,7 +207,7 @@ APR_DECLARE(apr_status_t) apr_procattr_child_err_set(apr_procattr_t *attr,
             rv = apr_file_dup2(attr->child_err, child_err, attr->pool);
 
         if (rv == APR_SUCCESS)
-            rv = apr_file_inherit_set(attr->child_err);
+            rv = child_inherit_set(attr->child_err);
     }
 
     if (parent_err && rv == APR_SUCCESS) {

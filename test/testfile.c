@@ -23,6 +23,7 @@
 #include "apr_lib.h"
 #include "apr_strings.h"
 #include "apr_thread_proc.h"
+#include "apr_portable.h"
 #include "testutil.h"
 
 #define DIRNAME "data"
@@ -2298,6 +2299,37 @@ static void test_append_buffered(abts_case *tc, void *data)
     apr_file_remove(fname, p);
 }
 
+#ifdef WIN32
+/* apr_file_inherit_set() and _unset() change the handle's inheritance. */
+static void test_inherit_set(abts_case *tc, void *data)
+{
+    apr_status_t rv;
+    apr_file_t *f;
+    apr_os_file_t h;
+    DWORD flags;
+
+    rv = apr_file_open(&f, FILENAME, APR_FOPEN_READ, APR_OS_DEFAULT, p);
+    APR_ASSERT_SUCCESS(tc, "Opening test file " FILENAME, rv);
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+    rv = apr_os_file_get(&h, f);
+    APR_ASSERT_SUCCESS(tc, "Getting the file's handle", rv);
+
+    rv = apr_file_inherit_set(f);
+    APR_ASSERT_SUCCESS(tc, "Setting inheritance", rv);
+    ABTS_ASSERT(tc, "GetHandleInformation", GetHandleInformation(h, &flags));
+    ABTS_TRUE(tc, (flags & HANDLE_FLAG_INHERIT) != 0);
+
+    rv = apr_file_inherit_unset(f);
+    APR_ASSERT_SUCCESS(tc, "Unsetting inheritance", rv);
+    ABTS_ASSERT(tc, "GetHandleInformation", GetHandleInformation(h, &flags));
+    ABTS_TRUE(tc, (flags & HANDLE_FLAG_INHERIT) == 0);
+
+    apr_file_close(f);
+}
+#endif
+
 abts_suite *testfile(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -2364,6 +2396,9 @@ abts_suite *testfile(abts_suite *suite)
     abts_run_test(suite, test_single_byte_reads_buffered, NULL);
     abts_run_test(suite, test_read_buffered_seek, NULL);
     abts_run_test(suite, test_append_buffered, NULL);
+#ifdef WIN32
+    abts_run_test(suite, test_inherit_set, NULL);
+#endif
 
     return suite;
 }

@@ -29,11 +29,11 @@ APR_DECLARE(apr_status_t) apr_##name##_inherit_set(apr_##name##_t *the##name) \
 {                                                                   \
     IF_WIN_OS_IS_UNICODE                                            \
     {                                                               \
-/*     if (!SetHandleInformation(the##name->filehand,              \
- *                                HANDLE_FLAG_INHERIT,              \
- *                                HANDLE_FLAG_INHERIT))             \
- *          return apr_get_os_error();                              \
- */  }                                                               \
+        /* No error, as below */                                    \
+        SetHandleInformation(the##name->filehand,                   \
+                             HANDLE_FLAG_INHERIT,                   \
+                             HANDLE_FLAG_INHERIT);                  \
+    }                                                               \
     ELSE_WIN_OS_IS_ANSI                                             \
     {                                                               \
         HANDLE temp, hproc = GetCurrentProcess();                   \
@@ -52,10 +52,10 @@ APR_DECLARE(apr_status_t) apr_##name##_inherit_unset(apr_##name##_t *the##name)\
 {                                                                   \
     IF_WIN_OS_IS_UNICODE                                            \
     {                                                               \
-/*      if (!SetHandleInformation(the##name->filehand,              \
- *                                HANDLE_FLAG_INHERIT, 0))          \
- *          return apr_get_os_error();                              \
- */ }                                                               \
+        /* No error, as below */                                    \
+        SetHandleInformation(the##name->filehand,                   \
+                             HANDLE_FLAG_INHERIT, 0);               \
+    }                                                               \
     ELSE_WIN_OS_IS_ANSI                                             \
     {                                                               \
         HANDLE temp, hproc = GetCurrentProcess();                   \
@@ -102,20 +102,19 @@ APR_DECLARE(apr_status_t) apr_##name##_inherit_unset(apr_##name##_t *the##name)\
 #define APR_IMPLEMENT_INHERIT_SET(name, flag, pool, cleanup)        \
 APR_DECLARE(apr_status_t) apr_##name##_inherit_set(apr_##name##_t *the##name) \
 {                                                                   \
-/*  if (!SetHandleInformation(the##name->filehand,                  \
- *                            HANDLE_FLAG_INHERIT,                  \
- *                            HANDLE_FLAG_INHERIT))                 \
- *      return apr_get_os_error();                                  \
- */ return APR_SUCCESS;                                             \
+    /* No error: consoles on older Windows refuse it */             \
+    SetHandleInformation(the##name->filehand,                       \
+                         HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT); \
+    return APR_SUCCESS;                                             \
 }
 
 #define APR_IMPLEMENT_INHERIT_UNSET(name, flag, pool, cleanup)      \
 APR_DECLARE(apr_status_t) apr_##name##_inherit_unset(apr_##name##_t *the##name)\
 {                                                                   \
-/*  if (!SetHandleInformation(the##name->filehand,                  \
- *                            HANDLE_FLAG_INHERIT, 0))              \
- *      return apr_get_os_error();                                  \
- */ return APR_SUCCESS;                                             \
+    /* No error: consoles on older Windows refuse it */             \
+    SetHandleInformation(the##name->filehand,                       \
+                         HANDLE_FLAG_INHERIT, 0);                   \
+    return APR_SUCCESS;                                             \
 }
 
 #endif /* defined(APR_HAS_UNICODE_FS) */
