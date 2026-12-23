@@ -2300,6 +2300,7 @@ if test "${ac_cv_sizeof_off_t}${apr_cv_use_lfs64}" = "4yes"; then
     off_t_fmt='#define APR_OFF_T_FMT APR_INT64_T_FMT'
     off_t_value='off64_t'
     off_t_strfn='apr_strtoi64'
+    off_t_size=8
 elif test "${ac_cv_sizeof_off_t}x${ac_cv_sizeof_long}" = "4x4"; then
     # Special case: off_t may change size with _FILE_OFFSET_BITS
     # on 32-bit systems with LFS support.  To avoid compatibility
@@ -2308,10 +2309,12 @@ elif test "${ac_cv_sizeof_off_t}x${ac_cv_sizeof_long}" = "4x4"; then
     off_t_value=long
     off_t_fmt='#define APR_OFF_T_FMT "ld"'
     off_t_strfn='strtol'
+    off_t_size="$ac_cv_sizeof_long"
 elif test "$ac_cv_type_off_t" = "yes"; then
     # off_t is more commonly a long than an int; prefer that case
     # where int and long are the same size and interchangable.
     off_t_value=off_t
+    off_t_size="$ac_cv_sizeof_off_t"
     APR_CHECK_TYPES_FMT_COMPATIBLE(off_t, long, ld, [
         off_t_fmt="#define APR_OFF_T_FMT \"ld\""
         off_t_strfn='strtol'
@@ -2333,6 +2336,7 @@ elif test "$ac_cv_type_off_t" = "yes"; then
         off_t_value=apr_int64_t
         off_t_fmt='#define APR_OFF_T_FMT "I64d"'
         off_t_strfn='_strtoi64'
+        off_t_size=8
         ;;
     *)
         AC_ERROR([could not determine the size of off_t])
@@ -2344,6 +2348,7 @@ else
    off_t_value=apr_int32_t
    off_t_fmt=d
    off_t_strfn='strtoi'
+   off_t_size=4
 fi
 AC_MSG_RESULT($off_t_value)
 
@@ -2408,6 +2413,7 @@ AC_SUBST(uint64_t_fmt)
 AC_SUBST(uint64_t_hex_fmt) 
 AC_SUBST(ssize_t_fmt) 
 AC_SUBST(size_t_fmt)
+AC_SUBST(off_t_size)
 AC_SUBST(off_t_fmt) 
 AC_SUBST(pid_t_fmt)
 AC_SUBST(int64_literal) 

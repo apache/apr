@@ -1,6 +1,9 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) Add APR_OFF_MAX to give the maximum value of apr_off_t, and
+     APR_SIZEOF_OFF_T its size.  [Graham Leggett, Yann Ylavic]
+
   *) apr_shm_create: Fix a handle leak on Windows.  [Ivan Zhakov]
 
   *) apr_app_initialize: On Windows, free the result of CommandLineToArgvW()
