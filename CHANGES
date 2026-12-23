@@ -1,6 +1,12 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_thread_name_set, apr_thread_name_get: New functions to set and get
+     the name of a thread (PR 60587), implemented with pthread_setname_np()
+     and pthread_getname_np() on Unix and with SetThreadDescription() and
+     GetThreadDescription() on Windows 10 and later.  Both return
+     APR_ENOTIMPL where the platform has none.  [Ivan Zhakov]
+
   *) apr_isascii: On EBCDIC systems, use the isascii() of the OS.
      [Greg Ames]
 
