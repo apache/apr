@@ -1,6 +1,10 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_file_inherit_set, apr_file_inherit_unset: Actually set and clear
+     the inheritance of the handle on Windows, they used to do nothing.
+     [Ivan Zhakov]
+
   *) apr_file_write: Fix the result of a write with a timeout on Windows,
      which could report a timeout, and no byte written, for an operation
      that completed before it was cancelled.  The cancellation now only
