@@ -1,6 +1,9 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_dir_read: Fix a read of uninitialized memory on Windows when more
+     information than the directory entry holds is wanted.  [Ivan Zhakov]
+
   *) apr_proc_create: Fix the error returned on Windows when the process
      can't be created and pipes are redirected, which could be lost by the
      cleanup of the pipes.  [Ivan Zhakov]
