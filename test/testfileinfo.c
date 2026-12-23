@@ -248,6 +248,23 @@ static void test_mtime_set(abts_case *tc, void *data)
     apr_file_close(thefile);
 }
 
+#ifdef WIN32
+/* An invalid character in a name is reported as such even after a
+ * wildcard.
+ */
+static void test_stat_badpath(abts_case *tc, void *data)
+{
+    apr_finfo_t finfo;
+    apr_status_t rv;
+
+    rv = apr_stat(&finfo, "data/a*b|c", APR_FINFO_NAME | APR_FINFO_LINK, p);
+    ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_EBADPATH(rv));
+
+    rv = apr_stat(&finfo, "data/a*b", APR_FINFO_NAME | APR_FINFO_LINK, p);
+    ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_EPATHWILD(rv));
+}
+#endif
+
 abts_suite *testfileinfo(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -257,6 +274,9 @@ abts_suite *testfileinfo(abts_suite *suite)
     abts_run_test(suite, test_stat_eq_finfo, NULL);
     abts_run_test(suite, test_buffered_write_size, NULL);
     abts_run_test(suite, test_mtime_set, NULL);
+#ifdef WIN32
+    abts_run_test(suite, test_stat_badpath, NULL);
+#endif
 
     return suite;
 }
