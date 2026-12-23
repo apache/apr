@@ -1,6 +1,11 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_shm_create: Fix a handle leak on Windows.  [Ivan Zhakov]
+
+  *) apr_app_initialize: On Windows, free the result of CommandLineToArgvW()
+     with LocalFree() instead of GlobalFree() (PR 61109).  [Ivan Zhakov]
+
   *) apr_stat: On Windows, report APR_EBADPATH for a path
      holding both a wildcard and a character that a file name can't
      contain, rather than APR_EPATHWILD.  [William Rowe]
