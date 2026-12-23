@@ -503,6 +503,16 @@ APR_DECLARE_LATE_DLL_FUNC(DLL_WINBASEAPI, BOOL, WINAPI, SetThreadErrorMode, 0, (
     LPDWORD lpOldMode),
     (dwNewMode, lpOldMode));
 
+#if _WIN32_WINNT >= 0x0600
+APR_DECLARE_LATE_DLL_FUNC(DLL_WINBASEAPI, BOOLEAN, WINAPI, TryAcquireSRWLockShared, 0, (
+    PSRWLOCK SRWLock),
+    (SRWLock));
+
+APR_DECLARE_LATE_DLL_FUNC(DLL_WINBASEAPI, BOOLEAN, WINAPI, TryAcquireSRWLockExclusive, 0, (
+    PSRWLOCK SRWLock),
+    (SRWLock));
+#endif
+
 #if HAVE_IF_NAMETOINDEX
 #ifdef if_nametoindex
 #undef if_nametoindex

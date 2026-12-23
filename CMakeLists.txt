@@ -54,6 +54,7 @@ OPTION(APR_BUILD_TESTAPR    "Build the test suite"         OFF)
 OPTION(APR_BUILD_SHARED     "Build shared libraries"       ON)
 OPTION(APR_BUILD_STATIC     "Build static libraries"       ON)
 OPTION(TEST_STATIC_LIBS     "Test programs use APR static libraries instead of shared libraries?" OFF)
+OPTION(APR_USE_SRWLOCK      "Use Slim Reader/Writer locks where available" ON)
 SET(MIN_WINDOWS_VER             "Vista" 
     CACHE STRING "Minimum Windows version")
 
@@ -315,6 +316,11 @@ IF (MSVC)
   ADD_COMPILE_DEFINITIONS(_CRT_SECURE_NO_DEPRECATE _CRT_NONSTDC_NO_WARNINGS)
 ENDIF()
 
+IF(NOT APR_USE_SRWLOCK)
+  # see include/arch/win32/apr_arch_thread_rwlock.h
+  ADD_COMPILE_DEFINITIONS(APR_USE_SRWLOCK=0)
+ENDIF()
+
 # libapr-1 is shared, apr-1 is static
 IF (APR_BUILD_SHARED)
   ADD_LIBRARY(${apr_libname} SHARED ${APR_SOURCES} ${APR_PUBLIC_HEADERS_GENERATED} libapr.rc)
@@ -538,6 +544,7 @@ MESSAGE(STATUS "    Directory for library files ... : PREFIX/${APR_INSTALL_LIB_D
 MESSAGE(STATUS "    Directory for include files ... : PREFIX/${APR_INSTALL_INCLUDE_DIR}")
 MESSAGE(STATUS "  C compiler ...................... : ${CMAKE_C_COMPILER}")
 MESSAGE(STATUS "  IPv6 ............................ : ${APR_HAVE_IPV6}")
+MESSAGE(STATUS "  SRW locks for the rwlocks ....... : ${APR_USE_SRWLOCK}")
 MESSAGE(STATUS "  Minimum Windows version ......... : ${MIN_WINDOWS_VER}")
 MESSAGE(STATUS "  Build shared libs ............... : ${APR_BUILD_SHARED}")
 MESSAGE(STATUS "  Build static libs ............... : ${APR_BUILD_STATIC}")

@@ -1,6 +1,17 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.7.7
 
+  *) apr_thread_rwlock_t: On Windows 7 and later, use the native Slim
+     Reader/Writer (SRW) locks, which are faster.  Build with
+     APR_USE_SRWLOCK=0 (or the CMake option of the same name) to not use
+     them.  They are only built in when targeting Windows Vista or later
+     (_WIN32_WINNT).  PR 51360.  [Ivan Zhakov, Yann Ylavic]
+
+  *) apr_thread_rwlock_t: Fix a race on Windows, without the SRW locks, which
+     could give the write lock while another thread was holding a read lock,
+     and return APR_EBUSY when a lock can't be tried.  PR 45455.
+     [Yann Ylavic]
+
   *) CMake: Allow to build with MinGW, using the same names as MSVC for the
      libraries.  [Yann Ylavic]
 
