@@ -12,7 +12,14 @@ jobs:
   build:
     strategy:
       matrix:
-        os: [ "macos-latest" ]
+        include:
+          - name: Default
+            os: macos-latest
+          - name: ASan, pool-debug
+            os: macos-latest
+            notest-cflags: -fsanitize=address -fno-sanitize-recover=address -fno-omit-frame-pointer -O2
+            config: --enable-pool-debug
+      fail-fast: false
 
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -26,7 +33,7 @@ jobs:
     - name: buildconf
       run: ./buildconf
     - name: configure
-      run: ./configure
+      run: ./configure ${{ matrix.config }}
     - name: make
       run: make -j"$(sysctl -n hw.ncpu)"
     - name: make check

@@ -61,11 +61,9 @@ jobs:
             os: ubuntu-latest
             config: --enable-maintainer-mode ac_cv_func_shm_open=no ac_cv_func_shmget=no
             config-output: APR_USE_SHMEM_MMAP_TMP
-          - name: Pool-debug
+          - name: Pool-debug, maintainer-mode, -Werror
             os: ubuntu-latest
-            config: --enable-pool-debug
-          - name: Pool-debug, maintainer-mode
-            os: ubuntu-latest
+            notest-cflags: -Werror
             config: --enable-pool-debug --enable-maintainer-mode
           - name: Thread-debug, maintainer-mode
             os: ubuntu-latest
@@ -88,6 +86,11 @@ jobs:
             config: --with-odbc=no
           - name: ASan, pool-debug
             os: ubuntu-latest
+            # w/o ODBC since DSO unload leaks memory and fails the tests
+            notest-cflags: -fsanitize=address -fno-sanitize-recover=address -fno-omit-frame-pointer -Werror -O2
+            config: --enable-pool-debug --with-odbc=no
+          - name: ASan, pool-debug (arm64)
+            os: ubuntu-24.04-arm
             # w/o ODBC since DSO unload leaks memory and fails the tests
             notest-cflags: -fsanitize=address -fno-sanitize-recover=address -fno-omit-frame-pointer -Werror -O2
             config: --enable-pool-debug --with-odbc=no
