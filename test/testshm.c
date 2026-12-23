@@ -330,6 +330,36 @@ static void test_named_perms(abts_case *tc, void *data)
 
 #endif
 
+#if APR_HAS_SHARED_MEMORY && defined(WIN32)
+/* Creating and destroying named segments leaves no handle behind. */
+static void test_named_handles(abts_case *tc, void *data)
+{
+    apr_status_t rv;
+    apr_shm_t *shm;
+    DWORD before, after;
+    int i;
+
+    ABTS_ASSERT(tc, "GetProcessHandleCount",
+                GetProcessHandleCount(GetCurrentProcess(), &before));
+    for (i = 0; i < 64; i++) {
+        rv = apr_shm_create(&shm, SHARED_SIZE, SHARED_FILENAME, p);
+        APR_ASSERT_SUCCESS(tc, "Error allocating shared memory block", rv);
+        if (rv != APR_SUCCESS) {
+            return;
+        }
+        rv = apr_shm_destroy(shm);
+        APR_ASSERT_SUCCESS(tc, "Error destroying shared memory block", rv);
+    }
+    ABTS_ASSERT(tc, "GetProcessHandleCount",
+                GetProcessHandleCount(GetCurrentProcess(), &after));
+
+    /* a leak would be one handle per segment, allow for unrelated ones */
+    ABTS_ASSERT(tc, apr_psprintf(p, "%lu handles before, %lu after",
+                                 (unsigned long)before, (unsigned long)after),
+                after < before + 16);
+}
+#endif
+
 abts_suite *testshm(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -345,6 +375,9 @@ abts_suite *testshm(abts_suite *suite)
     abts_run_test(suite, test_named_remove, NULL);
     abts_run_test(suite, test_named_delete, NULL);
     abts_run_test(suite, test_named_perms, NULL);
+#ifdef WIN32
+    abts_run_test(suite, test_named_handles, NULL);
+#endif
 #endif
 
     return suite;

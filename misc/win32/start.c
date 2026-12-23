@@ -129,7 +129,7 @@ APR_DECLARE(apr_status_t) apr_app_initialize(int *argc,
                 *argc = apr_wastrtoastr(argv,
                                         (wchar_t const * const *)wstrs,
                                         wstrc);
-                GlobalFree(wstrs);
+                LocalFree(wstrs);
             }
         }
 
