@@ -540,7 +540,9 @@ static void string_itoa(abts_case *tc, void *data)
 {
     const int ints[] = { 0, 1, -1, 10, -10, INT_MAX, INT_MIN, INT_MIN + 1 };
     const long longs[] = { 0, 1, -1, 10, -10, INT_MAX, INT_MIN,
+#if LONG_MAX > INT_MAX
                            (long)INT_MAX + 1, (long)INT_MIN - 1,
+#endif
                            LONG_MAX, LONG_MIN, LONG_MIN + 1 };
     const apr_off_t offs[] = { 0, 1, -1, 10, -10, INT_MAX, INT_MIN,
                                (apr_off_t)INT_MAX + 1, (apr_off_t)INT_MIN - 1,
