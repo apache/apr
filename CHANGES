@@ -1,6 +1,17 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.7.7
 
+  *) apr_file_write: Fix the result of a write with a timeout on Windows,
+     which could report a timeout, and no byte written, for an operation
+     that completed before it was cancelled.  The cancellations now only
+     apply to the operation which timed out, where CancelIoEx() is
+     available (Windows Vista and later).  [Ivan Zhakov]
+
+  *) apr_file_pipe_create: Check the result of the random bytes generation
+     that names the pipe on Windows, and use manual-reset events for the
+     overlapped I/O of the files and pipes, as the documentation requires.
+     [Ivan Zhakov]
+
   *) apr_dir_read: Fix a read of uninitialized memory on Windows when more
      information than the directory entry holds is wanted.  [Ivan Zhakov]
 

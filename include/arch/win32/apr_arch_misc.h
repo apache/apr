@@ -491,6 +491,12 @@ APR_DECLARE_LATE_DLL_FUNC(DLL_WINBASEAPI, BOOL, WINAPI, SetDllDirectoryW, 0, (
     (lpPathName));
 #define SetDllDirectoryW apr_winapi_SetDllDirectoryW
 
+/* Windows Vista and later */
+APR_DECLARE_LATE_DLL_FUNC(DLL_WINBASEAPI, BOOL, WINAPI, CancelIoEx, 0, (
+    HANDLE hFile,
+    LPOVERLAPPED lpOverlapped),
+    (hFile, lpOverlapped));
+
 /* Windows 7 and later */
 APR_DECLARE_LATE_DLL_FUNC(DLL_WINBASEAPI, BOOL, WINAPI, SetThreadErrorMode, 0, (
     DWORD dwNewMode,
@@ -528,6 +534,21 @@ APR_DECLARE_LATE_DLL_FUNC(DLL_IPHLPAPI, PCHAR, NETIOAPI_API_, if_indextoname, 0,
 #endif
 
 #endif /* !defined(_WIN32_WCE) */
+
+/* Cancel the overlapped operation or, where CancelIoEx() is missing, all the
+ * operations of the calling thread on the handle.
+ */
+static APR_INLINE void apr_cancel_overlapped(HANDLE handle,
+                                             LPOVERLAPPED overlapped)
+{
+#ifndef _WIN32_WCE
+    if (APR_HAVE_LATE_DLL_FUNC(CancelIoEx)) {
+        apr_winapi_CancelIoEx(handle, overlapped);
+        return;
+    }
+#endif
+    CancelIo(handle);
+}
 
 #endif  /* ! MISC_H */
 
