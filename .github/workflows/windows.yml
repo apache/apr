@@ -52,7 +52,7 @@ jobs:
             build-shared: ON
             build-static: ON
             test-static: ON
-          - name: Shared only
+          - name: Shared only (no SRW locks)
             os: windows-latest
             triplet: x64-windows
             arch: x64
@@ -61,6 +61,7 @@ jobs:
             build-shared: ON
             build-static: OFF
             test-static: OFF
+            config: -DAPR_USE_SRWLOCK=OFF
           - name: Static only
             os: windows-latest
             triplet: x64-windows-static

@@ -304,6 +304,124 @@ static void test_thread_rwlock(abts_case *tc, void *data)
     apr_thread_rwlock_destroy(rwlock);
 }
 
+#define STRESS_READERS 6
+#define STRESS_WRITERS 2
+#define STRESS_ITER    20000
+
+typedef struct {
+    apr_thread_rwlock_t *lock;
+    volatile apr_uint32_t readers;  /* threads holding the read lock */
+    volatile apr_uint32_t writers;  /* threads holding the write lock */
+    volatile apr_uint32_t overlaps; /* a writer with someone else */
+    volatile apr_uint32_t failures; /* unexpected statuses */
+} rwlock_stress_t;
+
+static void *APR_THREAD_FUNC rwlock_stress_reader(apr_thread_t *thd, void *data)
+{
+    rwlock_stress_t *stress = data;
+    apr_status_t rv;
+    int n;
+
+    for (n = 0; n < STRESS_ITER; n++) {
+        rv = (n % 4) ? APR_EBUSY : apr_thread_rwlock_tryrdlock(stress->lock);
+        if (APR_STATUS_IS_EBUSY(rv)) {
+            rv = apr_thread_rwlock_rdlock(stress->lock);
+        }
+        if (rv != APR_SUCCESS) {
+            apr_atomic_inc32(&stress->failures);
+            break;
+        }
+
+        apr_atomic_inc32(&stress->readers);
+        if (apr_atomic_read32(&stress->writers) != 0) {
+            apr_atomic_inc32(&stress->overlaps);
+        }
+        apr_thread_yield();
+        if (apr_atomic_read32(&stress->writers) != 0) {
+            apr_atomic_inc32(&stress->overlaps);
+        }
+        apr_atomic_dec32(&stress->readers);
+
+        if (apr_thread_rwlock_unlock(stress->lock) != APR_SUCCESS) {
+            apr_atomic_inc32(&stress->failures);
+            break;
+        }
+    }
+
+    return NULL;
+}
+
+static void *APR_THREAD_FUNC rwlock_stress_writer(apr_thread_t *thd, void *data)
+{
+    rwlock_stress_t *stress = data;
+    apr_status_t rv;
+    int n;
+
+    for (n = 0; n < STRESS_ITER; n++) {
+        rv = (n % 4) ? APR_EBUSY : apr_thread_rwlock_trywrlock(stress->lock);
+        if (APR_STATUS_IS_EBUSY(rv)) {
+            rv = apr_thread_rwlock_wrlock(stress->lock);
+        }
+        if (rv != APR_SUCCESS) {
+            apr_atomic_inc32(&stress->failures);
+            break;
+        }
+
+        if (apr_atomic_inc32(&stress->writers) != 0
+            || apr_atomic_read32(&stress->readers) != 0) {
+            apr_atomic_inc32(&stress->overlaps);
+        }
+        apr_thread_yield();
+        if (apr_atomic_read32(&stress->readers) != 0) {
+            apr_atomic_inc32(&stress->overlaps);
+        }
+        apr_atomic_dec32(&stress->writers);
+
+        if (apr_thread_rwlock_unlock(stress->lock) != APR_SUCCESS) {
+            apr_atomic_inc32(&stress->failures);
+            break;
+        }
+    }
+
+    return NULL;
+}
+
+/* A writer is always alone, whatever the timing of the other threads. */
+static void test_thread_rwlock_stress(abts_case *tc, void *data)
+{
+    apr_thread_t *threads[STRESS_READERS + STRESS_WRITERS];
+    rwlock_stress_t stress = { 0 };
+    apr_status_t rv;
+    int n;
+
+    rv = apr_thread_rwlock_create(&stress.lock, p);
+    if (rv == APR_ENOTIMPL) {
+        ABTS_NOT_IMPL(tc, "rwlocks not implemented");
+        return;
+    }
+    APR_ASSERT_SUCCESS(tc, "rwlock_create", rv);
+
+    for (n = 0; n < STRESS_READERS + STRESS_WRITERS; n++) {
+        rv = apr_thread_create(&threads[n], NULL,
+                               n < STRESS_READERS ? rwlock_stress_reader
+                                                  : rwlock_stress_writer,
+                               &stress, p);
+        APR_ASSERT_SUCCESS(tc, "create thread", rv);
+        if (rv != APR_SUCCESS) {
+            break;
+        }
+    }
+    while (--n >= 0) {
+        apr_thread_join(&rv, threads[n]);
+    }
+
+    ABTS_INT_EQUAL(tc, 0, apr_atomic_read32(&stress.failures));
+    ABTS_INT_EQUAL(tc, 0, apr_atomic_read32(&stress.overlaps));
+
+    rv = apr_thread_rwlock_destroy(stress.lock);
+    APR_ASSERT_SUCCESS(tc, "rwlock_destroy", rv);
+}
+
 static void test_cond(abts_case *tc, void *data)
 {
     apr_thread_t *p1, *p2, *p3, *p4, *c1;
@@ -561,6 +679,7 @@ abts_suite *testlock(abts_suite *suite)
     abts_run_test(suite, test_thread_nestedmutex, NULL);
     abts_run_test(suite, test_thread_unnestedmutex, NULL);
     abts_run_test(suite, test_thread_rwlock, NULL);
+    abts_run_test(suite, test_thread_rwlock_stress, NULL);
     abts_run_test(suite, test_cond, NULL);
     abts_run_test(suite, test_timeoutcond, NULL);
 #if APR_HAS_TIMEDLOCKS

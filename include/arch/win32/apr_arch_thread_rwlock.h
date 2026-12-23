@@ -19,8 +19,26 @@
 
 #include "apr_thread_rwlock.h"
 
+/* Slim Reader/Writer locks exist since Windows Vista but can only be tried
+ * since Windows 7, so they are used if the system running APR has it all,
+ * otherwise the lock is made of a mutex, an event and a counter.  Build with
+ * APR_USE_SRWLOCK=0 to always use the latter.
+ */
+#ifndef APR_USE_SRWLOCK
+#if _WIN32_WINNT >= 0x0600
+#define APR_USE_SRWLOCK 1
+#else
+#define APR_USE_SRWLOCK 0
+#endif
+#endif
+
 struct apr_thread_rwlock_t {
     apr_pool_t *pool;
+#if APR_USE_SRWLOCK
+    int         is_srwlock;     /* whether srwlock or the below is used */
+    int         has_wrlock;     /* whether srwlock is locked for writing */
+    SRWLOCK     srwlock;
+#endif
     HANDLE      write_mutex;
     HANDLE      read_event;
     LONG        readers;
