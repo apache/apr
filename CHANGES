@@ -1,6 +1,11 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_escape: Add apr_escape_json() and apr_pescape_json() to escape a
+     string for use in a JSON string.  Invalid UTF-8 sequences are replaced
+     by U+FFFD, and the NULL value is written as null.
+     [Graham Leggett, Yann Ylavic]
+
   *) apr_thread_name_set, apr_thread_name_get: New functions to set and get
      the name of a thread (PR 60587), implemented with pthread_setname_np()
      and pthread_getname_np() on Unix and with SetThreadDescription() and
