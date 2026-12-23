@@ -28,8 +28,14 @@ typedef int XML_Error;
 #define CINTERFACE
 #define COBJMACROS
 #define interface struct
+#ifdef NOUSER
 typedef void * LPMSG;
+#endif
 
+/* mingw-w64's libxmllite.a doesn't define the IIDs, define them here */
+#ifdef __MINGW32__
+#include <initguid.h>
+#endif
 #include <xmllite.h>
 
 #include "apr_xml_internal.h"
@@ -407,7 +413,7 @@ read_state(apr_xml_parser *parser,
         LPCWSTR wname;
         UINT wname_len;
         UINT attr_count;
-        char **attrs;
+        const char **attrs;
         const char* elem_name;
 
         hr = IXmlReader_GetQualifiedName(parser->xp->xml_reader,
@@ -476,7 +482,7 @@ read_state(apr_xml_parser *parser,
             }
         }
         else {
-            static char* no_attrs[] = { NULL, NULL };
+            static const char *no_attrs[] = { NULL, NULL };
             attrs = no_attrs;
         }
 
@@ -631,7 +637,8 @@ apr_xml_parser* apr_xml_parser_create_internal(apr_pool_t *pool,
         return NULL;
     }
 
-    hr = CreateXmlReader(&IID_IXmlReader, &parser->xp->xml_reader, NULL);
+    hr = CreateXmlReader(&IID_IXmlReader, (void **)&parser->xp->xml_reader,
+                         NULL);
     if (FAILED(hr)) {
         return NULL;
     }
