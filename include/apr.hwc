@@ -212,10 +212,15 @@
 #endif
 
 /* Impossible to include WinSock2.h after winsock.h, while Windows.h
- * attempts to load winsock.  Setting _WINSOCKAPI_ will dodge this.
+ * attempts to load winsock.  Setting _WINSOCKAPI_ will dodge this, but
+ * mingw-w64 warns about it and wants WinSock2.h first.
  */
 #if APR_HAVE_WINSOCK2_H
+#ifdef __MINGW32__
+#include <WinSock2.h>
+#else
 #define _WINSOCKAPI_
+#endif
 #endif
 
 #include <Windows.h>
