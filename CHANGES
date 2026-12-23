@@ -1,6 +1,13 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_isascii: On EBCDIC systems, use the isascii() of the OS.
+     [Greg Ames]
+
+  *) apr_itoa, apr_ltoa, apr_off_t_toa: Fix the conversion of the smallest
+     negative value, which overflowed, and of the values beyond the range
+     of an unsigned int with apr_ltoa().  PR 62555.  [Nick Kew, Yann Ylavic]
+
   *) Add APR_OFF_MAX to give the maximum value of apr_off_t, and
      APR_SIZEOF_OFF_T its size.  [Graham Leggett, Yann Ylavic]
 
