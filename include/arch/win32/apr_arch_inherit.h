@@ -29,11 +29,11 @@ APR_DECLARE(apr_status_t) apr_##name##_inherit_set(apr_##name##_t *the##name) \
 {                                                                   \
     IF_WIN_OS_IS_UNICODE                                            \
     {                                                               \
-/*     if (!SetHandleInformation(the##name->filehand,              \
- *                                HANDLE_FLAG_INHERIT,              \
- *                                HANDLE_FLAG_INHERIT))             \
- *          return apr_get_os_error();                              \
- */  }                                                               \
+        if (!SetHandleInformation(the##name->filehand,              \
+                                  HANDLE_FLAG_INHERIT,              \
+                                  HANDLE_FLAG_INHERIT))             \
+            return apr_get_os_error();                              \
+    }                                                               \
     ELSE_WIN_OS_IS_ANSI                                             \
     {                                                               \
         HANDLE temp, hproc = GetCurrentProcess();                   \
@@ -52,10 +52,10 @@ APR_DECLARE(apr_status_t) apr_##name##_inherit_unset(apr_##name##_t *the##name)\
 {                                                                   \
     IF_WIN_OS_IS_UNICODE                                            \
     {                                                               \
-/*      if (!SetHandleInformation(the##name->filehand,              \
- *                                HANDLE_FLAG_INHERIT, 0))          \
- *          return apr_get_os_error();                              \
- */ }                                                               \
+        if (!SetHandleInformation(the##name->filehand,              \
+                                  HANDLE_FLAG_INHERIT, 0))          \
+            return apr_get_os_error();                              \
+    }                                                               \
     ELSE_WIN_OS_IS_ANSI                                             \
     {                                                               \
         HANDLE temp, hproc = GetCurrentProcess();                   \
