@@ -1,6 +1,18 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.7.7
 
+  *) apr_proc_create: Fix the error returned on Windows when the process
+     can't be created and pipes are redirected, which could be lost by the
+     cleanup of the pipes.  [Ivan Zhakov]
+
+  *) apr_proc_create: Close the redirected pipes before releasing the lock
+     on Windows, so that a process created at the same time by another
+     thread doesn't inherit them, which kept their other end from seeing
+     the end of file.  [Ivan Zhakov]
+
+  *) apr_proc_create: Fail with APR_EINVAL on Windows when a program name
+     starts with a double quote but doesn't end with one.  [Ivan Zhakov]
+
   *) apr_thread_create: Fix a race on Windows where the new thread could
      run before its apr_thread_t was set up, so that in this thread
      apr_os_thread_current() returned another handle and

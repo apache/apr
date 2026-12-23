@@ -459,6 +459,7 @@ APR_DECLARE(apr_status_t) apr_proc_create(apr_proc_t *new,
     char *pEnvBlock;
     PROCESS_INFORMATION pi;
     DWORD dwCreationFlags = 0;
+    int pipes_closed = 0;
 
     new->in = attr->parent_in;
     new->out = attr->parent_out;
@@ -486,7 +487,16 @@ APR_DECLARE(apr_status_t) apr_proc_create(apr_proc_t *new,
      * XXX progname must be NULL if this is a 16 bit app running in WOW
      */
     if (progname[0] == '\"') {
-        progname = apr_pstrmemdup(pool, progname + 1, strlen(progname) - 2);
+        size_t progname_len = strlen(progname);
+        if (progname_len < 2) {
+            return APR_EINVAL;
+        }
+
+        if (progname[progname_len - 1] != '\"') {
+            return APR_EINVAL;
+        }
+
+        progname = apr_pstrmemdup(pool, progname + 1, progname_len - 2);
     }
 
     if (attr->cmdtype == APR_PROGRAM || attr->cmdtype == APR_PROGRAM_ENV) {
@@ -856,7 +866,7 @@ APR_DECLARE(apr_status_t) apr_proc_create(apr_proc_t *new,
                 LeaveCriticalSection(&proc_lock);
                 return rv;
             }
-            rv = CreateProcessAsUserW(attr->user_token,
+            if (!CreateProcessAsUserW(attr->user_token,
                                       wprg, wcmd,
                                       attr->sa,
                                       NULL,
@@ -864,18 +874,30 @@ APR_DECLARE(apr_status_t) apr_proc_create(apr_proc_t *new,
                                       dwCreationFlags,
                                       pEnvBlock,
                                       wcwd,
-                                      &si, &pi);
+                                      &si, &pi)) {
+                /* Save error code. */
+                rv = apr_get_os_error();
+            }
+            else {
+                rv = APR_SUCCESS;
+            }
 
             RevertToSelf();
         }
         else {
-            rv = CreateProcessW(wprg, wcmd,        /* Executable & Command line */
+            if (!CreateProcessW(wprg, wcmd,        /* Executable & Command line */
                                 NULL, NULL,        /* Proc & thread security attributes */
                                 TRUE,              /* Inherit handles */
                                 dwCreationFlags,   /* Creation flags */
                                 pEnvBlock,         /* Environment block */
                                 wcwd,              /* Current directory name */
-                                &si, &pi);
+                                &si, &pi)) {
+                /* Save error code. */
+                rv = apr_get_os_error();
+            }
+            else {
+                rv = APR_SUCCESS;
+            }
         }
 
         if ((attr->child_in && attr->child_in->filehand)
@@ -894,20 +916,43 @@ APR_DECLARE(apr_status_t) apr_proc_create(apr_proc_t *new,
                 SetHandleInformation(GetStdHandle(STD_ERROR_HANDLE),
                                      stderr_reset, stderr_reset);
         }
+
+        if (rv == APR_SUCCESS) {
+            /* Close our side of pipes before releasing lock: otherwise they
+             * could leak to another process when apr_proc_create() is used
+             * from multiple threads.
+             */
+            if ((attr->child_in) && (attr->child_in != &no_file)) {
+                apr_file_close(attr->child_in);
+            }
+            if ((attr->child_out) && (attr->child_out != &no_file)) {
+                apr_file_close(attr->child_out);
+            }
+            if ((attr->child_err) && (attr->child_err != &no_file)) {
+                apr_file_close(attr->child_err);
+            }
+            pipes_closed = 1;
+        }
+
         /* RELEASE CRITICAL SECTION
          * The state of the inherited handles has been restored.
          */
         LeaveCriticalSection(&proc_lock);
 
 #else /* defined(_WIN32_WCE) */
-        rv = CreateProcessW(wprg, wcmd,        /* Executable & Command line */
+        if (!CreateProcessW(wprg, wcmd,        /* Executable & Command line */
                             NULL, NULL,        /* Proc & thread security attributes */
                             FALSE,             /* must be 0 */
                             dwCreationFlags,   /* Creation flags */
                             NULL,              /* Environment block must be NULL */
                             NULL,              /* Current directory name must be NULL*/
                             NULL,              /* STARTUPINFO not supported */
-                            &pi);
+                            &pi)) {
+            rv = apr_get_os_error();
+        }
+        else {
+            rv = APR_SUCCESS;
+        }
 #endif
     }
 #endif /* APR_HAS_UNICODE_FS */
@@ -942,34 +987,42 @@ APR_DECLARE(apr_status_t) apr_proc_create(apr_proc_t *new,
                               : GetStdHandle(STD_ERROR_HANDLE);
         }
 
-        rv = CreateProcessA(progname, cmdline, /* Command line */
+        if (!CreateProcessA(progname, cmdline, /* Command line */
                             NULL, NULL,        /* Proc & thread security attributes */
                             TRUE,              /* Inherit handles */
                             dwCreationFlags,   /* Creation flags */
                             pEnvBlock,         /* Environment block */
                             attr->currdir,     /* Current directory name */
-                            &si, &pi);
+                            &si, &pi)) {
+            rv = apr_get_os_error();
+        }
+        else {
+            rv = APR_SUCCESS;
+        }
     }
 #endif /* APR_HAS_ANSI_FS */
 
     /* Check CreateProcess result
      */
-    if (!rv)
-        return apr_get_os_error();
+    if (rv) {
+        return rv;
+    }
 
     /* XXX Orphaned handle warning - no fix due to broken apr_proc_t api.
      */
     new->hproc = pi.hProcess;
     new->pid = pi.dwProcessId;
 
-    if ((attr->child_in) && (attr->child_in != &no_file)) {
-        apr_file_close(attr->child_in);
-    }
-    if ((attr->child_out) && (attr->child_out != &no_file)) {
-        apr_file_close(attr->child_out);
-    }
-    if ((attr->child_err) && (attr->child_err != &no_file)) {
-        apr_file_close(attr->child_err);
+    if (!pipes_closed) {
+        if ((attr->child_in) && (attr->child_in != &no_file)) {
+            apr_file_close(attr->child_in);
+        }
+        if ((attr->child_out) && (attr->child_out != &no_file)) {
+            apr_file_close(attr->child_out);
+        }
+        if ((attr->child_err) && (attr->child_err != &no_file)) {
+            apr_file_close(attr->child_err);
+        }
     }
     CloseHandle(pi.hThread);
 
