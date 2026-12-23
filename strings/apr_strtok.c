@@ -92,7 +92,7 @@ APR_DECLARE(char *) apr_strqtok(char *str, const char *sep, char **last)
                 break;
             }
             else if (rewind) {
-                str[-rewind] = c;
+                *(str - rewind) = c;
             }
         }
         else {
@@ -106,13 +106,13 @@ APR_DECLARE(char *) apr_strqtok(char *str, const char *sep, char **last)
                     q = 0;
                 }
                 else if (rewind) {
-                    str[-rewind] = c;
+                    *(str - rewind) = c;
                 }
             }
             else {
                 s = 0;
                 if (rewind) {
-                    str[-rewind] = c;
+                    *(str - rewind) = c;
                 }
             }
         }
@@ -121,7 +121,7 @@ APR_DECLARE(char *) apr_strqtok(char *str, const char *sep, char **last)
     }
 
     if (rewind) {
-        str[-rewind] = '\0';
+        *(str - rewind) = '\0';
     }
 
     /* prepare for the next call (will terminate at '\0)
