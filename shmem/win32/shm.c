@@ -88,7 +88,7 @@ static int can_create_global_maps(void)
     }
 
     if (!ok) {
-        return 0;
+        return 1;
     }
 
     ok = LookupPrivilegeValue(NULL, SE_CREATE_GLOBAL_NAME, &priv_id);
