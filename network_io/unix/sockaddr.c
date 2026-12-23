@@ -30,7 +30,7 @@
 #include <net/if.h>
 #endif
 
-#if defined(HAVE_IF_INDEXTONAME) && defined(_MSC_VER)
+#if defined(HAVE_IF_INDEXTONAME) && defined(WIN32)
 #include "arch/win32/apr_arch_misc.h"
 #endif
 

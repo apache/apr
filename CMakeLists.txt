@@ -21,6 +21,15 @@ CMAKE_MINIMUM_REQUIRED(VERSION 3.12)
 
 PROJECT(APR C)
 
+# The same file names as with MSVC (libapr-1.dll, mod_test.dll...), not
+# GCC's lib prefixed ones
+IF(MINGW)
+  SET(CMAKE_SHARED_LIBRARY_PREFIX "")
+  SET(CMAKE_SHARED_MODULE_PREFIX "")
+  SET(CMAKE_STATIC_LIBRARY_PREFIX "")
+  SET(CMAKE_IMPORT_LIBRARY_PREFIX "")
+ENDIF()
+
 # Enable support for MSVC runtime library selection by abstraction
 # if supported by CMake.
 IF(POLICY CMP0091)
@@ -430,8 +439,12 @@ IF(APR_BUILD_TESTAPR)
   ENDIF()
 
   ADD_EXECUTABLE(testapp test/testapp.c)
-  TARGET_LINK_LIBRARIES(testapp ${whichapr} ${whichaprapp})
-  SET_TARGET_PROPERTIES(testapp PROPERTIES LINK_FLAGS /entry:wmainCRTStartup)
+  TARGET_LINK_LIBRARIES(testapp ${whichaprapp} ${whichapr})
+  IF(NOT MINGW)
+    SET_TARGET_PROPERTIES(testapp PROPERTIES LINK_FLAGS /entry:wmainCRTStartup)
+  ELSE()
+    SET_TARGET_PROPERTIES(testapp PROPERTIES LINK_FLAGS -municode)
+  ENDIF()
   ADD_TEST(NAME testapp COMMAND testapp)
 
   SET (APR_TEST_SOURCES
@@ -453,12 +466,14 @@ IF(APR_BUILD_TESTAPR)
 
   ADD_LIBRARY(mod_test MODULE test/mod_test.c)
   TARGET_LINK_LIBRARIES(mod_test ${whichapr})
-  SET_PROPERTY(TARGET mod_test APPEND PROPERTY LINK_FLAGS /export:print_hello)
-  # nasty work-around for difficulties adding more than one additional flag
-  # (they get joined in a bad way behind the scenes)
-  GET_PROPERTY(link_flags TARGET mod_test PROPERTY LINK_FLAGS)
-  SET(link_flags "${link_flags} /export:count_reps")
-  SET_TARGET_PROPERTIES(mod_test PROPERTIES LINK_FLAGS ${link_flags})
+  IF(NOT MINGW)
+    SET_PROPERTY(TARGET mod_test APPEND PROPERTY LINK_FLAGS /export:print_hello)
+    # nasty work-around for difficulties adding more than one additional flag
+    # (they get joined in a bad way behind the scenes)
+    GET_PROPERTY(link_flags TARGET mod_test PROPERTY LINK_FLAGS)
+    SET(link_flags "${link_flags} /export:count_reps")
+    SET_TARGET_PROPERTIES(mod_test PROPERTIES LINK_FLAGS ${link_flags})
+  ENDIF()
 
   # Build all the single-source executable files with no special build
   # requirements.
@@ -536,7 +551,7 @@ INSTALL(FILES "${CMAKE_CURRENT_BINARY_DIR}/${project_name_lower}-config-version.
         DESTINATION "lib/cmake/${project_name_lower}"
 )
 
-IF(INSTALL_PDB)
+IF(INSTALL_PDB AND NOT MINGW)
   INSTALL(FILES ${install_bin_pdb}
           DESTINATION ${APR_INSTALL_BIN_DIR}
           CONFIGURATIONS RelWithDebInfo Debug)

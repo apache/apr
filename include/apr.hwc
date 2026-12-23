@@ -75,7 +75,8 @@
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT @win32_winnt_str@
 #endif
-#ifndef NOUSER
+/* mingw-w64's IP Helper headers need winuser.h (through ole2.h) */
+#if !defined(NOUSER) && !defined(__MINGW32__)
 #define NOUSER
 #endif
 #ifndef NOMCX

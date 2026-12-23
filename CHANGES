@@ -1,6 +1,12 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) CMake: Allow to build with MinGW, using the same names as MSVC for the
+     libraries.  [Yann Ylavic]
+
+  *) apr_version.h: Fix APR_VERSION_STRING_CSV, which only some of the
+     preprocessors accepted.  [Guenter Knauf]
+
   *) apr_strings: Add apr_strqtok() to split a string into tokens that can
      be quoted with single or double quotes and have their characters
      escaped with a backslash.  [Graham Leggett]

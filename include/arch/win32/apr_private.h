@@ -49,7 +49,14 @@
 #include <accctrl.h>
 #else
 #define __wtypes_h__
+/* mingw-w64's wtypes.h includes windows.h and ole2.h before its guard */
+#ifndef COM_NO_WINDOWS_H
+#define COM_NO_WINDOWS_H
 #include <accctrl.h>
+#undef COM_NO_WINDOWS_H
+#else
+#include <accctrl.h>
+#endif
 #undef __wtypes_h__
 #endif
 #else

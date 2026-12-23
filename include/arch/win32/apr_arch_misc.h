@@ -47,8 +47,8 @@
 #include <tlhelp32.h>
 #endif
 
-#if defined(HAVE_IF_INDEXTONAME) && defined(_MSC_VER)
-#include <Iphlpapi.h>
+#if defined(HAVE_IF_NAMETOINDEX) || defined(HAVE_IF_INDEXTONAME)
+#include <iphlpapi.h>
 #endif
 
 struct apr_other_child_rec_t {
