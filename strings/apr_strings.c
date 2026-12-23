@@ -362,21 +362,23 @@ APR_DECLARE(char *) apr_itoa(apr_pool_t *p, int n)
     const int BUFFER_SIZE = sizeof(int) * 3 + 2;
     char *buf = apr_palloc(p, BUFFER_SIZE);
     char *start = buf + BUFFER_SIZE - 1;
+    unsigned int un;
     int negative;
     if (n < 0) {
-	negative = 1;
-	n = -n;
+        negative = 1;
+        un = 0U - (unsigned int)n;
     }
     else {
-	negative = 0;
+        negative = 0;
+        un = n;
     }
     *start = 0;
     do {
-	*--start = '0' + (n % 10);
-	n /= 10;
-    } while (n);
+        *--start = '0' + (un % 10);
+        un /= 10;
+    } while (un);
     if (negative) {
-	*--start = '-';
+        *--start = '-';
     }
     return start;
 }
@@ -387,20 +389,22 @@ APR_DECLARE(char *) apr_ltoa(apr_pool_t *p, long n)
     char *buf = apr_palloc(p, BUFFER_SIZE);
     char *start = buf + BUFFER_SIZE - 1;
     int negative;
+    unsigned long un;
     if (n < 0) {
-	negative = 1;
-	n = -n;
+        negative = 1;
+        un = 0UL - (unsigned long)n;
     }
     else {
-	negative = 0;
+        negative = 0;
+        un = n;
     }
     *start = 0;
     do {
-	*--start = (char)('0' + (n % 10));
-	n /= 10;
-    } while (n);
+        *--start = (char)('0' + (un % 10));
+        un /= 10;
+    } while (un);
     if (negative) {
-	*--start = '-';
+        *--start = '-';
     }
     return start;
 }
@@ -410,21 +414,23 @@ APR_DECLARE(char *) apr_off_t_toa(apr_pool_t *p, apr_off_t n)
     const int BUFFER_SIZE = sizeof(apr_off_t) * 3 + 2;
     char *buf = apr_palloc(p, BUFFER_SIZE);
     char *start = buf + BUFFER_SIZE - 1;
+    apr_uint64_t un;
     int negative;
     if (n < 0) {
-	negative = 1;
-	n = -n;
+        negative = 1;
+        un = APR_UINT64_C(0) - (apr_uint64_t)n;
     }
     else {
-	negative = 0;
+        negative = 0;
+        un = (apr_uint64_t)n;
     }
     *start = 0;
     do {
-	*--start = '0' + (char)(n % 10);
-	n /= 10;
-    } while (n);
+        *--start = '0' + (char)(un % 10);
+        un /= 10;
+    } while (un);
     if (negative) {
-	*--start = '-';
+        *--start = '-';
     }
     return start;
 }

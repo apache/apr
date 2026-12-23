@@ -442,6 +442,37 @@ static void pstrcat(abts_case *tc, void *data)
                    "abcdefghij12345");
 }
 
+/* The largest apr_off_t */
+#define OFF_T_MAX \
+    ((apr_off_t)((APR_UINT64_C(1) << (sizeof(apr_off_t) * 8 - 1)) - 1))
+
+static void string_itoa(abts_case *tc, void *data)
+{
+    const int ints[] = { 0, 1, -1, 10, -10, INT_MAX, INT_MIN, INT_MIN + 1 };
+    const long longs[] = { 0, 1, -1, 10, -10, INT_MAX, INT_MIN,
+#if LONG_MAX > INT_MAX
+                           (long)INT_MAX + 1, (long)INT_MIN - 1,
+#endif
+                           LONG_MAX, LONG_MIN, LONG_MIN + 1 };
+    const apr_off_t offs[] = { 0, 1, -1, 10, -10, INT_MAX, INT_MIN,
+                               (apr_off_t)INT_MAX + 1, (apr_off_t)INT_MIN - 1,
+                               OFF_T_MAX, -OFF_T_MAX, -OFF_T_MAX - 1 };
+    apr_size_t i;
+
+    for (i = 0; i < sizeof(ints) / sizeof(ints[0]); i++) {
+        ABTS_STR_EQUAL(tc, apr_psprintf(p, "%d", ints[i]),
+                       apr_itoa(p, ints[i]));
+    }
+    for (i = 0; i < sizeof(longs) / sizeof(longs[0]); i++) {
+        ABTS_STR_EQUAL(tc, apr_psprintf(p, "%ld", longs[i]),
+                       apr_ltoa(p, longs[i]));
+    }
+    for (i = 0; i < sizeof(offs) / sizeof(offs[0]); i++) {
+        ABTS_STR_EQUAL(tc, apr_psprintf(p, "%" APR_OFF_T_FMT, offs[i]),
+                       apr_off_t_toa(p, offs[i]));
+    }
+}
+
 abts_suite *teststr(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -462,6 +493,7 @@ abts_suite *teststr(abts_suite *suite)
     abts_run_test(suite, snprintf_overflow, NULL);
     abts_run_test(suite, skip_prefix, NULL);
     abts_run_test(suite, pstrcat, NULL);
+    abts_run_test(suite, string_itoa, NULL);
 
     return suite;
 }

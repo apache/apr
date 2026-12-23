@@ -1,6 +1,12 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.7.7
 
+  *) apr_isascii: On EBCDIC systems, use the isascii() of the OS.
+     [Greg Ames]
+
+  *) apr_itoa, apr_ltoa, apr_off_t_toa: Fix the conversion of the smallest
+     negative value, which overflowed.  PR 62555.  [Nick Kew, Yann Ylavic]
+
   *) apr_shm_create: Fix a handle leak on Windows.  [Ivan Zhakov]
 
   *) apr_app_initialize: On Windows, free the result of CommandLineToArgvW()
