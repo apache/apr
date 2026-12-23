@@ -21,6 +21,15 @@ cmake_minimum_required(VERSION 3.12)
 
 project(APR C)
 
+# The same file names as with MSVC (libapr-2.dll, mod_test.dll...), not
+# GCC's lib prefixed ones
+if(MINGW)
+  set(CMAKE_SHARED_LIBRARY_PREFIX "")
+  set(CMAKE_SHARED_MODULE_PREFIX "")
+  set(CMAKE_STATIC_LIBRARY_PREFIX "")
+  set(CMAKE_IMPORT_LIBRARY_PREFIX "")
+endif()
+
 include(CMakeDependentOption)
 
 # Enable support for MSVC runtime library selection by abstraction
@@ -117,7 +126,8 @@ endif()
 
 set(LDAP_LIBRARIES)
 if(APR_HAS_LDAP)
-  set(LDAP_LIBRARIES wldap32)
+  # MSVC links crypt32 and ncrypt through apr_ldap.c's #pragma comment
+  set(LDAP_LIBRARIES wldap32 crypt32 ncrypt)
 endif()
 
 # CMAKE_C_BYTE_ORDER needs CMake 3.20
@@ -572,7 +582,7 @@ IF(APR_HAS_LDAP)
   ADD_APR_MODULE(
     apr_ldap-2 "apr_ldap"
     "ldap/apr_ldap.c"
-    ${LDAP_LIBRARIES}
+    "${LDAP_LIBRARIES}"
   )
 ENDIF()
 
@@ -663,14 +673,17 @@ if(APR_BUILD_TESTAPR)
 
   add_executable(testapp test/testapp.c)
   target_link_libraries(testapp ${apr_libname} libaprapp-2)
-  set_target_properties(testapp PROPERTIES LINK_FLAGS /entry:wmainCRTStartup)
+  if(NOT MINGW)
+    set_target_properties(testapp PROPERTIES LINK_FLAGS /entry:wmainCRTStartup)
+  else()
+    set_target_properties(testapp PROPERTIES LINK_FLAGS -municode)
+  endif()
   add_test(NAME testapp COMMAND testapp)
 
   set (APR_TEST_SOURCES
     test/abts.c
     test/testlfsabi32.c
     test/testlfsabi64.c
-    test/testlfsabi_include.c
     test/testutil.c
     )
 
@@ -688,12 +701,14 @@ if(APR_BUILD_TESTAPR)
 
   add_library(mod_test MODULE test/mod_test.c)
   target_link_libraries(mod_test ${apr_libname})
-  set_property(TARGET mod_test APPEND PROPERTY LINK_FLAGS /export:print_hello)
-  # nasty work-around for difficulties adding more than one additional flag
-  # (they get joined in a bad way behind the scenes)
-  get_property(link_flags TARGET mod_test PROPERTY LINK_FLAGS)
-  set(link_flags "${link_flags} /export:count_reps")
-  set_target_properties(mod_test PROPERTIES LINK_FLAGS ${link_flags})
+  if(NOT MINGW)
+    set_property(TARGET mod_test APPEND PROPERTY LINK_FLAGS /export:print_hello)
+    # nasty work-around for difficulties adding more than one additional flag
+    # (they get joined in a bad way behind the scenes)
+    get_property(link_flags TARGET mod_test PROPERTY LINK_FLAGS)
+    set(link_flags "${link_flags} /export:count_reps")
+    set_target_properties(mod_test PROPERTIES LINK_FLAGS ${link_flags})
+  endif()
 
   # Build all the single-source executable files with no special build
   # requirements.
@@ -782,7 +797,7 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${project_name_lower}-config-version.
 install(TARGETS ${install_modules}
         DESTINATION ${APR_INSTALL_BIN_DIR})
 
-if(INSTALL_PDB)
+if(INSTALL_PDB AND NOT MINGW)
   install(FILES ${install_bin_pdb}
           DESTINATION ${APR_INSTALL_BIN_DIR}
           CONFIGURATIONS RelWithDebInfo Debug)
