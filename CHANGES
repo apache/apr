@@ -1,6 +1,10 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
+  *) apr_strings: Add apr_strqtok() to split a string into tokens that can
+     be quoted with single or double quotes and have their characters
+     escaped with a backslash.  [Graham Leggett]
+
   *) apr_escape: Add apr_escape_json() and apr_pescape_json() to escape a
      string for use in a JSON string.  Invalid UTF-8 sequences are replaced
      by U+FFFD, and the NULL value is written as null.
