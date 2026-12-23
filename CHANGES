@@ -1,6 +1,19 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.7.7
 
+  *) apr_thread_create: Fix a race on Windows where the new thread could
+     run before its apr_thread_t was set up, so that in this thread
+     apr_os_thread_current() returned another handle and
+     apr_thread_detach() failed.  [Ivan Zhakov]
+
+  *) apr_thread_once: Fix a problem on Windows where apr_thread_once()
+     could return before another thread completed the initialization.
+     [Ivan Zhakov]
+
+  *) apr_dso_load: On Windows, use SetThreadErrorMode() rather than the
+     process-wide SetErrorMode() (which is not thread-safe) when it is
+     available, i.e. on Windows 7 and later.  [Ivan Zhakov]
+
   *) Windows: Fix the build with mingw-w64 (GCC 14), which refused the
      pointer types of apr_app_initialize(), wmain() and the 32bit atomics.
      [Yann Ylavic]

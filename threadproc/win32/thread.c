@@ -72,11 +72,11 @@ APR_DECLARE(apr_status_t) apr_threadattr_guardsize_set(apr_threadattr_t *attr,
     return APR_ENOTIMPL;
 }
 
-static void *dummy_worker(void *opaque)
+static unsigned int APR_THREAD_FUNC dummy_worker(void *opaque)
 {
     apr_thread_t *thd = (apr_thread_t *)opaque;
     TlsSetValue(tls_apr_thread, thd->td);
-    return thd->func(thd, thd->data);
+    return (unsigned int)(apr_uintptr_t)thd->func(thd, thd->data);
 }
 
 APR_DECLARE(apr_status_t) apr_thread_create(apr_thread_t **new,
@@ -108,23 +108,26 @@ APR_DECLARE(apr_status_t) apr_thread_create(apr_thread_t **new,
 #ifndef _WIN32_WCE
     if ((handle = (HANDLE)_beginthreadex(NULL,
                         (DWORD) (attr ? attr->stacksize : 0),
-                        (unsigned int (APR_THREAD_FUNC *)(void *))dummy_worker,
-                        (*new), 0, &temp)) == 0) {
+                        dummy_worker,
+                        (*new), CREATE_SUSPENDED, &temp)) == 0) {
         return APR_FROM_OS_ERROR(_doserrno);
     }
 #else
    if ((handle = CreateThread(NULL,
                         attr && attr->stacksize > 0 ? attr->stacksize : 0,
-                        (unsigned int (APR_THREAD_FUNC *)(void *))dummy_worker,
-                        (*new), 0, &temp)) == 0) {
+                        (LPTHREAD_START_ROUTINE)dummy_worker,
+                        (*new), CREATE_SUSPENDED, &temp)) == 0) {
         return apr_get_os_error();
     }
 #endif
     if (attr && attr->detach) {
+        ResumeThread(handle);
         CloseHandle(handle);
     }
-    else
+    else {
         (*new)->td = handle;
+        ResumeThread(handle);
+    }
 
     return APR_SUCCESS;
 }
@@ -252,6 +255,11 @@ APR_DECLARE(apr_status_t) apr_os_thread_put(apr_thread_t **thd,
     return APR_SUCCESS;
 }
 
+/* apr_thread_once_t's value */
+#define ONCE_NONE    0
+#define ONCE_RUNNING 1
+#define ONCE_DONE    2
+
 APR_DECLARE(apr_status_t) apr_thread_once_init(apr_thread_once_t **control,
                                                apr_pool_t *p)
 {
@@ -262,8 +270,23 @@ APR_DECLARE(apr_status_t) apr_thread_once_init(apr_thread_once_t **control,
 APR_DECLARE(apr_status_t) apr_thread_once(apr_thread_once_t *control,
                                           void (*func)(void))
 {
-    if (!InterlockedExchange(&control->value, 1)) {
+    /* No INIT_ONCE, it needs Vista and deadlocks a func which calls this
+     * again for the same control.
+     */
+    LONG state = InterlockedCompareExchange(&control->value,
+                                            ONCE_RUNNING, ONCE_NONE);
+    if (state == ONCE_NONE) {
+        control->owner = GetCurrentThreadId();
         func();
+        InterlockedExchange(&control->value, ONCE_DONE);
+    }
+    else {
+        /* Wait for the thread running func to complete it, unless it's us */
+        while (state != ONCE_DONE && control->owner != GetCurrentThreadId()) {
+            Sleep(1);
+            state = InterlockedCompareExchange(&control->value,
+                                               ONCE_DONE, ONCE_DONE);
+        }
     }
     return APR_SUCCESS;
 }

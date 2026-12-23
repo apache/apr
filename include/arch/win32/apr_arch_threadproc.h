@@ -65,7 +65,8 @@ struct apr_procattr_t {
 };
 
 struct apr_thread_once_t {
-    long value;
+    volatile LONG value;
+    volatile DWORD owner;
 };
 
 extern apr_status_t apr_threadproc_init(apr_pool_t *pool);
