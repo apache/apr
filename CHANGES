@@ -1,6 +1,10 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.7.7
 
+  *) apr_stat: Significantly improve performance on Windows using the
+     GetFileInformationByName() API, available starting from Windows 11.
+     [Evgeny Kotkov]
+
   *) apr_thread_rwlock_t: On Windows 7 and later, use the native Slim
      Reader/Writer (SRW) locks, which are faster.  Build with
      APR_USE_SRWLOCK=0 (or the CMake option of the same name) to not use

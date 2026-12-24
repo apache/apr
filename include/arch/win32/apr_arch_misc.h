@@ -560,5 +560,12 @@ static APR_INLINE void apr_cancel_overlapped(HANDLE handle,
     CancelIo(handle);
 }
 
+APR_DECLARE_LATE_DLL_FUNC(DLL_WINBASEAPI, BOOL, WINAPI, GetFileInformationByName, 0, (
+                          PCWSTR FileName,
+                          /* FILE_INFO_BY_NAME_CLASS */ int FileInformationClass,
+                          PVOID FileInfoBuffer,
+                          ULONG FileInfoBufferSize),
+                          (FileName, FileInformationClass, FileInfoBuffer, FileInfoBufferSize));
+
 #endif  /* ! MISC_H */
 
