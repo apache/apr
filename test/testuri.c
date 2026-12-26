@@ -161,6 +161,23 @@ struct aup_test aup_tests[] =
         "http://example.com/"
     },
     {
+        "http://example.com:65535/",
+        0, "http", "example.com:65535", NULL, NULL, "example.com", "65535", "/", NULL, NULL, 65535
+    },
+    /* Port out of the valid 0-65535 range must be rejected, not truncated. */
+    {
+        "http://example.com:65536/",
+        APR_EGENERAL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0
+    },
+    {
+        "http://example.com:65616/",
+        APR_EGENERAL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0
+    },
+    {
+        "http://example.com:-65456/",
+        APR_EGENERAL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0
+    },
+    {
         "https://example.com:80/",
         0, "https", "example.com:80", NULL, NULL, "example.com", "80", "/", NULL, NULL, 80
     },
@@ -310,6 +327,19 @@ struct uph_test uph_tests[] =
     {
         "127.0.0.1:443",
         0, "127.0.0.1", "443", 443
+    },
+    {
+        "www.ibm.com:65535",
+        0, "www.ibm.com", "65535", 65535
+    },
+    /* Port out of the valid 0-65535 range must be rejected, not truncated. */
+    {
+        "www.ibm.com:65536",
+        APR_EGENERAL, NULL, NULL, 0
+    },
+    {
+        "www.ibm.com:-65456",
+        APR_EGENERAL, NULL, NULL, 0
     },
     {
         "127.0.0.1",

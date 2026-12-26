@@ -899,7 +899,7 @@ APR_DECLARE(apr_status_t) apr_uri_parse(apr_pool_t *p, const char *uri,
     const char *s1;
     const char *hostinfo;
     char *endstr;
-    int port;
+    long port;
     int v6_offset1 = 0, v6_offset2 = 0;
     int have_zone_id = 0;
 
@@ -1080,11 +1080,11 @@ deal_with_host:
         uptr->port_str = apr_pstrmemdup(p, s, uri - s);
         if (uri != s) {
             port = strtol(uptr->port_str, &endstr, 10);
-            uptr->port = port;
-            if (*endstr == '\0') {
+            if (*endstr == '\0' && port >= 0 && port <= 65535) {
+                uptr->port = (apr_port_t)port;
                 goto deal_with_path;
             }
-            /* Invalid characters after ':' found */
+            /* Invalid characters after ':', or port out of range, found */
             return APR_EGENERAL;
         }
         uptr->port = apr_uri_port_of_scheme(uptr->scheme);
@@ -1117,6 +1117,7 @@ APR_DECLARE(apr_status_t) apr_uri_parse_hostinfo(apr_pool_t *p,
     const char *s;
     char *endstr;
     const char *rsb;
+    long port;
     int v6_offset1 = 0;
     int have_zone_id = 0;
     apr_status_t err;
@@ -1164,11 +1165,12 @@ APR_DECLARE(apr_status_t) apr_uri_parse_hostinfo(apr_pool_t *p,
     ++s;
     uptr->port_str = apr_pstrdup(p, s);
     if (*s != '\0') {
-        uptr->port = (unsigned short) strtol(uptr->port_str, &endstr, 10);
-        if (*endstr == '\0') {
+        port = strtol(uptr->port_str, &endstr, 10);
+        if (*endstr == '\0' && port >= 0 && port <= 65535) {
+            uptr->port = (apr_port_t)port;
             return APR_SUCCESS;
         }
-        /* Invalid characters after ':' found */
+        /* Invalid characters after ':', or port out of range, found */
     }
     return APR_EGENERAL;
 }
