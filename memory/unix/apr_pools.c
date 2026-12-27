@@ -211,6 +211,15 @@ void allocator_unlock(apr_allocator_t *allocator)
  * the unlocked reads, and every write, are atomic.  Relaxed ordering is
  * enough, since the lock orders everything the hint is used for.
  *
+ * The unlocked read of free[0] may give a pointer to a node that
+ * another thread has since taken and given back to the system.  C11
+ * makes such a pointer's value indeterminate (6.2.4p2), which may be a
+ * trap representation (3.19.2), so strictly even comparing it with NULL
+ * is undefined.  In practice it is fine: the value is only compared with
+ * NULL, never dereferenced, and on the platforms APR builds for a
+ * pointer's value is just its bits, so the comparison cannot fault.  The
+ * list is read again under the lock before any node in it is used.
+ *
  * Where the compiler has no lock-free pointer-sized atomics, the lock is
  * taken before the hint is read instead (ALLOCATOR_HINT_ATOMIC is 0).
  *
