@@ -281,7 +281,7 @@ static apr_status_t ms_find_conn(apr_memcache_server_t *ms, apr_memcache_conn_t 
     atreadeof = 0;
     if (*conn) {
         rv = apr_socket_atreadeof((*conn)->sock, &atreadeof);
-        if ((rv != APR_SUCCESS) || !atreadeof) {
+        if (rv != APR_SUCCESS || atreadeof) {
             ms->conn = NULL;
             apr_pool_destroy((*conn)->p);
             rv = mc_conn_construct((void**)conn, ms, ms->p);
@@ -315,6 +315,8 @@ static apr_status_t ms_bad_conn(apr_memcache_server_t *ms, apr_memcache_conn_t *
 #if APR_HAS_THREADS
     return apr_reslist_invalidate(ms->conns, conn);
 #else
+    ms->conn = NULL;
+    apr_pool_destroy(conn->p);
     return APR_SUCCESS;
 #endif
 }
@@ -1220,6 +1222,11 @@ apr_status_t mc_version_ping(apr_memcache_server_t *ms)
     }
 
     rv = get_server_line(conn);
+    if (rv != APR_SUCCESS) {
+        ms_bad_conn(ms, conn);
+        return rv;
+    }
+
     ms_release_conn(ms, conn);
     return rv;
 }
