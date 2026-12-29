@@ -134,6 +134,7 @@ APR_DECLARE(apr_status_t) apr_crypto_prng_init(apr_pool_t *pool, apr_crypto_t *c
         apr_crypto_cipher_e cipher, apr_size_t bufsize, const unsigned char seed[], int flags)
 {
     apr_status_t rv;
+    int global_flags = flags;
 
     if (cprng_global) {
         return APR_EREINIT;
@@ -169,16 +170,19 @@ APR_DECLARE(apr_status_t) apr_crypto_prng_init(apr_pool_t *pool, apr_crypto_t *c
     }
 
     /* Global CPRNG is locked (and obviously not per-thread) */
-    flags = (flags | APR_CRYPTO_PRNG_LOCKED) & ~APR_CRYPTO_PRNG_PER_THREAD;
+    global_flags = (flags | APR_CRYPTO_PRNG_LOCKED)
+                   & ~APR_CRYPTO_PRNG_PER_THREAD;
 #endif
 
-    rv = apr_crypto_prng_create(&cprng_global, crypto, cipher, bufsize, flags,
-                                seed, pool);
+    rv = apr_crypto_prng_create(&cprng_global, crypto, cipher, bufsize,
+                                global_flags, seed, pool);
     if (rv != APR_SUCCESS) {
+#if APR_HAS_THREADS
         if (flags & APR_CRYPTO_PRNG_PER_THREAD) {
             apr_threadkey_private_delete(cprng_thread_key);
             cprng_thread_key = NULL;
         }
+#endif
         return rv;
     }
 
