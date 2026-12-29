@@ -306,6 +306,23 @@ APR_DECLARE(apr_status_t) apr_thread_data_set(void *data, const char *key,
     return apr_pool_userdata_set(data, key, cleanup, thread->pool);
 }
 
+/* The status for a failed HRESULT of Set/GetThreadDescription(), which
+ * don't set the last error
+ */
+static apr_status_t hresult_to_status(HRESULT hr)
+{
+    /* They wrap an NTSTATUS usually, whose code is not a Win32 error */
+    if (hr & FACILITY_NT_BIT) {
+        if (APR_HAVE_LATE_DLL_FUNC(RtlNtStatusToDosError)) {
+            return APR_FROM_OS_ERROR(apr_winapi_RtlNtStatusToDosError(hr & ~FACILITY_NT_BIT));
+        }
+    }
+    else if (HRESULT_FACILITY(hr) == FACILITY_WIN32) {
+        return APR_FROM_OS_ERROR(HRESULT_CODE(hr));
+    }
+    return APR_EGENERAL;
+}
+
 APR_DECLARE(apr_status_t) apr_thread_name_set(const char *name,
                                               apr_thread_t *thread,
                                               apr_pool_t *pool)
@@ -315,6 +332,7 @@ APR_DECLARE(apr_status_t) apr_thread_name_set(const char *name,
     apr_size_t name_len;
     apr_status_t rv;
     HANDLE thread_handle;
+    HRESULT hr;
 
     if (!APR_HAVE_LATE_DLL_FUNC(SetThreadDescription)) {
 	    return APR_ENOTIMPL;
@@ -335,8 +353,9 @@ APR_DECLARE(apr_status_t) apr_thread_name_set(const char *name,
         return rv;
     }
 
-    if (!apr_winapi_SetThreadDescription(thread_handle, wname)) {
-        return apr_get_os_error();
+    hr = apr_winapi_SetThreadDescription(thread_handle, wname);
+    if (FAILED(hr)) {
+        return hresult_to_status(hr);
     }
 
     return APR_SUCCESS;
@@ -351,6 +370,7 @@ APR_DECLARE(apr_status_t) apr_thread_name_get(char **name,
     apr_size_t name_len;
     apr_status_t rv;
     HANDLE thread_handle;
+    HRESULT hr;
 
     if (!APR_HAVE_LATE_DLL_FUNC(GetThreadDescription)) {
 	    return APR_ENOTIMPL;
@@ -363,8 +383,9 @@ APR_DECLARE(apr_status_t) apr_thread_name_get(char **name,
         thread_handle = GetCurrentThread();
     }
 
-    if (!apr_winapi_GetThreadDescription(thread_handle, &wname)) {
-        return apr_get_os_error();
+    hr = apr_winapi_GetThreadDescription(thread_handle, &wname);
+    if (FAILED(hr)) {
+        return hresult_to_status(hr);
     }
 
     wname_len = wcslen(wname) + 1;
