@@ -161,6 +161,49 @@ struct aup_test aup_tests[] =
         "http://example.com/"
     },
     {
+        "http://example.com:65535/",
+        0, "http", "example.com:65535", NULL, NULL, "example.com", "65535", "/", NULL, NULL, 65535
+    },
+    /* Port out of the valid 0-65535 range must be rejected, not truncated. */
+    {
+        "http://example.com:65536/",
+        APR_EGENERAL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0
+    },
+    {
+        "http://example.com:65616/",
+        APR_EGENERAL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0
+    },
+    {
+        "http://example.com:-65456/",
+        APR_EGENERAL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0
+    },
+    /* A port is made of digits only, leading zeros accepted. */
+    {
+        "http://example.com:+80/",
+        APR_EGENERAL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0
+    },
+    {
+        "http://example.com: 80/",
+        APR_EGENERAL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0
+    },
+    {
+        "http://example.com:-0/",
+        APR_EGENERAL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0
+    },
+    {
+        "http://example.com:18446744073709551696/",
+        APR_EGENERAL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0
+    },
+    {
+        "http://example.com:080/",
+        0, "http", "example.com:080", NULL, NULL, "example.com", "080", "/", NULL, NULL, 80,
+        "http://example.com/"
+    },
+    {
+        "http://example.com:08080/",
+        0, "http", "example.com:08080", NULL, NULL, "example.com", "08080", "/", NULL, NULL, 8080
+    },
+    {
         "https://example.com:80/",
         0, "https", "example.com:80", NULL, NULL, "example.com", "80", "/", NULL, NULL, 80
     },
@@ -310,6 +353,40 @@ struct uph_test uph_tests[] =
     {
         "127.0.0.1:443",
         0, "127.0.0.1", "443", 443
+    },
+    {
+        "www.ibm.com:65535",
+        0, "www.ibm.com", "65535", 65535
+    },
+    /* Port out of the valid 0-65535 range must be rejected, not truncated. */
+    {
+        "www.ibm.com:65536",
+        APR_EGENERAL, NULL, NULL, 0
+    },
+    {
+        "www.ibm.com:-65456",
+        APR_EGENERAL, NULL, NULL, 0
+    },
+    /* A port is made of digits only, leading zeros accepted. */
+    {
+        "www.ibm.com:+80",
+        APR_EGENERAL, NULL, NULL, 0
+    },
+    {
+        "www.ibm.com: 80",
+        APR_EGENERAL, NULL, NULL, 0
+    },
+    {
+        "www.ibm.com:-0",
+        APR_EGENERAL, NULL, NULL, 0
+    },
+    {
+        "www.ibm.com:18446744073709551696",
+        APR_EGENERAL, NULL, NULL, 0
+    },
+    {
+        "www.ibm.com:080",
+        0, "www.ibm.com", "080", 80
     },
     {
         "127.0.0.1",
