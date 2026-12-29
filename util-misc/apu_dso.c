@@ -122,6 +122,9 @@ apr_status_t apu_dso_init(apr_pool_t *pool)
     return ret;
 }
 
+/* Size of the buffer for apr_dso_error() */
+#define ERROR_SIZE 1024
+
 struct dso_entry {
     apr_dso_handle_t *handle;
     apr_dso_handle_sym_t *sym;
@@ -137,6 +140,7 @@ apr_status_t apu_dso_load(apr_dso_handle_t **dlhandleptr,
     apr_dso_handle_t *dlhandle = NULL;
     char *pathlist;
     char path[APR_PATH_MAX + 1];
+    char errbuf[ERROR_SIZE];
     apr_array_header_t *paths;
     apr_pool_t *global;
     apr_status_t rv = APR_EDSOOPEN;
@@ -222,7 +226,8 @@ apr_status_t apu_dso_load(apr_dso_handle_t **dlhandleptr,
 
     if (rv != APR_SUCCESS) { /* APR_ESYMNOTFOUND */
         if (err) {
-            err->msg = apr_pstrdup(pool, apr_dso_error(dlhandle, NULL, 0));
+            err->msg = apr_pstrdup(pool, apr_dso_error(dlhandle, errbuf,
+                                                       sizeof(errbuf)));
             err->reason = apr_pstrdup(pool, module);
         }
         return rv;
@@ -231,7 +236,8 @@ apr_status_t apu_dso_load(apr_dso_handle_t **dlhandleptr,
     rv = apr_dso_sym(dsoptr, dlhandle, modsym);
     if (rv != APR_SUCCESS) { /* APR_ESYMNOTFOUND */
         if (err) {
-            err->msg = apr_pstrdup(pool, apr_dso_error(dlhandle, NULL, 0));
+            err->msg = apr_pstrdup(pool, apr_dso_error(dlhandle, errbuf,
+                                                       sizeof(errbuf)));
             err->reason = apr_pstrdup(pool, module);
         }
         apr_dso_unload(dlhandle);
