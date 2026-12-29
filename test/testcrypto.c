@@ -2800,6 +2800,209 @@ static void test_crypto_thread_random(abts_case *tc, void *data)
 #endif /* APR_HAS_THREADS */
 #endif /* APU_HAVE_CRYPTO_PRNG */
 
+#if APU_HAVE_OPENSSL
+typedef struct {
+    const unsigned char *buf[5];
+    apr_size_t len[5];
+    int count;
+    int not_wiped;
+} wiped_t;
+
+static void wiped_add(wiped_t *wiped, const unsigned char *buf, apr_size_t len)
+{
+    wiped->buf[wiped->count] = buf;
+    wiped->len[wiped->count] = len;
+    wiped->count++;
+}
+
+static apr_status_t wiped_check(void *data)
+{
+    wiped_t *wiped = data;
+    apr_size_t j;
+    int i;
+
+    for (i = 0; i < wiped->count; ++i) {
+        for (j = 0; j < wiped->len[i]; ++j) {
+            if (wiped->buf[i][j]) {
+                wiped->not_wiped |= 1 << i;
+            }
+        }
+    }
+
+    return APR_SUCCESS;
+}
+
+/**
+ * The buffers allocated by the driver are wiped with their pool.
+ */
+static void test_crypto_wipe_openssl(abts_case *tc, void *data)
+{
+    const apr_crypto_driver_t *driver;
+    const apr_crypto_t *f;
+    const apr_crypto_key_t *key;
+    apr_crypto_block_t *block = NULL, *dblock = NULL;
+    apr_crypto_digest_rec_t *rec, *verify;
+    const unsigned char *in = (const unsigned char *)ALIGNED_STRING;
+    apr_size_t inlen = sizeof(ALIGNED_STRING);
+    const unsigned char *iv = NULL;
+    unsigned char *cipher = NULL, *plain = NULL;
+    apr_size_t cipherlen, plainlen, len, bs;
+    wiped_t *wiped = apr_pcalloc(p, sizeof(*wiped));
+    apr_pool_t *pool;
+    apr_status_t rv;
+
+    apr_pool_create(&pool, p);
+
+    driver = get_openssl_driver(tc, pool);
+    f = make(tc, pool, driver);
+    if (!f) {
+        return;
+    }
+
+    /* Cleanups run in reverse order, so this one runs after the wiping */
+    apr_pool_cleanup_register(pool, wiped, wiped_check, apr_pool_cleanup_null);
+
+    key = keysecret(tc, pool, driver, f, APR_KEY_AES_256, APR_MODE_CBC, 1, 32,
+                    "wipe");
+    if (!key) {
+        return;
+    }
+
+    rv = apr_crypto_block_encrypt_init(&block, &iv, key, &bs, pool);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_crypto_block_encrypt(&cipher, &cipherlen, in, inlen, block);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_crypto_block_encrypt_finish(cipher + cipherlen, &len, block);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    cipherlen += len;
+    wiped_add(wiped, cipher, cipherlen);
+
+    rv = apr_crypto_block_decrypt_init(&dblock, &bs, iv, key, pool);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_crypto_block_decrypt(&plain, &plainlen, cipher, cipherlen,
+                                  dblock);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    rv = apr_crypto_block_decrypt_finish(plain + plainlen, &len, dblock);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    ABTS_STR_EQUAL(tc, ALIGNED_STRING, (char *)plain);
+    wiped_add(wiped, plain, plainlen + len);
+
+    key = keyhash(tc, pool, driver, f, APR_CRYPTO_DIGEST_SHA256, "wipe");
+    if (!key) {
+        return;
+    }
+    rec = apr_crypto_digest_rec_make(APR_CRYPTO_DTYPE_HASH, pool);
+    rv = apr_crypto_digest(key, rec, in, inlen, pool);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    wiped_add(wiped, rec->d.hash.s, rec->d.hash.slen);
+
+    key = keyhmac(tc, pool, driver, f, APR_CRYPTO_DIGEST_SHA256,
+                  APR_KEY_AES_256, APR_MODE_CBC, 0, 32, "wipe");
+    if (!key) {
+        return;
+    }
+    rec = apr_crypto_digest_rec_make(APR_CRYPTO_DTYPE_SIGN, pool);
+    rv = apr_crypto_digest(key, rec, in, inlen, pool);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    wiped_add(wiped, rec->d.sign.s, rec->d.sign.slen);
+
+    verify = apr_crypto_digest_rec_make(APR_CRYPTO_DTYPE_VERIFY, pool);
+    verify->d.verify.v = apr_pmemdup(p, rec->d.sign.s, rec->d.sign.slen);
+    verify->d.verify.vlen = rec->d.sign.slen;
+    rv = apr_crypto_digest(key, verify, in, inlen, pool);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    wiped_add(wiped, verify->d.verify.s, verify->d.verify.slen);
+
+    apr_pool_destroy(pool);
+
+    /* One bit for each buffer which still holds something */
+    ABTS_INT_EQUAL(tc, 5, wiped->count);
+    ABTS_INT_EQUAL(tc, 0, wiped->not_wiped);
+}
+
+/**
+ * CMAC with AES-128, two of the examples of RFC 4493.
+ */
+static void test_crypto_cmac_openssl(abts_case *tc, void *data)
+{
+    static const unsigned char secret[16] = {
+        0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6,
+        0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f, 0x3c
+    };
+    static const unsigned char msg[40] = {
+        0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f, 0x96,
+        0xe9, 0x3d, 0x7e, 0x11, 0x73, 0x93, 0x17, 0x2a,
+        0xae, 0x2d, 0x8a, 0x57, 0x1e, 0x03, 0xac, 0x9c,
+        0x9e, 0xb7, 0x6f, 0xac, 0x45, 0xaf, 0x8e, 0x51,
+        0x30, 0xc8, 0x1c, 0x46, 0xa3, 0x5c, 0xe4, 0x11
+    };
+    static const struct {
+        apr_size_t len;
+        unsigned char mac[16];
+    } examples[] = {
+        { 16, { 0x07, 0x0a, 0x16, 0xb4, 0x6b, 0x4d, 0x41, 0x44,
+                0xf7, 0x9b, 0xdd, 0x9d, 0xd0, 0x4a, 0x28, 0x7c } },
+        { 40, { 0xdf, 0xa6, 0x67, 0x47, 0xde, 0x9a, 0xe6, 0x30,
+                0x30, 0xca, 0x32, 0x61, 0x14, 0x97, 0xc8, 0x27 } }
+    };
+    const apr_crypto_driver_t *driver;
+    const apr_crypto_t *f;
+    apr_crypto_key_t *key = NULL;
+    apr_crypto_key_rec_t *krec;
+    apr_crypto_digest_rec_t *rec;
+    apr_pool_t *pool;
+    apr_status_t rv;
+    int i;
+
+    apr_pool_create(&pool, p);
+
+    driver = get_openssl_driver(tc, pool);
+    f = make(tc, pool, driver);
+    if (!f) {
+        return;
+    }
+
+    krec = apr_crypto_key_rec_make(APR_CRYPTO_KTYPE_CMAC, pool);
+    krec->type = APR_KEY_AES_128;
+    krec->mode = APR_MODE_CBC;
+    /* CMAC has no digest, but a valid one is required */
+    krec->k.cmac.digest = APR_CRYPTO_DIGEST_SHA256;
+    krec->k.cmac.secret = secret;
+    krec->k.cmac.secretLen = sizeof(secret);
+
+    rv = apr_crypto_key(&key, krec, f, pool);
+    if (APR_ENOTIMPL == rv) {
+        ABTS_NOT_IMPL(tc, "CMAC is not implemented");
+        apr_pool_destroy(pool);
+        return;
+    }
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    if (rv != APR_SUCCESS) {
+        return;
+    }
+
+    for (i = 0; i < sizeof(examples) / sizeof(examples[0]); i++) {
+        rec = apr_crypto_digest_rec_make(APR_CRYPTO_DTYPE_SIGN, pool);
+        rv = apr_crypto_digest(key, rec, msg, examples[i].len, pool);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+        if (rv != APR_SUCCESS) {
+            return;
+        }
+        ABTS_SIZE_EQUAL(tc, sizeof(examples[i].mac), rec->d.sign.slen);
+        ABTS_TRUE(tc, !memcmp(examples[i].mac, rec->d.sign.s,
+                              sizeof(examples[i].mac)));
+
+        rec = apr_crypto_digest_rec_make(APR_CRYPTO_DTYPE_VERIFY, pool);
+        rec->d.verify.v = examples[i].mac;
+        rec->d.verify.vlen = sizeof(examples[i].mac);
+        rv = apr_crypto_digest(key, rec, msg, examples[i].len, pool);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+    }
+
+    apr_pool_destroy(pool);
+}
+#endif /* APU_HAVE_OPENSSL */
+
 abts_suite *testcrypto(abts_suite *suite)
 {
     suite = ADD_SUITE(suite);
@@ -2822,6 +3025,10 @@ abts_suite *testcrypto(abts_suite *suite)
     abts_run_test(suite, test_crypto_get_block_key_types_openssl, NULL);
     /* test block key modes openssl */
     abts_run_test(suite, test_crypto_get_block_key_modes_openssl, NULL);
+    /* test that the buffers are wiped - openssl */
+    abts_run_test(suite, test_crypto_wipe_openssl, NULL);
+    /* test CMAC against known answers - openssl */
+    abts_run_test(suite, test_crypto_cmac_openssl, NULL);
 
 #endif
 #if APU_HAVE_NSS
