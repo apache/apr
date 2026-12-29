@@ -77,8 +77,13 @@ APR_DECLARE(apr_status_t) apr_dbd_mutex_unlock(void) {
 
 static apr_status_t apr_dbd_term(void *ptr)
 {
-    /* set drivers to NULL so init can work again */
+    /* reset the statics so init can work again */
     drivers = NULL;
+#if APR_HAS_THREADS
+    mutex = NULL;
+#endif
+    apr_atomic_set32(&in_init, 1);
+    apr_atomic_set32(&initialised, 0);
 
     /* Everything else we need is handled by cleanups registered
      * when we created mutexes and loaded DSOs

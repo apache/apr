@@ -69,8 +69,10 @@ static apr_uint32_t initialised = 0, in_init = 1;
 
 static apr_status_t dbm_term(void *ptr)
 {
-    /* set drivers to NULL so init can work again */
+    /* reset the statics so init can work again */
     drivers = NULL;
+    apr_atomic_set32(&in_init, 1);
+    apr_atomic_set32(&initialised, 0);
 
     /* Everything else we need is handled by cleanups registered
      * when we created mutexes and loaded DSOs

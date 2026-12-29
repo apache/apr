@@ -227,11 +227,36 @@ static void test_dbd_sqlite3(abts_case *tc, void *data)
 }
 #endif
 
+static void test_dbd_reinit(abts_case *tc, void *data)
+{
+    const apr_dbd_driver_t *driver = NULL;
+    apr_pool_t *pool;
+    apr_status_t rv;
+    int i;
+
+    /* Initialize and terminate, with a root pool of its own, twice. This
+     * has to run before anything else initializes the DBD layer.
+     */
+    for (i = 0; i < 2; ++i) {
+        rv = apr_pool_create_unmanaged_ex(&pool, NULL, NULL);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+        rv = apr_dbd_init(pool);
+        ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+        rv = apr_dbd_get_driver(pool, "nosuchdriver", &driver);
+        ABTS_ASSERT(tc, "driver found", rv != APR_SUCCESS);
+
+        apr_pool_destroy(pool);
+    }
+}
+
 abts_suite *testdbd(abts_suite *suite)
 {
     suite = ADD_SUITE(suite);
 
 
+    abts_run_test(suite, test_dbd_reinit, NULL);
     abts_run_test(suite, test_dbd_init, NULL);
 
 #if APU_HAVE_SQLITE2
