@@ -1074,6 +1074,10 @@ deal_with_host:
 
             /* Port */
             if (*++s != ':') {
+                if (s != uri) {
+                    /* Neither a port nor the end after ']' */
+                    return APR_EGENERAL;
+                }
                 s = NULL; /* no port */
             }
         }

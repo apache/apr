@@ -1,6 +1,9 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 2.0.0
 
+  *) apr_uri_parse: Reject anything but a port after the "]" of a literal
+     IPv6 address.  [Yann Ylavic]
+
   *) apr_uri_parse, apr_uri_parse_hostinfo: Reject a port with anything but
      digits, or above 65535.  PR 69436.  [Arturo Bernal, Yann Ylavic]
 

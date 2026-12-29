@@ -156,6 +156,44 @@ struct aup_test aup_tests[] =
         0, "http", "[::1]:8080", NULL, NULL, "::1", "8080", "/", NULL, NULL, 8080
     },
     {
+        "http://[::1]",
+        0, "http", "[::1]", NULL, NULL, "::1", NULL, NULL, NULL, NULL, 80
+    },
+    {
+        "http://[::1]?q=1",
+        0, "http", "[::1]", NULL, NULL, "::1", NULL, NULL, "q=1", NULL, 80
+    },
+    {
+        "http://[::1]#frag",
+        0, "http", "[::1]", NULL, NULL, "::1", NULL, NULL, NULL, "frag", 80
+    },
+    {
+        "http://user:pw@[::1]:80/",
+        0, "http", "user:pw@[::1]:80", "user", "pw", "::1", "80", "/", NULL, NULL, 80,
+        "http://user:pw@[::1]/"
+    },
+    /* Only a port can follow the ']' of an IPv6 address. */
+    {
+        "http://[::1]8080/",
+        APR_EGENERAL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0
+    },
+    {
+        "http://[::1]example.com/",
+        APR_EGENERAL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0
+    },
+    {
+        "http://[::1]example.com:80/",
+        APR_EGENERAL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0
+    },
+    {
+        "http://[::1]]/",
+        APR_EGENERAL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0
+    },
+    {
+        "http://user@[::1]8080/",
+        APR_EGENERAL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0
+    },
+    {
         "http://example.com:0/",
         0, "http", "example.com:0", NULL, NULL, "example.com", "0", "/", NULL, NULL, 0,
         "http://example.com/"
@@ -390,6 +428,10 @@ struct uph_test uph_tests[] =
     },
     {
         "127.0.0.1",
+        APR_EGENERAL, NULL, NULL, 0
+    },
+    {
+        "[::1]8080",
         APR_EGENERAL, NULL, NULL, 0
     },
     {
