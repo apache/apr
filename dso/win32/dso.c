@@ -109,7 +109,7 @@ APR_DECLARE(apr_status_t) apr_dso_sym(apr_dso_handle_sym_t *ressym,
 {
     *ressym = (apr_dso_handle_sym_t)GetProcAddress(handle->handle, symname);
     if (!*ressym) {
-        return apr_get_os_error();
+        return (handle->load_error = apr_get_os_error());
     }
     return APR_SUCCESS;
 }
