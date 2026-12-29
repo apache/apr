@@ -581,6 +581,11 @@ static apr_status_t do_parse(apr_xml_parser *parser,
     apr_status_t status;
     apr_pool_t *iterpool = parser->xp->iterpool;
 
+    if (parser->xp->xml_reader == NULL) {
+        parser->error = APR_XML_ERROR_PARSE_DONE;
+        return APR_EGENERAL;
+    }
+
     parser->xp->input_stream->data = data;
     parser->xp->input_stream->remaining = len;
     parser->xp->input_stream->is_final = is_final;
