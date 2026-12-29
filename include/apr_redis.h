@@ -95,6 +95,10 @@ struct apr_redis_server_t
         int patch;
         char *number;
     } version;
+#if APR_HAS_THREADS
+    /** Resource list parameters */
+    apr_uint32_t max;
+#endif
 };
 
 typedef struct apr_redis_t apr_redis_t;
