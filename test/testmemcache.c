@@ -243,10 +243,14 @@ static void test_memcache_create(abts_case * tc, void *data)
     apr_port_t port;
 
     port = PORT + i;
+    /* Without threads the server is connected at once, and nothing listens
+     * on this port: create it on the running server's port and set it after
+     */
     rv =
-      apr_memcache_server_create(pool, HOST, PORT + i, 0, 1, 1,
-                                 apr_time_from_sec(60), &server);
+      apr_memcache_server_create(pool, HOST, APR_HAS_THREADS ? port : PORT,
+                                 0, 1, 1, apr_time_from_sec(60), &server);
     ABTS_ASSERT(tc, "server create failed", rv == APR_SUCCESS);
+    server->port = port;
 
     rv = apr_memcache_add_server(memcache, server);
     ABTS_ASSERT(tc, "server add failed", rv == APR_SUCCESS);
@@ -327,9 +331,13 @@ static void test_memcache_user_funcs(abts_case * tc, void *data)
   for(i = 1; i <= 10; i++) {
     apr_memcache_server_t *ms;
 
-    rv = apr_memcache_server_create(pool, HOST, i, 0, 1, 1,
-                                    apr_time_from_sec(60), &ms);
+    /* Without threads the server is connected at once, and nothing listens
+     * on this port: create it on the running server's port and set it after
+     */
+    rv = apr_memcache_server_create(pool, HOST, APR_HAS_THREADS ? i : PORT,
+                                    0, 1, 1, apr_time_from_sec(60), &ms);
     ABTS_ASSERT(tc, "server create failed", rv == APR_SUCCESS);
+    ms->port = i;
 
     rv = apr_memcache_add_server(memcache, ms);
     ABTS_ASSERT(tc, "server add failed", rv == APR_SUCCESS);
