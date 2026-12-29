@@ -194,7 +194,7 @@ AC_SUBST(apu_has_libxml2)
 
 if test ${apu_has_libxml2} = "1" ; then
   APR_ADDTO(APRUTIL_CPPFLAGS, [$xml2_CPPFLAGS])
-  APR_ADDTO(APRUTIL_PRIV_INCLUDES, [$xml2_CPPFLAGS])
+  APR_ADDTO(INCLUDES, [$xml2_CPPFLAGS])
   APR_ADDTO(APRUTIL_LIBS, [$xml2_LIBS])
 fi
 

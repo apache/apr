@@ -18,6 +18,7 @@
 
 #if APU_USE_LIBXML2
 #include "apr_xml.h"
+#include "apr_strings.h"
 
 #include <libxml/parser.h>
 #include <libxml/xmlerror.h>
@@ -31,6 +32,11 @@ static apr_status_t cleanup_parser(void *ctx)
 {
     apr_xml_parser *parser = ctx;
 
+    /* Left by libxml2 when the parsing of a document with entities fails */
+    if (parser->xp && parser->xp->myDoc) {
+        xmlFreeDoc(parser->xp->myDoc);
+        parser->xp->myDoc = NULL;
+    }
     xmlFreeParserCtxt(parser->xp);
     parser->xp = NULL;
 
@@ -39,10 +45,19 @@ static apr_status_t cleanup_parser(void *ctx)
 static int libxml2_parse(apr_xml_parser* parser, const char* data,
                          apr_size_t sz, int final)
 {
+    if (parser->xp == NULL) {
+        parser->error = APR_XML_ERROR_PARSE_DONE;
+        return APR_EGENERAL;
+    }
     parser->xp_err = xmlParseChunk(parser->xp, data, sz, final);
     if (parser->xp_err != 0 && !parser->error) {
         const xmlError *errptr = xmlCtxtGetLastError(parser->xp);
-        parser->xp_msg = errptr ? errptr->message : "";
+        /* The message is freed with the context, which may be gone when
+         * apr_xml_parser_geterror() is called
+         */
+        parser->xp_msg = (errptr && errptr->message)
+                         ? apr_pstrdup(parser->p, errptr->message)
+                         : "";
         /* this misnomer is used as a test for (any) parser error. */
         parser->error = APR_XML_ERROR_EXPAT;
     }

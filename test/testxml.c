@@ -355,6 +355,43 @@ static void test_xml_parser_geterror(abts_case *tc, void *data)
 #endif
 }
 
+static void test_xml_parser_entity_error(abts_case *tc, void *data)
+{
+    char errbuf[256];
+
+    /* Malformed, after an entity declaration */
+    get_xml_error(tc, errbuf, sizeof(errbuf),
+                  "<!DOCTYPE a [<!ENTITY e 'x'>]><a>&e;</b>");
+    ABTS_TRUE(tc, errbuf[0] != '\0');
+}
+
+static void test_xml_parser_done_twice(abts_case *tc, void *data)
+{
+    apr_xml_parser *parser;
+    apr_xml_doc *doc;
+    apr_status_t rv;
+    char errbuf[256];
+    apr_pool_t *pool;
+
+    apr_pool_create(&pool, p);
+
+    parser = apr_xml_parser_create(pool);
+
+    rv = apr_xml_parser_feed(parser, "<a/>", 4);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    rv = apr_xml_parser_done(parser, &doc);
+    ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
+
+    rv = apr_xml_parser_done(parser, &doc);
+    ABTS_INT_EQUAL(tc, APR_EGENERAL, rv);
+
+    ABTS_STR_EQUAL(tc, "The parser is not active.",
+                   apr_xml_parser_geterror(parser, errbuf, sizeof(errbuf)));
+
+    apr_pool_destroy(pool);
+}
+
 abts_suite *testxml(abts_suite *suite)
 {
     suite = ADD_SUITE(suite);
@@ -364,6 +401,8 @@ abts_suite *testxml(abts_suite *suite)
     abts_run_test(suite, test_nesting_limit, NULL);
     abts_run_test(suite, test_xml_roundtrip, NULL);
     abts_run_test(suite, test_xml_parser_geterror, NULL);
+    abts_run_test(suite, test_xml_parser_entity_error, NULL);
+    abts_run_test(suite, test_xml_parser_done_twice, NULL);
 
     return suite;
 }
