@@ -1,6 +1,9 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.7.7
 
+  *) apr_dso: Fix apr_dso_error() possibly returning a later dlerror()
+     message, or freed memory.  [Yann Ylavic]
+
   *) apr_stat: Significantly improve performance on Windows using the
      GetFileInformationByName() API, available starting from Windows 11.
      [Evgeny Kotkov]

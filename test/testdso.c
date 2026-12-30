@@ -232,6 +232,38 @@ static void test_load_notthere(abts_case *tc, void *data)
     ABTS_PTR_NOTNULL(tc, h);
 }
 
+static void test_dso_error_kept(abts_case *tc, void *data)
+{
+    apr_dso_handle_t *h = NULL, *h2 = NULL;
+    apr_dso_handle_sym_t func1 = NULL;
+    apr_status_t status;
+    char errstr[256];
+    const char *first;
+
+    /* The message of a failed load is still there after another failure */
+    status = apr_dso_load(&h, "No_File.so", p);
+    ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_EDSOOPEN(status));
+    first = apr_pstrdup(p, apr_dso_error(h, errstr, sizeof errstr));
+
+    status = apr_dso_load(&h2, "No_Other_Library_With_A_Long_Name.so", p);
+    ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_EDSOOPEN(status));
+    ABTS_STR_EQUAL(tc, first, apr_dso_error(h, errstr, sizeof errstr));
+
+    /* Likewise for a symbol which can't be found */
+    status = apr_dso_load(&h, modname, p);
+    ABTS_ASSERT(tc, apr_dso_error(h, errstr, 256), APR_SUCCESS == status);
+
+    status = apr_dso_sym(&func1, h, "no_such_symbol");
+    ABTS_ASSERT(tc, "symbol found", APR_SUCCESS != status);
+    first = apr_pstrdup(p, apr_dso_error(h, errstr, sizeof errstr));
+
+    status = apr_dso_load(&h2, "No_Other_Library_With_A_Long_Name.so", p);
+    ABTS_INT_EQUAL(tc, 1, APR_STATUS_IS_EDSOOPEN(status));
+    ABTS_STR_EQUAL(tc, first, apr_dso_error(h, errstr, sizeof errstr));
+
+    apr_dso_unload(h);
+}
+
 #endif /* APR_HAS_DSO */
 
 abts_suite *testdso(abts_suite *suite)
@@ -256,6 +288,7 @@ abts_suite *testdso(abts_suite *suite)
 #endif
 
     abts_run_test(suite, test_load_notthere, NULL);
+    abts_run_test(suite, test_dso_error_kept, NULL);
 #endif /* APR_HAS_DSO */
 
     return suite;

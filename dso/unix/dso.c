@@ -150,7 +150,8 @@ APR_DECLARE(apr_status_t) apr_dso_load(apr_dso_handle_t **res_handle,
         (*res_handle)->errormsg = (err_msg) ? err_msg : "link failed";
         return APR_EDSOOPEN;
 #elif defined(DSO_USE_DLFCN)
-        (*res_handle)->errormsg = dlerror();
+        (*res_handle)->pool = pool;
+        (*res_handle)->errormsg = apr_pstrdup(pool, dlerror());
         return APR_EDSOOPEN;
 #endif
     }
@@ -228,7 +229,16 @@ APR_DECLARE(apr_status_t) apr_dso_sym(apr_dso_handle_sym_t *ressym,
 #endif /* DLSYM_NEEDS_UNDERSCORE */
 
     if (retval == NULL) {
-        handle->errormsg = dlerror();
+        /* Don't allocate from the handle's pool here, the caller may not
+         * have exclusive access to it
+         */
+        const char *errormsg = dlerror();
+
+        if (errormsg) {
+            apr_cpystrn(handle->errorbuf, errormsg, sizeof(handle->errorbuf));
+            errormsg = handle->errorbuf;
+        }
+        handle->errormsg = errormsg;
         return APR_ESYMNOTFOUND;
     }
 

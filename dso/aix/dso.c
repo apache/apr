@@ -50,6 +50,7 @@
 #include <sys/ldr.h>
 #include <a.out.h>
 #include "apr_arch_dso.h"
+#include "apr_strings.h"
 #include "apr_portable.h"
 
 #if APR_HAS_DSO
@@ -130,10 +131,11 @@ APR_DECLARE(apr_status_t) apr_dso_load(apr_dso_handle_t **res_handle,
 {
     void *os_handle = dlopen((char *)path, RTLD_NOW | RTLD_GLOBAL);
 
-    *res_handle = apr_pcalloc(ctx, sizeof(*res_handle));
+    *res_handle = apr_pcalloc(ctx, sizeof(**res_handle));
 
     if(os_handle == NULL) {
-        (*res_handle)->errormsg = dlerror();
+        (*res_handle)->pool = ctx;
+        (*res_handle)->errormsg = apr_pstrdup(ctx, dlerror());
         return APR_EDSOOPEN;
     }
 
@@ -158,7 +160,16 @@ APR_DECLARE(apr_status_t) apr_dso_sym(apr_dso_handle_sym_t *ressym,
     void *retval = dlsym(handle->handle, symname);
 
     if (retval == NULL) {
-        handle->errormsg = dlerror();
+        /* Don't allocate from the handle's pool here, the caller may not
+         * have exclusive access to it
+         */
+        const char *errormsg = dlerror();
+
+        if (errormsg) {
+            apr_cpystrn(handle->errorbuf, errormsg, sizeof(handle->errorbuf));
+            errormsg = handle->errorbuf;
+        }
+        handle->errormsg = errormsg;
         return APR_ESYMNOTFOUND;
     }
 
