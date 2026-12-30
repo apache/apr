@@ -166,6 +166,10 @@ APR_DECLARE_NONSTD(void *) apr_bucket_alloc(apr_size_t in_size,
     apr_size_t size;
 
     size = in_size + SIZEOF_NODE_HEADER_T;
+    if (size < in_size) {
+        alloc_failed(list);
+        return NULL;
+    }
     if (size <= SMALL_NODE_SIZE) {
         if (list->freelist) {
             node = list->freelist;

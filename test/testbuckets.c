@@ -1035,6 +1035,33 @@ static void test_alloc_abort(abts_case *tc, void *data)
     apr_pool_destroy(pool);
 }
 
+static void test_alloc_overflow(abts_case *tc, void *data)
+{
+    apr_pool_t *pool;
+    apr_bucket_alloc_t *ba;
+    apr_size_t i;
+    int failed = 0;
+
+    APR_ASSERT_SUCCESS(tc, "create pool", apr_pool_create(&pool, p));
+    apr_pool_abort_set(oom_abort, pool);
+    ba = apr_bucket_alloc_create(pool);
+
+    /* The sizes up to APR_SIZE_MAX, among which the ones which don't leave
+     * room for the node header.
+     */
+    oom_calls = 0;
+    for (i = 0; i < 1024; i++) {
+        if (apr_bucket_alloc(APR_SIZE_MAX - i, ba)) {
+            failed++;
+        }
+    }
+    ABTS_INT_EQUAL(tc, 0, failed);
+    ABTS_INT_EQUAL(tc, 1024, oom_calls);
+
+    apr_bucket_alloc_destroy(ba);
+    apr_pool_destroy(pool);
+}
+
 abts_suite *testbuckets(abts_suite *suite)
 {
     suite = ADD_SUITE(suite);
@@ -1063,6 +1090,7 @@ abts_suite *testbuckets(abts_suite *suite)
     abts_run_test(suite, test_write_putstrs, NULL);
     abts_run_test(suite, test_iovec, NULL);
     abts_run_test(suite, test_alloc_abort, NULL);
+    abts_run_test(suite, test_alloc_overflow, NULL);
 
     return suite;
 }
