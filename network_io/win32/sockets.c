@@ -398,6 +398,11 @@ APR_DECLARE(apr_status_t) apr_socket_connect(apr_socket_t *sock,
         /* The socket's own copy, with the names it was connected by */
         apr__sockaddr_copy_from(sock->remote_addr, sa);
     }
+    else {
+        /* Not the address connected to before, if any */
+        sock->remote_addr_unknown = 1;
+        sock->remote_addr->hostname = sock->remote_addr->servname = NULL;
+    }
 
     if (sock->local_addr->sa.sin.sin_port == 0) {
         /* connect() got us an ephemeral port */
