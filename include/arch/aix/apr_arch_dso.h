@@ -34,6 +34,7 @@ struct apr_dso_handle_t {
     apr_pool_t  *pool;
     void          *handle;
     const char *errormsg;
+    char           errorbuf[512]; /* message of a failed apr_dso_sym() */
 };
 
 #endif
