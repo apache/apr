@@ -300,10 +300,8 @@ APR_DECLARE(apr_status_t) apr_procattr_user_set(apr_procattr_t *attr,
             if ((rv = apr_conv_utf8_to_ucs2(password, &len, wpassword, &wlen))
                        != APR_SUCCESS) {
                 if (attr->errfn) {
-                    attr->errfn(attr->pool, rv,
-                                apr_pstrcat(attr->pool,
-                                        "utf8 to ucs2 conversion failed"
-                                         " on password: ", password, NULL));
+                    attr->errfn(attr->pool, rv, "utf8 to ucs2 conversion"
+                                " failed on password: <redacted>");
                 }
                 return rv;
             }
