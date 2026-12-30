@@ -498,15 +498,21 @@ APR_DECLARE_LATE_DLL_FUNC(DLL_IPHLPAPI, PCHAR, NETIOAPI_API_, if_indextoname, 0,
 
 #endif /* !defined(_WIN32_WCE) */
 
-APR_DECLARE_LATE_DLL_FUNC(DLL_WINBASEAPI, BOOL, WINAPI, GetThreadDescription, 0, (
+APR_DECLARE_LATE_DLL_FUNC(DLL_WINBASEAPI, HRESULT, WINAPI,
+                          GetThreadDescription, 0, (
                           HANDLE hThread,
                           PWSTR *ppszThreadDescription),
                           (hThread, ppszThreadDescription));
 
-APR_DECLARE_LATE_DLL_FUNC(DLL_WINBASEAPI, BOOL, WINAPI, SetThreadDescription, 0, (
+APR_DECLARE_LATE_DLL_FUNC(DLL_WINBASEAPI, HRESULT, WINAPI,
+                          SetThreadDescription, 0, (
                           HANDLE hThread,
                           PCWSTR lpThreadDescription),
                           (hThread, lpThreadDescription));
+
+APR_DECLARE_LATE_DLL_FUNC(DLL_NTDLL, ULONG, WINAPI, RtlNtStatusToDosError, 0, (
+    LONG Status),
+    (Status));
 
 APR_DECLARE_LATE_DLL_FUNC(DLL_WINBASEAPI, BOOL, WINAPI, GetFileInformationByName, 0, (
                           PCWSTR FileName,

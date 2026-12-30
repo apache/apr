@@ -117,10 +117,6 @@ APR_DECLARE_LATE_DLL_FUNC(DLL_NTDLL, NTSTATUS, NTAPI, NtCreateFile, 0, (
      AllocationSize, FileAttributes, ShareAccess, CreateDisposition,
      CreateOptions, EaBuffer, EaLength));
 
-APR_DECLARE_LATE_DLL_FUNC(DLL_NTDLL, ULONG, WINAPI, RtlNtStatusToDosError, 0, (
-    NTSTATUS Status),
-    (Status));
-
 /* Each AFD handle is shared by AFD_GROUP_SIZE elements at most, since
  * cancelling or submitting a poll costs time proportional to the polls
  * outstanding on its handle (a remove takes ~10ms with 50k sockets on one
