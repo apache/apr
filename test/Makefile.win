@@ -133,7 +133,7 @@ STATIC_CFLAGS =
 !ENDIF
 
 !IFDEF _DEBUG
-DEBUG_CFLAGS = /MDd
+DEBUG_CFLAGS = /MDd /D _DEBUG
 !ELSE
 DEBUG_CFLAGS = /MD 
 !ENDIF
@@ -142,7 +142,7 @@ INCLUDES=/I "$(INCDIR)" /I "$(INCDIR)/private"
 
 CFLAGS = /nologo /c /W3 /Gm /EHsc /Zi /Od $(INCLUDES) \
 	 $(STATIC_CFLAGS) $(DEBUG_CFLAGS) /D "BINPATH=$(OUTDIR:\=/)" \
-	 /D _DEBUG /D WIN32 /Fo"$(INTDIR)/" /FD
+	 /D WIN32 /Fo"$(INTDIR)/" /FD
 
 LD_LIBS = kernel32.lib advapi32.lib ws2_32.lib wsock32.lib \
 	  ole32.lib shell32.lib rpcrt4.lib
