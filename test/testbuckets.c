@@ -17,6 +17,7 @@
 #include "abts.h"
 #include "testutil.h"
 #include "apr_buckets.h"
+#include "apr_allocator.h"
 #include "apr_strings.h"
 
 static void test_create(abts_case *tc, void *data)
@@ -976,6 +977,64 @@ static void test_iovec(abts_case *tc, void *data)
     apr_bucket_alloc_destroy(ba);
 }
 
+static int oom_calls;
+static int oom_retcode;
+
+static int oom_abort(int retcode)
+{
+    oom_calls++;
+    oom_retcode = retcode;
+    return 0;
+}
+
+/* A size which the allocator refuses without asking the system for memory,
+ * while leaving room for the bucket allocator's node header.
+ */
+#define OOM_SIZE (APR_SIZE_MAX - 1024)
+
+static void test_alloc_abort(abts_case *tc, void *data)
+{
+    apr_allocator_t *allocator;
+    apr_pool_t *pool;
+    apr_bucket_alloc_t *ba;
+
+    APR_ASSERT_SUCCESS(tc, "create allocator",
+                       apr_allocator_create(&allocator));
+    APR_ASSERT_SUCCESS(tc, "create pool",
+                       apr_pool_create_ex(&pool, p, NULL, allocator));
+    apr_allocator_owner_set(allocator, pool);
+    apr_pool_abort_set(oom_abort, pool);
+    ba = apr_bucket_alloc_create(pool);
+
+    oom_calls = 0;
+    oom_retcode = APR_SUCCESS;
+    ABTS_PTR_EQUAL(tc, NULL, apr_bucket_alloc(OOM_SIZE, ba));
+    ABTS_INT_EQUAL(tc, 1, oom_calls);
+    ABTS_INT_EQUAL(tc, APR_ENOMEM, oom_retcode);
+
+    oom_calls = 0;
+    ABTS_PTR_EQUAL(tc, NULL,
+                   apr_bucket_heap_create("", OOM_SIZE, NULL, ba));
+    ABTS_INT_EQUAL(tc, 1, oom_calls);
+
+    /* Without an abort function, NULL is returned only. */
+    apr_pool_abort_set(NULL, pool);
+    oom_calls = 0;
+    ABTS_PTR_EQUAL(tc, NULL, apr_bucket_alloc(OOM_SIZE, ba));
+    ABTS_INT_EQUAL(tc, 0, oom_calls);
+    apr_bucket_alloc_destroy(ba);
+
+    /* No pool, hence no abort function. */
+    apr_pool_abort_set(oom_abort, pool);
+    ba = apr_bucket_alloc_create_ex(allocator);
+    ABTS_PTR_NOTNULL(tc, ba);
+    ABTS_PTR_EQUAL(tc, NULL, apr_bucket_alloc(OOM_SIZE, ba));
+    ABTS_INT_EQUAL(tc, 0, oom_calls);
+    apr_bucket_alloc_destroy(ba);
+
+    apr_pool_destroy(pool);
+}
+
 abts_suite *testbuckets(abts_suite *suite)
 {
     suite = ADD_SUITE(suite);
@@ -1003,6 +1062,7 @@ abts_suite *testbuckets(abts_suite *suite)
     abts_run_test(suite, test_write_split, NULL);
     abts_run_test(suite, test_write_putstrs, NULL);
     abts_run_test(suite, test_iovec, NULL);
+    abts_run_test(suite, test_alloc_abort, NULL);
 
     return suite;
 }

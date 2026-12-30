@@ -1007,6 +1007,10 @@ APR_DECLARE(apr_bucket *) apr_brigade_insert_file(apr_bucket_brigade *bb,
  *          the bucket allocator will free large memory blocks back to the
  *          allocator when it's done with them, thereby preventing memory
  *          footprint growth that would occur if we allocated from the pool.
+ * @remark  If the bucket allocator can't be created, the abort function of
+ *          @a p is called with APR_ENOMEM, then abort() if there is none or
+ *          if it returns.  The abort function of @a p is also called when
+ *          apr_bucket_alloc() fails on this bucket allocator.
  * @warning The allocator must never be used by more than one thread at a time.
  */
 APR_DECLARE_NONSTD(apr_bucket_alloc_t *) apr_bucket_alloc_create(apr_pool_t *p);
@@ -1017,6 +1021,7 @@ APR_DECLARE_NONSTD(apr_bucket_alloc_t *) apr_bucket_alloc_create(apr_pool_t *p);
  *          allocator and all memory handed out by the bucket allocator.  The
  *          caller is responsible for destroying the bucket allocator and the
  *          apr_allocator_t -- no automatic cleanups will happen.
+ * @return The bucket allocator, or NULL if allocation failed.
  * @warning The allocator must never be used by more than one thread at a time.
  */
 APR_DECLARE_NONSTD(apr_bucket_alloc_t *) apr_bucket_alloc_create_ex(
@@ -1046,6 +1051,12 @@ APR_DECLARE_NONSTD(apr_size_t) apr_bucket_alloc_aligned_floor(apr_bucket_alloc_t
  * Allocate memory for use by the buckets.
  * @param size The amount to allocate.
  * @param list The allocator from which to allocate the memory.
+ * @return The allocated memory, or NULL if allocation failed.
+ * @remark If the allocation fails and @a list was created by
+ *         apr_bucket_alloc_create(), the abort function of its pool, if any,
+ *         is called with APR_ENOMEM before NULL is returned.  A @a list
+ *         created by apr_bucket_alloc_create_ex() has no pool, so NULL is
+ *         returned only.
  */
 APR_DECLARE_NONSTD(void *) apr_bucket_alloc(apr_size_t size,
                                             apr_bucket_alloc_t *list)

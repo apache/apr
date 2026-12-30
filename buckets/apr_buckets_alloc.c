@@ -146,6 +146,17 @@ APR_DECLARE_NONSTD(apr_size_t) apr_bucket_alloc_aligned_floor(apr_bucket_alloc_t
     return size;
 }
 
+/* Call the abort function of the list's pool, if any. */
+static void alloc_failed(apr_bucket_alloc_t *list)
+{
+    if (list->pool) {
+        apr_abortfunc_t fn = apr_pool_abort_get(list->pool);
+        if (fn) {
+            fn(APR_ENOMEM);
+        }
+    }
+}
+
 APR_DECLARE_NONSTD(void *) apr_bucket_alloc(apr_size_t in_size,
                                             apr_bucket_alloc_t *list)
 {
@@ -168,6 +179,7 @@ APR_DECLARE_NONSTD(void *) apr_bucket_alloc(apr_size_t in_size,
                 list->blocks = apr_allocator_alloc(list->allocator, ALLOC_AMT);
                 if (!list->blocks) {
                     list->blocks = active;
+                    alloc_failed(list);
                     return NULL;
                 }
                 list->blocks->next = active;
@@ -187,6 +199,7 @@ APR_DECLARE_NONSTD(void *) apr_bucket_alloc(apr_size_t in_size,
     else {
         apr_memnode_t *memnode = apr_allocator_alloc(list->allocator, size);
         if (!memnode) {
+            alloc_failed(list);
             return NULL;
         }
         node = (node_header_t *)memnode->first_avail;

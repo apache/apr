@@ -1,6 +1,9 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 2.0.0
 
+  *) apr_bucket_alloc: Call the abort function of the bucket allocator's
+     pool when an allocation fails, as apr_palloc() does.  [Yann Ylavic]
+
   *) apr_proc_mutex: Where the pthread mechanism uses a condition variable,
      recover the native mutex if a process dies with it locked while
      another one is waiting on the condition.  [Yann Ylavic]
