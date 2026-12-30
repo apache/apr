@@ -262,9 +262,12 @@ PATH=$(OUTDIR);..\$(OUTDIR);$(PATH)
 !ENDIF
 
 check: $(TESTALL_COMPONENTS) $(STDTEST_PORTABLE) $(STDTEST_NONPORTABLE)
+	@if EXIST check.failed del /f check.failed
 	@for %p in ($(STDTEST_PORTABLE) $(STDTEST_NONPORTABLE)) do @( \
-	    echo Testing %p && %p -v || echo %p failed \
+	    echo Testing %p && %p -v || ( \
+	    echo %p failed && echo %p >> check.failed ) \
 	)
+	@if EXIST check.failed ( del /f check.failed && exit 1 )
 
 checkall: check
 	@for %d in ($(TEST_SUBDIRS)) do \

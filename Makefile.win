@@ -136,10 +136,12 @@ buildall:
 
 checkapr:
 	cd test
+	@if EXIST checkapr.failed del /f checkapr.failed
 	 $(MAKE) $(MAKEOPT) -f Makefile.win MODEL=static \
-		OUTDIR=$(LIBSOSPATH) check
+		OUTDIR=$(LIBSOSPATH) check || echo static >> checkapr.failed
 	 $(MAKE) $(MAKEOPT) -f Makefile.win MODEL=dynamic \
-		OUTDIR=$(ARCHOSPATH) check
+		OUTDIR=$(ARCHOSPATH) check || echo dynamic >> checkapr.failed
+	@if EXIST checkapr.failed ( del /f checkapr.failed && exit 1 )
 	 cd ..
 
 checkall: checkapr
