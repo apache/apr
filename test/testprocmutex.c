@@ -22,8 +22,15 @@
 #include "apr_general.h"
 #include "apr_strings.h"
 #include "apr_getopt.h"
+#include "apr_portable.h"
 #include <stdio.h>
 #include <stdlib.h>
+#if APR_HAVE_UNISTD_H
+#include <unistd.h>
+#endif
+#if APR_HAVE_PTHREAD_H
+#include <pthread.h>
+#endif
 #include "testutil.h"
 
 #if APR_HAS_FORK
@@ -254,6 +261,101 @@ static void proc_mutex(abts_case *tc, void *data)
     APR_ASSERT_SUCCESS(tc, "Error destroying shared memory block", rv);
 }
 
+#if APR_HAS_PROC_PTHREAD_SERIALIZE
+#define LOCK_TIMEOUT apr_time_from_sec(10)
+
+/* The mechanism may be another one with APR_LOCK_DEFAULT_TIMED. */
+static int create_pthread_mutex(abts_case *tc, lockmech_t *mech)
+{
+    apr_status_t rv;
+
+    rv = apr_proc_mutex_create(&proc_lock, NULL, mech->num, p);
+    APR_ASSERT_SUCCESS(tc, "create the mutex", rv);
+    return rv == APR_SUCCESS
+           && apr_proc_mutex_mech(proc_lock) == APR_LOCK_PROC_PTHREAD;
+}
+
+/* Fork a child with its own reference to the mutex, and at most 30 seconds. */
+static int fork_child(abts_case *tc, apr_proc_t *proc, apr_pool_t **pchild)
+{
+    apr_status_t rv = apr_proc_fork(proc, p);
+
+    if (rv == APR_INCHILD) {
+        apr_initialize();
+        alarm(30);
+        apr_pool_create(pchild, p);
+        if (apr_proc_mutex_child_init(&proc_lock, NULL, *pchild))
+            exit(1);
+        return 1;
+    }
+    ABTS_ASSERT(tc, "fork failed", rv == APR_INPARENT);
+    return 0;
+}
+
+/* Lock and unlock from this process and from a child. */
+static void check_usable(abts_case *tc)
+{
+    apr_pool_t *pchild;
+    apr_proc_t proc;
+    apr_status_t rv;
+
+    rv = apr_proc_mutex_timedlock(proc_lock, LOCK_TIMEOUT);
+    APR_ASSERT_SUCCESS(tc, "lock in the parent", rv);
+    if (rv == APR_SUCCESS) {
+        rv = apr_proc_mutex_unlock(proc_lock);
+        APR_ASSERT_SUCCESS(tc, "unlock in the parent", rv);
+    }
+
+    if (fork_child(tc, &proc, &pchild)) {
+        exit(apr_proc_mutex_timedlock(proc_lock, LOCK_TIMEOUT)
+             || apr_proc_mutex_unlock(proc_lock));
+    }
+    await_child(tc, &proc);
+}
+
+/* With a condition variable the native mutex is not held by the owner of the
+ * lock.  A process which dies with it while another one is woken up doesn't
+ * make it unusable.
+ */
+static void proc_mutex_cond_owner_dead(abts_case *tc, void *data)
+{
+    apr_proc_t waiter, proc;
+    apr_os_proc_mutex_t os;
+    apr_exit_why_e why;
+    apr_pool_t *pchild;
+    apr_status_t rv;
+    int code = 0;
+
+    if (!create_pthread_mutex(tc, data))
+        return;
+    apr_os_proc_mutex_get(&os, proc_lock);
+
+    rv = apr_proc_mutex_lock(proc_lock);
+    APR_ASSERT_SUCCESS(tc, "lock in the parent", rv);
+
+    if (fork_child(tc, &waiter, &pchild)) {
+        rv = apr_proc_mutex_timedlock(proc_lock, apr_time_from_msec(500));
+        exit(!APR_STATUS_IS_TIMEUP(rv));
+    }
+    if (fork_child(tc, &proc, &pchild)) {
+        apr_sleep(apr_time_from_msec(200)); /* let the other one wait */
+        if (pthread_mutex_trylock(os.pthread_interproc))
+            _exit(2);
+        apr_sleep(apr_time_from_msec(700));
+        _exit(0);
+    }
+    await_child(tc, &waiter);
+    apr_proc_wait(&proc, &code, &why, APR_WAIT);
+
+    rv = apr_proc_mutex_unlock(proc_lock);
+    APR_ASSERT_SUCCESS(tc, "unlock in the parent", rv);
+    if (code == 2) {
+        ABTS_SKIP(tc, data, "No condition variable");
+        return;
+    }
+    check_usable(tc);
+}
+#endif /* APR_HAS_PROC_PTHREAD_SERIALIZE */
 
 abts_suite *testprocmutex(abts_suite *suite)
 {
@@ -282,6 +384,12 @@ abts_suite *testprocmutex(abts_suite *suite)
     for (i = 0; i < sizeof(lockmechs) / sizeof(lockmechs[0]); i++) {
         abts_run_test(suite, proc_mutex, &lockmechs[i]);
     }
+#if APR_HAS_PROC_PTHREAD_SERIALIZE
+    for (i = 0; i < sizeof(lockmechs) / sizeof(lockmechs[0]); i++) {
+        if (lockmechs[i].num == APR_LOCK_DEFAULT_TIMED)
+            abts_run_test(suite, proc_mutex_cond_owner_dead, &lockmechs[i]);
+    }
+#endif
     return suite;
 }
 

@@ -520,6 +520,26 @@ static APR_INLINE int proc_pthread_mutex_dec(apr_proc_mutex_t *mutex)
     return 0;
 }
 
+/* Whether the native mutex is ours despite rv, its owner having died */
+static int proc_pthread_mutex_recover(apr_proc_mutex_t *mutex,
+                                      apr_status_t rv)
+{
+#if defined(HAVE_PTHREAD_MUTEX_ROBUST)
+    if (rv == EOWNERDEAD) {
+        proc_pthread_mutex_dec(mutex);
+        pthread_mutex_consistent(&proc_pthread_mutex(mutex));
+        return 1;
+    }
+#elif defined(HAVE_PTHREAD_MUTEX_ROBUST_NP)
+    if (rv == EOWNERDEAD) {
+        proc_pthread_mutex_dec(mutex);
+        pthread_mutex_consistent_np(&proc_pthread_mutex(mutex));
+        return 1;
+    }
+#endif
+    return 0;
+}
+
 static apr_status_t proc_pthread_mutex_unref(void *mutex_)
 {
     apr_proc_mutex_t *mutex=mutex_;
@@ -707,19 +727,9 @@ static apr_status_t proc_mutex_pthread_acquire_ex(apr_proc_mutex_t *mutex,
 #ifdef HAVE_ZOS_PTHREADS
             rv = errno;
 #endif
-#if defined(HAVE_PTHREAD_MUTEX_ROBUST) || defined(HAVE_PTHREAD_MUTEX_ROBUST_NP)
-            /* Okay, our owner died.  Let's try to make it consistent again. */
-            if (rv == EOWNERDEAD) {
-                proc_pthread_mutex_dec(mutex);
-#ifdef HAVE_PTHREAD_MUTEX_ROBUST
-                pthread_mutex_consistent(&proc_pthread_mutex(mutex));
-#else
-                pthread_mutex_consistent_np(&proc_pthread_mutex(mutex));
-#endif
+            if (!proc_pthread_mutex_recover(mutex, rv)) {
+                return rv;
             }
-            else
-#endif
-            return rv;
         }
 
         if (!proc_pthread_mutex_cond_locked(mutex)) {
@@ -742,28 +752,25 @@ static apr_status_t proc_mutex_pthread_acquire_ex(apr_proc_mutex_t *mutex,
                 if (timeout < 0) {
                     rv = pthread_cond_wait(&proc_pthread_mutex_cond(mutex),
                                            &proc_pthread_mutex(mutex));
-                    if (rv) {
-#ifdef HAVE_ZOS_PTHREADS
-                        rv = errno;
-#endif
-                        break;
-                    }
                 }
                 else {
                     rv = pthread_cond_timedwait(&proc_pthread_mutex_cond(mutex),
                                                 &proc_pthread_mutex(mutex),
                                                 &abstime);
-                    if (rv) {
+                }
+                if (rv) {
 #ifdef HAVE_ZOS_PTHREADS
-                        rv = errno;
+                    rv = errno;
 #endif
-                        if (rv == ETIMEDOUT) {
-                            rv = APR_TIMEUP;
-                        }
-                        break;
+                    if (proc_pthread_mutex_recover(mutex, rv)) {
+                        rv = APR_SUCCESS;
+                    }
+                    else if (rv == ETIMEDOUT) {
+                        rv = APR_TIMEUP;
                     }
                 }
-            } while (proc_pthread_mutex_cond_locked(mutex));
+            } while (rv == APR_SUCCESS
+                     && proc_pthread_mutex_cond_locked(mutex));
             proc_pthread_mutex_cond_num_waiters(mutex)--;
         }
         if (rv != APR_SUCCESS) {
@@ -823,19 +830,9 @@ static apr_status_t proc_mutex_pthread_acquire_ex(apr_proc_mutex_t *mutex,
             }
         }
         if (rv) {
-#if defined(HAVE_PTHREAD_MUTEX_ROBUST) || defined(HAVE_PTHREAD_MUTEX_ROBUST_NP)
-            /* Okay, our owner died.  Let's try to make it consistent again. */
-            if (rv == EOWNERDEAD) {
-                proc_pthread_mutex_dec(mutex);
-#ifdef HAVE_PTHREAD_MUTEX_ROBUST
-                pthread_mutex_consistent(&proc_pthread_mutex(mutex));
-#else
-                pthread_mutex_consistent_np(&proc_pthread_mutex(mutex));
-#endif
+            if (!proc_pthread_mutex_recover(mutex, rv)) {
+                return rv;
             }
-            else
-#endif
-            return rv;
         }
 #else /* !HAVE_PTHREAD_MUTEX_TIMEDLOCK */
         return proc_mutex_spinsleep_timedacquire(mutex, timeout);
@@ -873,19 +870,9 @@ static apr_status_t proc_mutex_pthread_release(apr_proc_mutex_t *mutex)
 #ifdef HAVE_ZOS_PTHREADS
             rv = errno;
 #endif
-#if defined(HAVE_PTHREAD_MUTEX_ROBUST) || defined(HAVE_PTHREAD_MUTEX_ROBUST_NP)
-            /* Okay, our owner died.  Let's try to make it consistent again. */
-            if (rv == EOWNERDEAD) {
-                proc_pthread_mutex_dec(mutex);
-#ifdef HAVE_PTHREAD_MUTEX_ROBUST
-                pthread_mutex_consistent(&proc_pthread_mutex(mutex));
-#else
-                pthread_mutex_consistent_np(&proc_pthread_mutex(mutex));
-#endif
+            if (!proc_pthread_mutex_recover(mutex, rv)) {
+                return rv;
             }
-            else
-#endif
-            return rv;
         }
 
         if (!proc_pthread_mutex_cond_locked(mutex)) {
