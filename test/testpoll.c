@@ -4787,6 +4787,7 @@ static void pollcb_remove_waits_once(abts_case *tc, void *data)
 #define STRESS_INFLIGHT 8
 #define STRESS_POLLERS  4
 #define STRESS_MSECS    500
+#define STRESS_REPLACES 5000    /* at most, in STRESS_MSECS */
 
 enum { STRESS_POLLER, STRESS_POLLSET, STRESS_POLLCB };
 
@@ -4841,7 +4842,8 @@ static apr_uint32_t stress_rand(apr_uint32_t *seed)
 }
 
 /* The slot's new socket, its client_data the slot's index and generation */
-static apr_status_t stress_socket(struct stress_slot *s, int k, apr_pool_t *p)
+static apr_status_t open_stress_socket(struct stress_slot *s, int k,
+                                       apr_pool_t *p)
 {
     apr_sockaddr_t *sa;
     apr_status_t rv;
@@ -4869,6 +4871,24 @@ static apr_status_t stress_socket(struct stress_slot *s, int k, apr_pool_t *p)
         s->pfd.reqevents = APR_POLLIN | APR_POLLONESHOT;
         s->pfd.client_data = (void *)(k | (gen << 8));
     }
+    return rv;
+}
+
+/* Windows may run out of buffers or ports for a while with sockets closed
+ * and opened that fast, so give it some time then.
+ */
+static apr_status_t stress_socket(struct stress_slot *s, int k)
+{
+    apr_status_t rv = open_stress_socket(s, k, s->pool);
+#ifdef WIN32
+    int tries;
+
+    for (tries = 0; rv == APR_FROM_OS_ERROR(WSAENOBUFS) && tries < 100; tries++) {
+        apr_pool_clear(s->pool); /* closes the socket, if any */
+        apr_sleep(apr_time_from_msec(10));
+        rv = open_stress_socket(s, k, s->pool);
+    }
+#endif
     return rv;
 }
 
@@ -5034,7 +5054,7 @@ static void stress_run(abts_case *tc, struct stress *st,
         struct stress_slot *s = &st->slots[i];
 
         apr_pool_create(&s->pool, p);
-        rv = stress_socket(s, i, s->pool);
+        rv = stress_socket(s, i);
         ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
         rv = stress_add(st, s);
         ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
@@ -5057,7 +5077,7 @@ static void stress_run(abts_case *tc, struct stress *st,
     }
 
     end = apr_time_monotonic() + apr_time_from_msec(STRESS_MSECS);
-    while (apr_time_monotonic() < end) {
+    while (replaced < STRESS_REPLACES && apr_time_monotonic() < end) {
         struct stress_slot *s = &st->slots[stress_rand(&seed) % STRESS_SLOTS];
 
         if (apr_atomic_cas32(&s->state, STRESS_REPLACING,
@@ -5073,7 +5093,7 @@ static void stress_run(abts_case *tc, struct stress *st,
         ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
         apr_pool_clear(s->pool); /* closes the socket */
         apr_atomic_inc32(&s->gen);
-        rv = stress_socket(s, (int)(s - st->slots), s->pool);
+        rv = stress_socket(s, (int)(s - st->slots));
         ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
         rv = stress_add(st, s);
         ABTS_INT_EQUAL(tc, APR_SUCCESS, rv);
