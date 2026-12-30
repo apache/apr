@@ -1062,6 +1062,74 @@ static void test_alloc_overflow(abts_case *tc, void *data)
     apr_pool_destroy(pool);
 }
 
+static int bucket_count(apr_bucket_brigade *bb)
+{
+    apr_bucket *e;
+    int n = 0;
+
+    for (e = APR_BRIGADE_FIRST(bb); e != APR_BRIGADE_SENTINEL(bb);
+         e = APR_BUCKET_NEXT(e)) {
+        n++;
+    }
+    return n;
+}
+
+/* Allocations of a huge size fail, hence the operations which take one. */
+static void test_alloc_failures(abts_case *tc, void *data)
+{
+    apr_pool_t *pool;
+    apr_bucket_alloc_t *ba;
+    apr_bucket_brigade *bb;
+    apr_bucket *e;
+    apr_file_t *f;
+    struct iovec vec[2];
+    const char *str;
+    apr_size_t len;
+    apr_status_t rv;
+
+    APR_ASSERT_SUCCESS(tc, "create pool", apr_pool_create(&pool, p));
+    ba = apr_bucket_alloc_create(pool);
+    bb = apr_brigade_create(pool, ba);
+
+    ABTS_PTR_EQUAL(tc, NULL,
+                   apr_bucket_heap_create("", OOM_SIZE, NULL, ba));
+
+    rv = apr_brigade_write(bb, NULL, NULL, "", OOM_SIZE);
+    ABTS_INT_EQUAL(tc, APR_ENOMEM, rv);
+    ABTS_INT_EQUAL(tc, 0, bucket_count(bb));
+
+    /* The bucket made of the first vector is removed. */
+    vec[0].iov_base = "a";
+    vec[0].iov_len = 1;
+    vec[1].iov_base = "";
+    vec[1].iov_len = OOM_SIZE;
+    rv = apr_brigade_writev(bb, NULL, NULL, vec, 2);
+    ABTS_INT_EQUAL(tc, APR_ENOMEM, rv);
+    ABTS_INT_EQUAL(tc, 0, bucket_count(bb));
+
+    e = apr_bucket_transient_create("a", OOM_SIZE, ba);
+    APR_BRIGADE_INSERT_TAIL(bb, e);
+    ABTS_INT_EQUAL(tc, APR_ENOMEM, apr_bucket_setaside(e, pool));
+    ABTS_TRUE(tc, APR_BUCKET_IS_TRANSIENT(e));
+    apr_brigade_cleanup(bb);
+
+    APR_ASSERT_SUCCESS(tc, "open file",
+                       apr_file_open(&f, "data/file_datafile.txt",
+                                     APR_FOPEN_READ, APR_OS_DEFAULT, pool));
+    e = apr_bucket_file_create(f, 0, OOM_SIZE, pool, ba);
+    APR_BRIGADE_INSERT_TAIL(bb, e);
+    apr_bucket_file_enable_mmap(e, 0);
+    apr_bucket_file_set_buf_size(e, OOM_SIZE);
+    rv = apr_bucket_read(e, &str, &len, APR_BLOCK_READ);
+    ABTS_INT_EQUAL(tc, APR_ENOMEM, rv);
+    ABTS_TRUE(tc, APR_BUCKET_IS_FILE(e));
+    ABTS_INT_EQUAL(tc, 1, bucket_count(bb));
+
+    apr_brigade_destroy(bb);
+    apr_bucket_alloc_destroy(ba);
+    apr_pool_destroy(pool);
+}
+
 abts_suite *testbuckets(abts_suite *suite)
 {
     suite = ADD_SUITE(suite);
@@ -1091,6 +1159,7 @@ abts_suite *testbuckets(abts_suite *suite)
     abts_run_test(suite, test_iovec, NULL);
     abts_run_test(suite, test_alloc_abort, NULL);
     abts_run_test(suite, test_alloc_overflow, NULL);
+    abts_run_test(suite, test_alloc_failures, NULL);
 
     return suite;
 }

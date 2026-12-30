@@ -73,33 +73,50 @@ static int file_mmap_worth(const apr_bucket_file *a, apr_size_t len)
     return len >= APR_BUCKET_MMAP_THRESHOLD && len > a->read_size;
 }
 
-static int file_make_mmap(apr_bucket *e, apr_size_t filelength,
-                           apr_off_t fileoffset, apr_pool_t *p)
+/* Morph the bucket into an MMAP bucket.  Returns APR_ENOTIMPL if the file is
+ * to be read instead, and APR_ENOMEM with the bucket left as it was.
+ */
+static apr_status_t file_make_mmap(apr_bucket *e, apr_size_t filelength,
+                                   apr_off_t fileoffset, apr_pool_t *p)
 {
     apr_bucket_file *a = e->data;
     apr_mmap_t *mm;
+    apr_size_t maplength = filelength;
+    apr_status_t rv;
 
     if (!a->can_mmap
         || (!file_mmap_worth(a, filelength) && !file_read_reopens(a))) {
-        return 0;
+        return APR_ENOTIMPL;
     }
 
     if (filelength > APR_MMAP_LIMIT) {
         if (apr_mmap_create(&mm, a->fd, fileoffset, APR_MMAP_LIMIT,
                             APR_MMAP_READ, p) != APR_SUCCESS)
         {
-            return 0;
+            return APR_ENOTIMPL;
         }
-        apr_bucket_split(e, APR_MMAP_LIMIT);
-        filelength = APR_MMAP_LIMIT;
+        rv = apr_bucket_split(e, APR_MMAP_LIMIT);
+        if (rv != APR_SUCCESS) {
+            apr_mmap_delete(mm);
+            return rv;
+        }
+        maplength = APR_MMAP_LIMIT;
     }
     else if (apr_mmap_create(&mm, a->fd, fileoffset, filelength,
                              APR_MMAP_READ, p) != APR_SUCCESS) {
-        return 0;
+        return APR_ENOTIMPL;
     }
-    apr_bucket_mmap_make(e, mm, 0, filelength);
+    if (!apr_bucket_mmap_make(e, mm, 0, maplength)) {
+        if (maplength < filelength) {
+            /* Undo the split. */
+            apr_bucket_delete(APR_BUCKET_NEXT(e));
+            e->length = filelength;
+        }
+        apr_mmap_delete(mm);
+        return APR_ENOMEM;
+    }
     file_bucket_destroy(a);
-    return 1;
+    return APR_SUCCESS;
 }
 
 /* Returns the number of bytes to read from the bucket to reach the
@@ -150,13 +167,23 @@ static apr_status_t file_bucket_read(apr_bucket *e, const char **str,
 #if APR_HAS_THREADS && !APR_HAS_XTHREAD_FILES
     apr_int32_t flags;
 #endif
+#if APR_HAS_MMAP
+    apr_size_t alignlength;
+#endif
+
+    *str = NULL;
+    *len = 0;
 
 #if APR_HAS_MMAP
-    apr_size_t alignlength = file_align_length(a, filelength, fileoffset);
-
-    if (!alignlength
-        && file_make_mmap(e, filelength, fileoffset, a->readpool)) {
-        return apr_bucket_read(e, str, len, block);
+    alignlength = file_align_length(a, filelength, fileoffset);
+    if (!alignlength) {
+        rv = file_make_mmap(e, filelength, fileoffset, a->readpool);
+        if (rv == APR_SUCCESS) {
+            return apr_bucket_read(e, str, len, block);
+        }
+        if (rv != APR_ENOTIMPL) {
+            return rv;
+        }
     }
 #endif
 
@@ -176,7 +203,6 @@ static apr_status_t file_bucket_read(apr_bucket *e, const char **str,
     }
 #endif
 
-    *str = NULL;  /* in case we die prematurely */
     *len = (filelength > a->read_size) ? a->read_size : filelength;
 #if APR_HAS_MMAP
     if (alignlength && alignlength < *len) {
@@ -184,6 +210,10 @@ static apr_status_t file_bucket_read(apr_bucket *e, const char **str,
     }
 #endif
     buf = apr_bucket_alloc(*len, e->list);
+    if (!buf) {
+        *len = 0;
+        return APR_ENOMEM;
+    }
 
     /* Handle offset ... */
     rv = apr_file_seek(f, APR_SET, &fileoffset);
@@ -197,17 +227,36 @@ static apr_status_t file_bucket_read(apr_bucket *e, const char **str,
         return rv;
     }
     filelength -= *len;
+
+    /* The bucket for the rest of the file, allocated before the current one
+     * is changed.
+     */
+    if (filelength > 0 && rv != APR_EOF) {
+        b = apr_bucket_alloc(sizeof(*b), e->list);
+        if (!b) {
+            apr_bucket_free(buf);
+            *len = 0;
+            return APR_ENOMEM;
+        }
+    }
+
     /*
      * Change the current bucket to refer to what we read,
      * even if we read nothing because we hit EOF.
      */
-    apr_bucket_heap_make(e, buf, *len, apr_bucket_free);
+    if (!apr_bucket_heap_make(e, buf, *len, apr_bucket_free)) {
+        if (b) {
+            apr_bucket_free(b);
+        }
+        apr_bucket_free(buf);
+        *len = 0;
+        return APR_ENOMEM;
+    }
 
     /* If we have more to read from the file, then create another bucket */
-    if (filelength > 0 && rv != APR_EOF) {
+    if (b) {
         /* for efficiency, we can just build a new apr_bucket struct
          * to wrap around the existing file bucket */
-        b = apr_bucket_alloc(sizeof(*b), e->list);
         b->start  = fileoffset + (*len);
         b->length = filelength;
         b->data   = a;
@@ -231,6 +280,9 @@ APR_DECLARE(apr_bucket *) apr_bucket_file_make(apr_bucket *b, apr_file_t *fd,
     apr_bucket_file *f;
 
     f = apr_bucket_alloc(sizeof(*f), b->list);
+    if (!f) {
+        return NULL;
+    }
     f->fd = fd;
     f->readpool = p;
 #if APR_HAS_MMAP
@@ -251,10 +303,17 @@ APR_DECLARE(apr_bucket *) apr_bucket_file_create(apr_file_t *fd,
 {
     apr_bucket *b = apr_bucket_alloc(sizeof(*b), list);
 
+    if (!b) {
+        return NULL;
+    }
     APR_BUCKET_INIT(b);
     b->free = apr_bucket_free;
     b->list = list;
-    return apr_bucket_file_make(b, fd, offset, len, p);
+    if (!apr_bucket_file_make(b, fd, offset, len, p)) {
+        apr_bucket_free(b);
+        return NULL;
+    }
+    return b;
 }
 
 APR_DECLARE(apr_status_t) apr_bucket_file_enable_mmap(apr_bucket *e,
@@ -304,12 +363,17 @@ static apr_status_t file_bucket_setaside(apr_bucket *b, apr_pool_t *reqpool)
         apr_bucket_file *new;
         apr_status_t rv;
 
+        new = apr_bucket_alloc(sizeof(*new), b->list);
+        if (!new) {
+            return APR_ENOMEM;
+        }
+
         rv = apr_file_dup(&fd, f, reqpool);
         if (rv != APR_SUCCESS) {
+            apr_bucket_free(new);
             return rv;
         }
 
-        new = apr_bucket_alloc(sizeof(*new), b->list);
         memcpy(new, a, sizeof(*new));
         new->refcount.refcount = 1;
 

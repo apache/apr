@@ -75,6 +75,9 @@ APR_DECLARE(apr_bucket *) apr_bucket_mmap_make(apr_bucket *b, apr_mmap_t *mm,
     apr_bucket_mmap *m;
 
     m = apr_bucket_alloc(sizeof(*m), b->list);
+    if (!m) {
+        return NULL;
+    }
     m->mmap = mm;
 
     apr_pool_cleanup_register(mm->cntxt, m, mmap_bucket_cleanup,
@@ -94,10 +97,17 @@ APR_DECLARE(apr_bucket *) apr_bucket_mmap_create(apr_mmap_t *mm,
 {
     apr_bucket *b = apr_bucket_alloc(sizeof(*b), list);
 
+    if (!b) {
+        return NULL;
+    }
     APR_BUCKET_INIT(b);
     b->free = apr_bucket_free;
     b->list = list;
-    return apr_bucket_mmap_make(b, mm, start, length);
+    if (!apr_bucket_mmap_make(b, mm, start, length)) {
+        apr_bucket_free(b);
+        return NULL;
+    }
+    return b;
 }
 
 static apr_status_t mmap_bucket_setaside(apr_bucket *b, apr_pool_t *p)
@@ -123,11 +133,14 @@ static apr_status_t mmap_bucket_setaside(apr_bucket *b, apr_pool_t *p)
         return ok;
     }
 
+    /* create new apr_bucket_mmap pointing to new apr_mmap_t */
+    if (!apr_bucket_mmap_make(b, new_mm, b->start, b->length)) {
+        apr_mmap_delete(new_mm);
+        return APR_ENOMEM;
+    }
+
     /* decrement refcount on old apr_bucket_mmap */
     mmap_bucket_destroy(m);
-
-    /* create new apr_bucket_mmap pointing to new apr_mmap_t */
-    apr_bucket_mmap_make(b, new_mm, b->start, b->length);
 
     return APR_SUCCESS;
 }

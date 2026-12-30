@@ -371,6 +371,9 @@ static apr_status_t dbd_pgsql_datum_get(const apr_dbd_row_t *row, int n,
         e = apr_bucket_pool_create(PQgetvalue(row->res->res, row->n, n),
                                    PQgetlength(row->res->res, row->n, n),
                                    row->res->pool, b->bucket_alloc);
+        if (!e) {
+            return APR_ENOMEM;
+        }
         APR_BRIGADE_INSERT_TAIL(b, e);
         }
         break;

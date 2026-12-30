@@ -489,6 +489,9 @@ apr_status_t apr_jose_decode_compact_jws(apr_jose_t **jose,
     apr_brigade_cleanup(bb);
     e = apr_bucket_pool_create(pls.text, pls.len, pool,
             bb->bucket_alloc);
+    if (!e) {
+        return APR_ENOMEM;
+    }
     APR_BRIGADE_INSERT_TAIL(bb, e);
 
     return APR_SUCCESS;
@@ -1021,6 +1024,9 @@ apr_status_t apr_jose_decode_json_jws(apr_jose_t **jose, apr_json_value_t *val,
                         apr_brigade_cleanup(bb);
                         e = apr_bucket_pool_create(pls.text, pls.len, pool,
                                 bb->bucket_alloc);
+                        if (!e) {
+                            return APR_ENOMEM;
+                        }
                         APR_BRIGADE_INSERT_TAIL(bb, e);
 
                         if (level <= 0) {
@@ -1167,6 +1173,9 @@ apr_status_t apr_jose_decode_json_jws(apr_jose_t **jose, apr_json_value_t *val,
     apr_brigade_cleanup(bb);
     e = apr_bucket_pool_create(pls.text, pls.len, pool,
             bb->bucket_alloc);
+    if (!e) {
+        return APR_ENOMEM;
+    }
     APR_BRIGADE_INSERT_TAIL(bb, e);
 
     if (level <= 0) {

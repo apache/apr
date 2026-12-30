@@ -638,6 +638,7 @@ static apr_status_t odbc_lob_bucket_read(apr_bucket *e, const char **str,
     SQLSMALLINT type;
     odbc_bucket *bd = (odbc_bucket *)e->data;
     apr_bucket *nxt;
+    apr_bucket_heap *h;
     void *buf;
     int bufsize = bd->row->res->apr_dbd->defaultBufferSize;
     int eos;
@@ -652,9 +653,25 @@ static apr_status_t odbc_lob_bucket_read(apr_bucket *e, const char **str,
     if (bufsize < APR_BUCKET_BUFF_SIZE)
         bufsize = APR_BUCKET_BUFF_SIZE;
 
-    buf = apr_bucket_alloc(bufsize, e->list);
     *str = NULL;
     *len = 0;
+
+    /* SQLGetData() consumes the data, so allocate all that's needed first. */
+    buf = apr_bucket_alloc(bufsize, e->list);
+    if (!buf) {
+        return APR_ENOMEM;
+    }
+    h = apr_bucket_alloc(sizeof(*h), e->list);
+    if (!h) {
+        apr_bucket_free(buf);
+        return APR_ENOMEM;
+    }
+    nxt = apr_bucket_alloc(sizeof(*nxt), e->list);
+    if (!nxt) {
+        apr_bucket_free(h);
+        apr_bucket_free(buf);
+        return APR_ENOMEM;
+    }
 
     rc = SQLGetData(bd->row->res->stmt, bd->col + 1,
                     type, buf, bufsize,
@@ -689,7 +706,6 @@ static apr_status_t odbc_lob_bucket_read(apr_bucket *e, const char **str,
 
         if (!eos) {
             /* Create a new LOB bucket to append and append it */
-            nxt = apr_bucket_alloc(sizeof *nxt, e->list);
             APR_BUCKET_INIT(nxt);
             nxt->length = -1;
             nxt->data   = e->data;
@@ -700,14 +716,26 @@ static apr_status_t odbc_lob_bucket_read(apr_bucket *e, const char **str,
             APR_BUCKET_INSERT_AFTER(e, nxt);
         }
         else {
+            apr_bucket_free(nxt);
             odbc_lob_bucket_destroy(e->data);
         }
-        /* make current bucket into a heap bucket */
-        apr_bucket_heap_make(e, buf, *len, apr_bucket_free);
+        /* make current bucket into a heap bucket, as apr_bucket_heap_make()
+         * would with the memory allocated above
+         */
+        h->base = buf;
+        h->alloc_len = *len;
+        h->free_func = apr_bucket_free;
+        e = apr_bucket_shared_make(e, h, 0, *len);
+        e->type = &apr_bucket_type_heap;
         *str = buf;
 
         /* No data is success in this context */
         rc = SQL_SUCCESS;
+    }
+    else {
+        apr_bucket_free(nxt);
+        apr_bucket_free(h);
+        apr_bucket_free(buf);
     }
     return APR_FROM_SQL_RESULT(rc);
 }
@@ -717,9 +745,25 @@ static apr_status_t odbc_create_bucket(const apr_dbd_row_t *row, const int col,
                                        SQLSMALLINT type, apr_bucket_brigade *bb)
 {
     apr_bucket_alloc_t *list = bb->bucket_alloc;
-    apr_bucket *b = apr_bucket_alloc(sizeof(*b), list);
-    odbc_bucket *bd = apr_bucket_alloc(sizeof(odbc_bucket), list);
-    apr_bucket *eos = apr_bucket_eos_create(list);
+    apr_bucket *b;
+    odbc_bucket *bd;
+    apr_bucket *eos;
+
+    b = apr_bucket_alloc(sizeof(*b), list);
+    if (!b) {
+        return APR_ENOMEM;
+    }
+    bd = apr_bucket_alloc(sizeof(odbc_bucket), list);
+    if (!bd) {
+        apr_bucket_free(b);
+        return APR_ENOMEM;
+    }
+    eos = apr_bucket_eos_create(list);
+    if (!eos) {
+        apr_bucket_free(bd);
+        apr_bucket_free(b);
+        return APR_ENOMEM;
+    }
 
     bd->row = row;
     bd->col = col;

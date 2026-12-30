@@ -318,6 +318,9 @@ static apr_status_t dbd_sqlite3_datum_get(const apr_dbd_row_t *row, int n,
         e = apr_bucket_pool_create(row->columns[n]->value,
                                    row->columns[n]->size,
                                    row->res->pool, b->bucket_alloc);
+        if (!e) {
+            return APR_ENOMEM;
+        }
         APR_BRIGADE_INSERT_TAIL(b, e);
         }
         break;

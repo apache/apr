@@ -233,6 +233,9 @@ APR_DECLARE(apr_redis_server_t *) apr_redis_find_server(apr_redis_t *rc,
     return NULL;
 }
 
+static apr_status_t rs_release_conn(apr_redis_server_t *rs,
+                                    apr_redis_conn_t *conn);
+
 #if !APR_HAS_THREADS
 /* Forward declare rc_conn_construct */
 static apr_status_t
@@ -305,6 +308,12 @@ static apr_status_t rs_find_conn(apr_redis_server_t *rs,
     (*conn)->tb = apr_brigade_create((*conn)->tp, balloc);
 
     e = apr_bucket_socket_create((*conn)->sock, balloc);
+    if (!e) {
+        /* The connection is sound, give it back. */
+        rs_release_conn(rs, *conn);
+        *conn = NULL;
+        return APR_ENOMEM;
+    }
     APR_BRIGADE_INSERT_TAIL((*conn)->bb, e);
 
     return rv;

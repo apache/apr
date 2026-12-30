@@ -21,8 +21,32 @@ static apr_status_t pipe_bucket_read(apr_bucket *a, const char **str,
 {
     apr_file_t *p = a->data;
     char *buf;
+    apr_bucket_heap *h;
+    apr_bucket *next;
     apr_status_t rv;
     apr_interval_time_t timeout;
+
+    *str = NULL;
+    *len = 0;
+
+    /* Allocate all that's needed before reading, the data read could not be
+     * put back on failure.
+     */
+    buf = apr_bucket_alloc(APR_BUCKET_BUFF_SIZE, a->list);
+    if (!buf) {
+        return APR_ENOMEM;
+    }
+    h = apr_bucket_alloc(sizeof(*h), a->list);
+    if (!h) {
+        apr_bucket_free(buf);
+        return APR_ENOMEM;
+    }
+    next = apr_bucket_pipe_create(p, a->list);
+    if (!next) {
+        apr_bucket_free(h);
+        apr_bucket_free(buf);
+        return APR_ENOMEM;
+    }
 
     if (block == APR_NONBLOCK_READ) {
         apr_file_pipe_timeout_get(p, &timeout);
@@ -31,7 +55,6 @@ static apr_status_t pipe_bucket_read(apr_bucket *a, const char **str,
 
     *str = NULL;
     *len = APR_BUCKET_BUFF_SIZE;
-    buf = apr_bucket_alloc(*len, a->list); /* XXX: check for failure? */
 
     rv = apr_file_read(p, buf, len);
 
@@ -40,6 +63,8 @@ static apr_status_t pipe_bucket_read(apr_bucket *a, const char **str,
     }
 
     if (rv != APR_SUCCESS && rv != APR_EOF) {
+        apr_bucket_free(next);
+        apr_bucket_free(h);
         apr_bucket_free(buf);
         return rv;
     }
@@ -56,15 +81,20 @@ static apr_status_t pipe_bucket_read(apr_bucket *a, const char **str,
      * new bucket.
      */
     if (*len > 0) {
-        apr_bucket_heap *h;
-        /* Change the current bucket to refer to what we read */
-        a = apr_bucket_heap_make(a, buf, *len, apr_bucket_free);
-        h = a->data;
+        /* Change the current bucket to refer to what we read, as
+         * apr_bucket_heap_make() would with the memory allocated above.
+         */
+        h->base = buf;
         h->alloc_len = APR_BUCKET_BUFF_SIZE; /* note the real buffer size */
+        h->free_func = apr_bucket_free;
+        a = apr_bucket_shared_make(a, h, 0, *len);
+        a->type = &apr_bucket_type_heap;
         *str = buf;
-        APR_BUCKET_INSERT_AFTER(a, apr_bucket_pipe_create(p, a->list));
+        APR_BUCKET_INSERT_AFTER(a, next);
     }
     else {
+        apr_bucket_free(next);
+        apr_bucket_free(h);
         apr_bucket_free(buf);
         a = apr_bucket_immortal_make(a, "", 0);
         *str = a->data;
@@ -103,6 +133,9 @@ APR_DECLARE(apr_bucket *) apr_bucket_pipe_create(apr_file_t *p,
 {
     apr_bucket *b = apr_bucket_alloc(sizeof(*b), list);
 
+    if (!b) {
+        return NULL;
+    }
     APR_BUCKET_INIT(b);
     b->free = apr_bucket_free;
     b->list = list;

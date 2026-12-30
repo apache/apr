@@ -1,6 +1,11 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 2.0.0
 
+  *) apr_buckets, apr_dbd, apr_jose, apr_memcache, apr_redis: Return an
+     error when a bucket can't be allocated rather than use NULL, and fail
+     apr_bucket_alloc() for a size which overflows with the allocator's own
+     header.  [Yann Ylavic]
+
   *) apr_bucket_alloc: Call the abort function of the bucket allocator's
      pool when an allocation fails, as apr_palloc() does.  [Yann Ylavic]
 

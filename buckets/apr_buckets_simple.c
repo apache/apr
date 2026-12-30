@@ -19,7 +19,10 @@
 APR_DECLARE_NONSTD(apr_status_t) apr_bucket_simple_copy(apr_bucket *a,
                                                         apr_bucket **b)
 {
-    *b = apr_bucket_alloc(sizeof(**b), a->list); /* XXX: check for failure? */
+    *b = apr_bucket_alloc(sizeof(**b), a->list);
+    if (!*b) {
+        return APR_ENOMEM;
+    }
     **b = *a;
 
     return APR_SUCCESS;
@@ -29,12 +32,16 @@ APR_DECLARE_NONSTD(apr_status_t) apr_bucket_simple_split(apr_bucket *a,
                                                          apr_size_t point)
 {
     apr_bucket *b;
+    apr_status_t rv;
 
     if (point > a->length) {
         return APR_EINVAL;
     }
 
-    apr_bucket_simple_copy(a, &b);
+    rv = apr_bucket_simple_copy(a, &b);
+    if (rv != APR_SUCCESS) {
+        return rv;
+    }
 
     a->length  = point;
     b->length -= point;
@@ -71,6 +78,9 @@ APR_DECLARE(apr_bucket *) apr_bucket_immortal_create(const char *buf,
 {
     apr_bucket *b = apr_bucket_alloc(sizeof(*b), list);
 
+    if (!b) {
+        return NULL;
+    }
     APR_BUCKET_INIT(b);
     b->free = apr_bucket_free;
     b->list = list;
@@ -112,6 +122,9 @@ APR_DECLARE(apr_bucket *) apr_bucket_transient_create(const char *buf,
 {
     apr_bucket *b = apr_bucket_alloc(sizeof(*b), list);
 
+    if (!b) {
+        return NULL;
+    }
     APR_BUCKET_INIT(b);
     b->free = apr_bucket_free;
     b->list = list;

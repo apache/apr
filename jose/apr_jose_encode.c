@@ -222,6 +222,9 @@ static apr_status_t apr_jose_encode_compact_jws(apr_bucket_brigade *brigade,
 
     e = apr_bucket_pool_create(payload64.text, payload64.len, p,
             bb->bucket_alloc);
+    if (!e) {
+        return APR_ENOMEM;
+    }
     APR_BRIGADE_INSERT_TAIL(bb, e);
 
     /*

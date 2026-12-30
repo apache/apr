@@ -984,7 +984,8 @@ APR_DECLARE(apr_status_t) apr_brigade_vprintf(apr_bucket_brigade *b,
  * @param start the offset of the start of the segment
  * @param len the length of the segment of the file to insert
  * @param p pool from which file buckets are allocated
- * @return the last bucket inserted
+ * @return the last bucket inserted, or NULL if allocation failed (nothing is
+ *         inserted then)
  */
 APR_DECLARE(apr_bucket *) apr_brigade_insert_file(apr_bucket_brigade *bb,
                                                   apr_file_t *f,
@@ -1036,12 +1037,12 @@ APR_DECLARE_NONSTD(void) apr_bucket_alloc_destroy(apr_bucket_alloc_t *list)
                          __attribute__((nonnull(1)));
 
 /**
- * Get the aligned size corresponding to the requested size, but minus the
- * allocator(s) overhead such that the allocation would remain in the
- * same boundary.
+ * Get the largest size which can be allocated in the same block as the
+ * requested size, i.e. up to the allocator's next boundary minus the
+ * allocator(s) overhead. This can be more or less than the requested size.
  * @param list The allocator from which to the memory would be allocated.
  * @param size The requested size.
- * @return The corresponding aligned/floored size.
+ * @return The corresponding size.
  */
 APR_DECLARE_NONSTD(apr_size_t) apr_bucket_alloc_aligned_floor(apr_bucket_alloc_t *list,
                                                               apr_size_t size)
@@ -1514,6 +1515,7 @@ APR_DECLARE(apr_bucket *) apr_bucket_transient_make(apr_bucket *b,
  *                  bucket should make a copy of the data
  * @param list The freelist from which this bucket should be allocated
  * @return The new bucket, or NULL if allocation failed
+ * @remark On failure @a free_func is not called, @a buf remains the caller's.
  */
 APR_DECLARE(apr_bucket *) apr_bucket_heap_create(const char *buf,
                                                  apr_size_t nbyte,
@@ -1542,6 +1544,9 @@ APR_DECLARE(apr_bucket *) apr_bucket_heap_make(apr_bucket *b, const char *buf,
  * @param pool The pool the memory was allocated from
  * @param list The freelist from which this bucket should be allocated
  * @return The new bucket, or NULL if allocation failed
+ * @remark When @a pool is cleaned up before the bucket is destroyed, the data
+ *         are copied to memory allocated from @a list, and abort() is called if
+ *         that fails.
  */
 APR_DECLARE(apr_bucket *) apr_bucket_pool_create(const char *buf,
                                                  apr_size_t length,

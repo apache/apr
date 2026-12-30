@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include <stdlib.h>
+
 #include "apr_buckets.h"
 #define APR_WANT_MEMFUNC
 #include "apr_want.h"
@@ -35,6 +37,10 @@ static apr_status_t pool_bucket_cleanup(void *data)
      * regular old heap bucket struct.
      */
     p->heap.base = apr_bucket_alloc(p->heap.alloc_len, p->list);
+    if (!p->heap.base) {
+        /* No way to report the failure, and the data is about to go. */
+        abort();
+    }
     memcpy(p->heap.base, p->base, p->heap.alloc_len);
     p->base = NULL;
     p->pool = NULL;
@@ -96,6 +102,9 @@ APR_DECLARE(apr_bucket *) apr_bucket_pool_make(apr_bucket *b,
     apr_bucket_pool *p;
 
     p = apr_bucket_alloc(sizeof(*p), b->list);
+    if (!p) {
+        return NULL;
+    }
 
     /* XXX: we lose the const qualifier here which indicates
      * there's something screwy with the API...
@@ -126,10 +135,17 @@ APR_DECLARE(apr_bucket *) apr_bucket_pool_create(const char *buf,
 {
     apr_bucket *b = apr_bucket_alloc(sizeof(*b), list);
 
+    if (!b) {
+        return NULL;
+    }
     APR_BUCKET_INIT(b);
     b->free = apr_bucket_free;
     b->list = list;
-    return apr_bucket_pool_make(b, buf, length, pool);
+    if (!apr_bucket_pool_make(b, buf, length, pool)) {
+        apr_bucket_free(b);
+        return NULL;
+    }
+    return b;
 }
 
 APR_DECLARE_DATA const apr_bucket_type_t apr_bucket_type_pool = {
