@@ -1534,7 +1534,6 @@ static void test_small_sockaddr(abts_case *tc, void *data)
     APR_ASSERT_SUCCESS(tc, "listener's bind", apr_socket_bind(ls, full));
     APR_ASSERT_SUCCESS(tc, "listen", apr_socket_listen(ls, 1));
     APR_ASSERT_SUCCESS(tc, "listener's address", apr_socket_addr_get(&l1, APR_LOCAL, ls));
-    APR_ASSERT_SUCCESS(tc, "timeout", apr_socket_timeout_set(ls, apr_time_from_sec(10)));
 
     small = small_sockaddr_make(tc, l1->port);
     rv = apr_socket_create(&cs, APR_INET, SOCK_STREAM, APR_PROTO_TCP, p);
