@@ -1,26 +1,6 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.8.0
 
-  *) apr_stat: Significantly improve performance on Windows using the
-     GetFileInformationByName() API, available starting from Windows 11.
-     [Evgeny Kotkov]
-
-  *) apr_thread_rwlock_t: On Windows 7 and later, use the native Slim
-     Reader/Writer (SRW) locks, which are faster.  Build with
-     APR_USE_SRWLOCK=0 (or the CMake option of the same name) to not use
-     them.  PR 51360.  [Ivan Zhakov, Yann Ylavic]
-
-  *) apr_thread_rwlock_t: Fix a race on Windows, without the SRW locks, which
-     could give the write lock while another thread was holding a read lock,
-     and return APR_EBUSY when a lock can't be tried.  PR 45455.
-     [Yann Ylavic]
-
-  *) CMake: Allow to build with MinGW, using the same names as MSVC for the
-     libraries.  [Yann Ylavic]
-
-  *) apr_version.h: Fix APR_VERSION_STRING_CSV, which only some of the
-     preprocessors accepted.  [Guenter Knauf]
-
   *) apr_strings: Add apr_strqtok() to split a string into tokens that can
      be quoted with single or double quotes and have their characters
      escaped with a backslash.  [Graham Leggett]
@@ -36,73 +16,8 @@ Changes for APR 1.8.0
      GetThreadDescription() on Windows 10 and later.  Both return
      APR_ENOTIMPL where the platform has none.  [Ivan Zhakov]
 
-  *) apr_isascii: On EBCDIC systems, use the isascii() of the OS.
-     [Greg Ames]
-
-  *) apr_itoa, apr_ltoa, apr_off_t_toa: Fix the conversion of the smallest
-     negative value, which overflowed.  PR 62555.  [Nick Kew, Yann Ylavic]
-
   *) Add APR_OFF_MAX to give the maximum value of apr_off_t, and
      APR_SIZEOF_OFF_T its size.  [Graham Leggett, Yann Ylavic]
-
-  *) apr_shm_create: Fix a handle leak on Windows.  [Ivan Zhakov]
-
-  *) apr_app_initialize: On Windows, free the result of CommandLineToArgvW()
-     with LocalFree() instead of GlobalFree() (PR 61109).  [Ivan Zhakov]
-
-  *) apr_stat: On Windows, report APR_EBADPATH for a path
-     holding both a wildcard and a character that a file name can't
-     contain, rather than APR_EPATHWILD.  [William Rowe]
-
-  *) apr_file_inherit_set, apr_file_inherit_unset: Actually set and clear
-     the inheritance of the handle on Windows, they used to do nothing.
-     [Ivan Zhakov]
-
-  *) apr_file_write: Fix the result of a write with a timeout on Windows,
-     which could report a timeout, and no byte written, for an operation
-     that completed before it was cancelled.  The cancellation now only
-     applies to the operation of the call, as it does for the reads.
-     [Ivan Zhakov]
-
-  *) apr_file_pipe_create: Check the result of the random bytes generation
-     that names the pipe on Windows, and use manual-reset events for the
-     overlapped I/O of the files and pipes, as the documentation requires.
-     [Ivan Zhakov]
-
-  *) apr_dir_read: Fix a read of uninitialized memory on Windows when more
-     information than the directory entry holds is wanted.  [Ivan Zhakov]
-
-  *) apr_proc_create: Fix the error returned on Windows when the process
-     can't be created and pipes are redirected, which could be lost by the
-     cleanup of the pipes.  [Ivan Zhakov]
-
-  *) apr_proc_create: Close the redirected pipes before releasing the lock
-     on Windows, so that a process created at the same time by another
-     thread doesn't inherit them, which kept their other end from seeing
-     the end of file.  [Ivan Zhakov]
-
-  *) apr_proc_create: Fail with APR_EINVAL on Windows when a program name
-     starts with a double quote but doesn't end with one.  [Ivan Zhakov]
-
-  *) apr_thread_create: Fix a race on Windows where the new thread could
-     run before its apr_thread_t was set up, and so be taken for detached
-     and have its pool destroyed under a later apr_thread_join().
-     [Ivan Zhakov]
-
-  *) apr_thread_once: Fix a problem on Windows where apr_thread_once()
-     could return before another thread completed the initialization.
-     [Ivan Zhakov]
-
-  *) apr_dso_load: On Windows, use SetThreadErrorMode() rather than the
-     process-wide SetErrorMode() (which is not thread-safe) when it is
-     available.  [Ivan Zhakov]
-
-  *) Windows: Fix the build with mingw-w64 (GCC 14), which refused the
-     pointer types of apr_app_initialize(), wmain() and the 32bit atomics.
-     [Yann Ylavic]
-
-  *) apr_file_mktemp: Use mkostemp() where available to save on system
-     calls.  [Joe Orton]
 
   *) apr_pool_get_tag: New function to retrieve the tag name of a pool.
      [Joe Orton]
@@ -110,26 +25,9 @@ Changes for APR 1.8.0
   *) apr_general.h: Add APR_CONCAT() to concatenate two tokens after
      expanding them.  [Yann Ylavic]
 
-  *) configure: Add --enable-thread-debug, to check for errors in the use of
-     mutexes.  [Joe Orton]
-
-  *) CMake: Require CMake 3.12 or later.  [Yann Ylavic]
-
   *) apr_sockaddr_info_get: With APR_UNIX, fail with APR_EINVAL rather
      than APR_ENOTIMPL for a host name that isn't an absolute path.
      [Yann Ylavic]
-
-  *) apr_sockaddr_equal, apr_socket_recvfrom: An AF_UNIX address is its
-     path, up to its NUL, and has the length of that path (that of
-     SUN_LEN()) in the addresses APR makes, so that two addresses of
-     the same path compare equal and a datagram from an unnamed sender
-     doesn't keep the previous sender's path.  [Yann Ylavic]
-
-  *) apr_sockaddr_zone_set: Fix a numeric zone on systems where
-     if_nametoindex() doesn't fail with ENODEV, such as the BSDs, and an
-     unknown zone taken as success on Windows.  Allow a numeric zone above
-     32767, and refuse one with leading spaces, a sign or leading zeros.
-     [Joe Orton]
 
   *) apr_sockaddr_parse: New function to create a socket address from a
      numeric IPv4 or IPv6 address string or an AF_UNIX path, without using
@@ -147,9 +45,6 @@ Changes for APR 1.8.0
      and later.  An APR_INET or APR_INET6 pair goes through the loopback,
      on any system.  [Yann Ylavic]
 
-  *) apr_socket_timeout_set: On Windows, a positive timeout under 1 ms no
-     longer means no timeout.  [Yann Ylavic]
-
   *) apr_socket_opt_set: Add APR_SO_UNIX_KEEP_FILE, to keep the file of a
      bound AF_UNIX socket when it is closed.  [Yann Ylavic]
 
@@ -163,47 +58,18 @@ Changes for APR 1.8.0
      struct sockaddr_storage, as on Unix (APR_HAVE_SA_STORAGE), which
      makes it larger.  [Yann Ylavic]
 
-  *) apr_sockaddr_info_get: Refuse an AF_UNIX path too long for the
-     system with APR_ENAMETOOLONG, rather than truncating it.  A bound
-     AF_UNIX socket's close removes the path it is bound to.  [Yann Ylavic]
-
   *) apr_socket_addr_get, apr_socket_accept, apr_socket_recvfrom:
      NUL-terminate the path of an AF_UNIX address filled in by the system,
      to allow using it as a string.  [Yann Ylavic]
 
-  *) apr_socket_connect: Don't take the connected path as the local
-     address of an AF_UNIX socket bound to its own, whose close then
-     removed the server's file rather than its own.  [Yann Ylavic]
-
-  *) apr_socket_bind, apr_socket_connect, apr_socket_accept: Keep the
-     socket's own copy of its addresses, rather than the caller's or the
-     listener's, which may not live as long.  Binding or connecting
-     several sockets with one apr_sockaddr_t no longer makes them share
-     (and overwrite) it: use apr_socket_addr_get() for a socket's address.
-     [Yann Ylavic]
-
   *) apr_general.h: Add APR_STATIC_ASSERT() for compile-time assertions.
      [Yann Ylavic]
-
-  *) apr_allocator: With --with-valgrind, running under Valgrind, mark as
-     usable exactly the bytes of a node after its header.  Giving a node
-     back marked the APR_MEMNODE_T_SIZE bytes that follow it as no-access,
-     and a kept node reused for a smaller request had the rest of it left
-     no-access, so that Memcheck could report valid accesses as invalid
-     (with --enable-allocator-uses-mmap, in every process of testall).
-     [Ben Laurie]
 
   *) Add apr_socket_wait() and apr_file_pipe_wait(), with apr_wait_type_t,
      to wait for a socket or a pipe to be ready for reading or writing,
      also on Windows (where waiting for a pipe is not implemented), and
      returning when a non-blocking connect() fails there too.
      [Brian Havard, Yann Ylavic]
-
-  *) apr_poll, apr_pollset, apr_pollcb: Don't report out-of-band (TCP
-     urgent) data unless APR_POLLPRI is asked for.  On Windows it woke up
-     a socket polled for APR_POLLIN or APR_POLLOUT with nothing to read or
-     write, so that a caller polled again at once, forever.  PR 70399.
-     [Yann Ylavic]
 
   *) Add apr_memzero_explicit(), to clear a buffer without the compiler
      optimizing it out.  [Yann Ylavic]
@@ -215,36 +81,11 @@ Changes for APR 1.8.0
   *) Add apr_hash_get_or_set(), to get a hash table entry or set it when
      missing, in a single lookup.  [Yann Ylavic]
 
-  *) apr_table: The lifetime checks of the table entries' pools are
-     enabled by APR_TABLE_POOL_DEBUG rather than APR_POOL_DEBUG, so that
-     an APR_POOL_DEBUG build no longer aborts on entries allocated in a
-     pool which is not an ancestor of the table's.  [Yann Ylavic]
-
   *) apr_sleep: On Windows and OS/2, don't sleep less than the requested
      time (the milliseconds are rounded up).  [Yann Ylavic]
 
   *) Fix the "attribute "format" is unknown" warnings with Oracle
      Developer Studio.  PR 69298.  [Eric Covener]
-
-  *) apr_socket_sendv: Don't sum the lengths of the iovec before writing,
-     only to tell an incomplete write.  [Yann Ylavic]
-
-  *) apr_socket_sendfile: On Unix, keep APR_TCP_NOPUSH set when the caller
-     had set it, and unset it after a failed write of the headers on Linux,
-     count the bytes sent before an error rather than sending them again
-     (on macOS, before EAGAIN or EINTR), return the right error codes, and
-     don't spin on a non-blocking socket which would block on FreeBSD and
-     macOS.  [Yann Ylavic]
-
-  *) apr_dir_read: Do not request short file names on Windows 7
-     and later.  [Ivan Zhakov]
-
-  *) apr_socket_sendfile: Use WSAIoctl() to get TransmitFile function
-     pointer on Windows.  [Ivan Zhakov]
-
-  *) apr_file_write: On Windows, unlock a file opened with
-     APR_FOPEN_APPEND when the seek to its end fails.
-     [GitHub user 296995966]
 
   *) Fix the name of the late-loaded "Iphlpapi" DLL on Windows, so that
      interface names can be used for IPv6 zones.  [Simon Atansyan]
@@ -252,36 +93,11 @@ Changes for APR 1.8.0
   *) Make the late linking of Windows functions thread-safe.
      [Ivan Zhakov]
 
-  *) apr_allocator: Keep no more free memory than apr_allocator_max_free_set()
-     allows.  Lowering the limit, or setting one on an allocator already
-     holding free memory, let it keep up to what it held plus the whole new
-     limit, and changing the limit repeatedly let what is kept grow without
-     bound.  [Ben Laurie]
-
-  *) apr_poll, apr_pollset, apr_pollcb: On Windows, the select method
-     reports a failed non-blocking connect() polled for APR_POLLOUT, as
-     APR_POLLOUT | APR_POLLERR, and apr_poll() fails with APR_EINVAL when
-     given more than FD_SETSIZE (1024) sockets, rather than ignore the
-     extra ones.  A build may define another FD_SETSIZE.  [Yann Ylavic]
-
-  *) apr_pollset: On z/OS, a pollset without APR_POLLSET_THREADSAFE uses
-     the poll method rather than the asio method's own copy of it, and the
-     asio method no longer loses the descriptors found ready when
-     re-issuing a poll fails.  [Yann Ylavic]
-
-  *) apr_pollset, apr_pollcb: A kqueue add failing for one of two filters
-     no longer leaves the other registered, and a creation failing after
-     the kernel set was created no longer leaks it.  [Jim Jagielski]
-
   *) Fix the mingw build missing functions such as apr_strerror() and
      apr_file_write_full().  [Yann Ylavic]
 
   *) apr_pollset, apr_pollcb: Add the APR_POLLSET_AFD method on Windows,
      opt-in and for sockets only.  [Yann Ylavic]
-
-  *) apr_pollset: Fall back to the poll method when the default one is not
-     implemented at run time.  An explicit method asked with
-     APR_POLLSET_NODEFAULT doesn't fall back anymore.  [Yann Ylavic]
 
   *) apr_poll: On Windows, with no descriptors, sleep forever for a
      negative timeout and return APR_TIMEUP after any other one, as on
@@ -341,61 +157,17 @@ Changes for APR 1.8.0
   *) apr_pollset: Support APR_POLLSET_THREADSAFE with the poll and select
      methods.  [Yann Ylavic]
 
-  *) apr_poll, apr_pollset, apr_pollcb: Honor microsecond timeouts with
-     ppoll() and epoll_pwait2() (Linux 5.11+) where available, rather than
-     rounding them up to the millisecond.  [Yann Ylavic]
-
-  *) apr_pollset: With the port method, several threads polling an
-     APR_POLLSET_THREADSAFE pollset could get the wrong descriptor for an
-     event when another one was removed meanwhile.  [Yann Ylavic]
-
   *) Windows: Require Windows Vista or later (WSAPoll() is used
      directly).  [Ivan Zhakov]
 
   *) Remove support for NetWare.  [Ivan Zhakov]
 
-  *) apr_pools: Fix a data race: an allocator with a mutex, shared between
-     threads, was read without the mutex (whether its free lists might
-     hold a node that fits) while another thread could be writing it.
-     Those reads and the writes they race with are now relaxed atomic
-     where the compiler has lock-free atomics; elsewhere the mutex is
-     taken first.  [Ben Laurie]
-
-  *) apr_cpystrn: Copy the string correctly when dst starts inside the part
-     of src that is copied.  Before, the copy overwrote src before reading
-     it, repeating the start of src through dst.  [Ben Laurie]
-
-  *) apr_allocator, apr_pools: Fix allocations of 4 GiB or more always
-     failing on 64-bit platforms when APR is configured with
-     --enable-allocator-uses-mmap.  [Ben Laurie]
-
-  *) apr_skiplist: Keep the random state used for node heights in each
-     skiplist, so that threads using different skiplists no longer race on
-     it.  [Jim Jagielski]
-
-  *) apr_wait_for_io_or_timeout: Fix integer overflow for larger timeout values.
-     PR 69542 [Alejandro Perez <alejandroperezpestana99@gmail.com>]
-
   *) testmmap: Avoid a crash after test_file_open() fails. [Graham
      Leggett]
 
-  *) apr_proc_mutex_timedlock() should return APR_TIMEUP on systems
-     where semtimedop() returns ETIMEDOUT rather than
-     EAGAIN. Likely AIX-only. [Eric Covener]
-
-  *) apr_getopt: Fix error message. The "-" is the invalid character, not
-     the empty string. [Daniel Sahlberg]
-
   *) New APR_THREAD_LOCAL and apr_thread_current*() API.  [Yann Ylavic]
 
-  *) Fix a regression in apr_stat() for root path on Windows. [Ivan Zhakov]
-
   *) apr_file_mtime_set(): Minor optimization on Windows. [Ivan Zhakov]
-
-  *) Fix attempt to free invalid memory on exit when apr_app is used
-     on Windows. [Ivan Zhakov]
-
-  *) Fix double free on exit when apr_app is used on Windows. [Ivan Zhakov]
 
 Changes for APR 1.7.0 and later:
 
