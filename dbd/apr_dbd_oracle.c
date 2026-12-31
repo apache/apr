@@ -264,6 +264,9 @@ static apr_status_t lob_bucket_read(apr_bucket *e, const char **str,
 
     /* fetch from offset if not at the beginning */
     buf = apr_palloc(row->pool, APR_BUCKET_BUFF_SIZE);
+    if (!buf) {
+        return APR_ENOMEM;
+    }
     sql->status = OCILobRead(sql->svc, sql->err, val->buf.lobval,
                              &length, 1 + (size_t)boffset,
                              (dvoid*) buf, APR_BUCKET_BUFF_SIZE,

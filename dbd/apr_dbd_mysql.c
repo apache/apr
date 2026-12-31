@@ -146,6 +146,7 @@ static apr_status_t lob_bucket_read(apr_bucket *e, const char **str,
     apr_size_t blength = e->length;  /* bytes remaining in file past offset */
     apr_off_t boffset = e->start;
     MYSQL_BIND *bind = &res->bind[col];
+    void *buf;
 
     *str = NULL;  /* in case we die prematurely */
     *len = 0;
@@ -159,6 +160,12 @@ static apr_status_t lob_bucket_read(apr_bucket *e, const char **str,
         }
     }
     blength -= blength > bind->buffer_length ? bind->buffer_length : blength;
+
+    /* allocate new buffer, since we'll use this one for the bucket */
+    buf = apr_palloc(res->pool, bind->buffer_length);
+    if (!buf) {
+        return APR_ENOMEM;
+    }
 
     /* The bucket for the rest, allocated before the current one is changed. */
     if (blength > 0) {
@@ -183,8 +190,7 @@ static apr_status_t lob_bucket_read(apr_bucket *e, const char **str,
         return APR_ENOMEM;
     }
 
-    /* allocate new buffer, since we used this one for the bucket */
-    bind->buffer = apr_palloc(res->pool, bind->buffer_length);
+    bind->buffer = buf;
 
     /* If we have more to read from the field, then create another bucket */
     if (b) {

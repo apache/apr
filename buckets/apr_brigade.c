@@ -349,6 +349,9 @@ APR_DECLARE(apr_status_t) apr_brigade_pflatten(apr_bucket_brigade *bb,
     total = (apr_size_t)actual;
 
     *c = apr_palloc(pool, total);
+    if (!*c) {
+        return APR_ENOMEM;
+    }
 
     rv = apr_brigade_flatten(bb, *c, &total);
 

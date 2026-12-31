@@ -1084,6 +1084,9 @@ static void test_alloc_failures(abts_case *tc, void *data)
     apr_file_t *f;
     struct iovec vec[2];
     const char *str;
+#if !APR_POOL_DEBUG
+    char *flat;
+#endif
     apr_size_t len;
     apr_status_t rv;
 
@@ -1111,6 +1114,10 @@ static void test_alloc_failures(abts_case *tc, void *data)
     APR_BRIGADE_INSERT_TAIL(bb, e);
     ABTS_INT_EQUAL(tc, APR_ENOMEM, apr_bucket_setaside(e, pool));
     ABTS_TRUE(tc, APR_BUCKET_IS_TRANSIENT(e));
+#if !APR_POOL_DEBUG
+    /* With pools debugging this size goes to malloc(), where ASan aborts. */
+    ABTS_INT_EQUAL(tc, APR_ENOMEM, apr_brigade_pflatten(bb, &flat, &len, pool));
+#endif
     apr_brigade_cleanup(bb);
 
     APR_ASSERT_SUCCESS(tc, "open file",
