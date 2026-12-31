@@ -260,6 +260,9 @@ APR_DECLARE(apr_status_t) apr_thread_join(apr_status_t *retval,
 
     if (rv == APR_SUCCESS) {
         CloseHandle(thd->td);
+
+        /* The thread is gone, take over its pool */
+        apr_pool_owner_set(thd->pool, 0);
         apr_pool_destroy(thd->pool);
     }
 
