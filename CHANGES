@@ -1,6 +1,10 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.7.7
 
+  *) apr_proc_mutex: Where the pthread mechanism uses a condition variable,
+     recover the native mutex if a process dies with it locked while
+     another one is waiting on the condition.  [Yann Ylavic]
+
   *) apr_dso: Fix apr_dso_error() possibly returning a later dlerror()
      message, or freed memory.  [Yann Ylavic]
 
