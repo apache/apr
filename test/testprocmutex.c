@@ -362,6 +362,66 @@ static void proc_mutex_cond_owner_dead(abts_case *tc, void *data)
     }
     check_usable(tc);
 }
+
+static apr_status_t lock_any(int how)
+{
+    switch (how % 3) {
+    case 0:
+        return apr_proc_mutex_lock(proc_lock);
+    case 1:
+        return apr_proc_mutex_trylock(proc_lock);
+    default:
+        return apr_proc_mutex_timedlock(proc_lock, LOCK_TIMEOUT);
+    }
+}
+
+/* Children which lock the mutex after the pool given to child_init() is
+ * destroyed, and exit without unlocking, don't break it for the others.
+ */
+static void proc_mutex_child_pool(abts_case *tc, void *data)
+{
+    int n;
+
+    if (!create_pthread_mutex(tc, data))
+        return;
+
+    for (n = 0; n < CHILDREN; n++) {
+        apr_pool_t *pchild;
+        apr_proc_t proc;
+
+        if (fork_child(tc, &proc, &pchild)) {
+            apr_pool_destroy(pchild);
+            exit(lock_any(n) != APR_SUCCESS);
+        }
+        await_child(tc, &proc);
+    }
+
+    check_usable(tc);
+}
+
+/* The creating process has two references after child_init(). */
+static void proc_mutex_child_init_self(abts_case *tc, void *data)
+{
+    apr_status_t rv;
+    int n;
+
+    if (!create_pthread_mutex(tc, data))
+        return;
+
+    for (n = 0; n < 3; n++) {
+        apr_pool_t *pchild;
+
+        apr_pool_create(&pchild, p);
+        rv = apr_proc_mutex_child_init(&proc_lock, NULL, pchild);
+        APR_ASSERT_SUCCESS(tc, "child_init in the parent", rv);
+        check_usable(tc);
+        apr_pool_destroy(pchild);
+        check_usable(tc);
+    }
+
+    rv = apr_proc_mutex_destroy(proc_lock);
+    APR_ASSERT_SUCCESS(tc, "destroy the mutex", rv);
+}
 #endif /* APR_HAS_PROC_PTHREAD_SERIALIZE */
 
 abts_suite *testprocmutex(abts_suite *suite)
@@ -395,6 +455,11 @@ abts_suite *testprocmutex(abts_suite *suite)
     for (i = 0; i < sizeof(lockmechs) / sizeof(lockmechs[0]); i++) {
         if (lockmechs[i].num == APR_LOCK_DEFAULT_TIMED)
             abts_run_test(suite, proc_mutex_cond_owner_dead, &lockmechs[i]);
+        if (lockmechs[i].num == APR_LOCK_PROC_PTHREAD)
+            abts_run_test(suite, proc_mutex_child_pool, &lockmechs[i]);
+        if (lockmechs[i].num == APR_LOCK_PROC_PTHREAD
+            || lockmechs[i].num == APR_LOCK_DEFAULT_TIMED)
+            abts_run_test(suite, proc_mutex_child_init_self, &lockmechs[i]);
     }
 #endif
     return suite;

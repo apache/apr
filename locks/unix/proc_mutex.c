@@ -526,19 +526,20 @@ static APR_INLINE int proc_pthread_mutex_dec(apr_proc_mutex_t *mutex)
     return 0;
 }
 
-/* Whether the native mutex is ours despite rv, its owner having died */
+/* Whether the native mutex is ours despite rv, its owner having died.
+ * The owner's reference is left alone since its cleanup may have run already,
+ * like the one of a process which dies without having the mutex locked.
+ */
 static int proc_pthread_mutex_recover(apr_proc_mutex_t *mutex,
                                       apr_status_t rv)
 {
 #if defined(HAVE_PTHREAD_MUTEX_ROBUST)
     if (rv == EOWNERDEAD) {
-        proc_pthread_mutex_dec(mutex);
         pthread_mutex_consistent(&proc_pthread_mutex(mutex));
         return 1;
     }
 #elif defined(HAVE_PTHREAD_MUTEX_ROBUST_NP)
     if (rv == EOWNERDEAD) {
-        proc_pthread_mutex_dec(mutex);
         pthread_mutex_consistent_np(&proc_pthread_mutex(mutex));
         return 1;
     }
