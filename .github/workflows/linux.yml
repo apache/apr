@@ -67,9 +67,9 @@ jobs:
           - name: Thread-debug, maintainer-mode
             os: ubuntu-latest
             config: --enable-thread-debug --enable-maintainer-mode
-          - name: Maintainer-mode, no IPv6
+          - name: Maintainer-mode, no IPv6, no pthread_mutex_timedlock()
             os: ubuntu-latest
-            config: --enable-maintainer-mode --disable-ipv6
+            config: --enable-maintainer-mode --disable-ipv6 ac_cv_func_pthread_mutex_timedlock=no
           - name: Maintainer-mode, -Werror
             os: ubuntu-latest
             notest-cflags: -Werror
