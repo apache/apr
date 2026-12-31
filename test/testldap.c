@@ -1404,6 +1404,13 @@ static void test_ldap_global_opts(abts_case *tc, void *data)
     ABTS_TRUE(tc, status == APR_SUCCESS);
     ABTS_TRUE(tc, err.rc == 0);
     ABTS_TRUE(tc, opt.info.vendor_name != NULL);
+    if (status == APR_SUCCESS && opt.info.extensions) {
+        const char **ext;
+
+        for (ext = opt.info.extensions; *ext; ext++) {
+            ABTS_TRUE(tc, **ext != '\0');
+        }
+    }
 
     opt.ldfi.name = "THREAD_SAFE";
     status = apr_ldap_option_get(pool, NULL, APR_LDAP_OPT_API_FEATURE_INFO, &opt, &err);
@@ -1461,6 +1468,24 @@ static void test_ldap_opts(abts_case *tc, void *data)
         status = apr_ldap_option_get(pool, ldap, APR_LDAP_OPT_PROTOCOL_VERSION, &opt, &err);
         ABTS_TRUE(tc, status == APR_SUCCESS);
         ABTS_ASSERT(tc, "failed to set protocol version", opt.pv == APR_LDAP_VERSION3);
+
+        opt.timeout = apr_time_from_sec(5);
+        status = apr_ldap_option_set(pool, ldap, APR_LDAP_OPT_NETWORK_TIMEOUT, &opt, &err);
+        if (status != APR_ENOTIMPL) {
+            ABTS_TRUE(tc, status == APR_SUCCESS);
+            status = apr_ldap_option_get(pool, ldap, APR_LDAP_OPT_NETWORK_TIMEOUT, &opt, &err);
+            ABTS_TRUE(tc, status == APR_SUCCESS);
+            ABTS_ASSERT(tc, "failed to set network timeout", opt.timeout == apr_time_from_sec(5));
+        }
+
+        opt.timeout = apr_time_from_sec(7);
+        status = apr_ldap_option_set(pool, ldap, APR_LDAP_OPT_TIMEOUT, &opt, &err);
+        if (status != APR_ENOTIMPL) {
+            ABTS_TRUE(tc, status == APR_SUCCESS);
+            status = apr_ldap_option_get(pool, ldap, APR_LDAP_OPT_TIMEOUT, &opt, &err);
+            ABTS_TRUE(tc, status == APR_SUCCESS);
+            ABTS_ASSERT(tc, "failed to set timeout", opt.timeout == apr_time_from_sec(7));
+        }
 
         opt.deref = APR_LDAP_DEREF_ALWAYS;
         status = apr_ldap_option_set(pool, ldap, APR_LDAP_OPT_DEREF, &opt, &err);

@@ -887,6 +887,15 @@ typedef union apr_ldap_opt_t {
  *
  * This function gets option values from a given LDAP session if
  * one was specified. It maps to the native ldap_get_option() function.
+ *
+ * The strings returned for APR_LDAP_OPT_URI and APR_LDAP_OPT_API_INFO,
+ * and the array of extensions of the latter, are allocated from the pool.
+ * The values of the options not listed below are returned as given by the
+ * native function, hence the caller must free them if and how the LDAP
+ * library requires it.
+ *
+ * With OpenLDAP, a negative APR_LDAP_OPT_NETWORK_TIMEOUT or
+ * APR_LDAP_OPT_TIMEOUT value means that no timeout is set.
  * @param pool The pool to use where needed
  * @param ldap The LDAP handle
  * @param option The LDAP_OPT_* option to return
@@ -905,6 +914,7 @@ typedef union apr_ldap_opt_t {
  * @see APR_LDAP_OPT_REFHOPLIMIT
  * @see APR_LDAP_OPT_RESULT_CODE
  * @see APR_LDAP_OPT_TIMEOUT
+ * @see APR_LDAP_OPT_URI
  */
 APU_DECLARE_LDAP(apr_status_t) apr_ldap_option_get(apr_pool_t *pool, apr_ldap_t *ldap,
                                                    int option,

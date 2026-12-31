@@ -935,6 +935,63 @@ static int option_set_cert(LDAP *ldap,
     return result->rc;
 }
 
+#if defined(LDAP_OPT_API_INFO)
+/* Copy a NULL terminated array of strings into the pool, NULL gives NULL */
+static const char **pstrdup_strings(apr_pool_t *pool, char **strs)
+{
+    const char **copy;
+    int i, n = 0;
+
+    if (!strs) {
+        return NULL;
+    }
+    while (strs[n]) {
+        n++;
+    }
+
+    copy = apr_palloc(pool, (n + 1) * sizeof(*copy));
+    for (i = 0; i < n; i++) {
+        copy[i] = apr_pstrdup(pool, strs[i]);
+    }
+    copy[n] = NULL;
+
+    return copy;
+}
+#endif
+
+#if defined(LDAP_OPT_NETWORK_TIMEOUT) || defined(LDAP_OPT_CONNECT_TIMEOUT) \
+    || defined(LDAP_OPT_TIMEOUT)
+/* Get an option whose value is a struct timeval */
+static int get_timeout_option(apr_ldap_t *ldap, int option,
+                              apr_interval_time_t *timeout)
+{
+    int rc;
+#if APR_HAS_OPENLDAP_LDAPSDK
+    /* OpenLDAP allocates the struct, or gives NULL for no timeout */
+    struct timeval *tv = NULL;
+
+    rc = ldap_get_option(ldap ? ldap->ld : NULL, option, &tv);
+    if (rc == LDAP_SUCCESS) {
+        if (tv) {
+            *timeout = apr_time_make(tv->tv_sec, tv->tv_usec);
+            ldap_memfree(tv);
+        }
+        else {
+            *timeout = apr_time_from_sec(-1);
+        }
+    }
+#else
+    struct timeval tv = {0};
+
+    rc = ldap_get_option(ldap ? ldap->ld : NULL, option, &tv);
+    if (rc == LDAP_SUCCESS) {
+        *timeout = apr_time_make(tv.tv_sec, tv.tv_usec);
+    }
+#endif
+    return rc;
+}
+#endif
+
 /**
  * APR LDAP get option function
  *
@@ -963,11 +1020,27 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_option_get(apr_pool_t *pool, apr_ldap_t 
 
         rc = ldap_get_option(NULL, LDAP_OPT_API_INFO, &info);
 
-        outvalue->info.api_version = info.ldapai_api_version;
-        outvalue->info.protocol_version = info.ldapai_protocol_version;
-        outvalue->info.extensions = (const char **)info.ldapai_extensions;
-        outvalue->info.vendor_name = info.ldapai_vendor_name;
-        outvalue->info.vendor_version = info.ldapai_vendor_version;
+        if (rc == LDAP_SUCCESS) {
+            outvalue->info.api_version = info.ldapai_api_version;
+            outvalue->info.protocol_version = info.ldapai_protocol_version;
+            outvalue->info.extensions = pstrdup_strings(pool,
+                                                        info.ldapai_extensions);
+            outvalue->info.vendor_name = apr_pstrdup(pool,
+                                                     info.ldapai_vendor_name);
+            outvalue->info.vendor_version = info.ldapai_vendor_version;
+
+            /* The strings and the array were allocated by the LDAP library */
+            if (info.ldapai_extensions) {
+#if APR_HAS_OPENLDAP_LDAPSDK
+                ldap_memvfree((void **)info.ldapai_extensions);
+#else
+                ldap_value_free(info.ldapai_extensions);
+#endif
+            }
+            if (info.ldapai_vendor_name) {
+                ldap_memfree(info.ldapai_vendor_name);
+            }
+        }
 
         break;
 #else
@@ -1038,10 +1111,19 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_option_get(apr_pool_t *pool, apr_ldap_t 
     }
     case APR_LDAP_OPT_URI: {
 #if APR_HAS_OPENLDAP_LDAPSDK
-        rc = ldap_get_option(ldap ? ldap->ld : NULL, option, &outvalue->opt);
+        char *uri = NULL;
+
+        rc = ldap_get_option(ldap ? ldap->ld : NULL, LDAP_OPT_URI, &uri);
+
+        if (rc == LDAP_SUCCESS) {
+            outvalue->uri = apr_pstrdup(pool, uri);
+            if (uri) {
+                ldap_memfree(uri);
+            }
+        }
         break;
 #else
-        outvalue->uri = ldap->uri;
+        outvalue->uri = apr_pstrdup(pool, ldap->uri);
         return APR_SUCCESS;
 #endif
     }
@@ -1128,11 +1210,8 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_option_get(apr_pool_t *pool, apr_ldap_t 
 #define LDAP_OPT_NETWORK_TIMEOUT LDAP_OPT_CONNECT_TIMEOUT
 #endif   
 #ifdef LDAP_OPT_NETWORK_TIMEOUT
-        struct timeval networkTimeout = {0};
-
-        rc = ldap_get_option(ldap ? ldap->ld : NULL, LDAP_OPT_NETWORK_TIMEOUT, &networkTimeout);
-
-        outvalue->timeout = apr_time_make(networkTimeout.tv_sec, networkTimeout.tv_usec);
+        rc = get_timeout_option(ldap, LDAP_OPT_NETWORK_TIMEOUT,
+                                &outvalue->timeout);
 
         break;
 #else
@@ -1151,11 +1230,8 @@ APU_DECLARE_LDAP(apr_status_t) apr_ldap_option_get(apr_pool_t *pool, apr_ldap_t 
          * XXX: synchronous ldap function calls with asynchronous calls and using
          * XXX: ldap_result() with a timeout.
          */
-        struct timeval timeout = {0};
-
-        rc = ldap_get_option(ldap ? ldap->ld : NULL, LDAP_OPT_TIMEOUT, &timeout);
-
-        outvalue->timeout = apr_time_make(timeout.tv_sec, timeout.tv_usec);
+        rc = get_timeout_option(ldap, LDAP_OPT_TIMEOUT,
+                                &outvalue->timeout);
 
         break;
 #else
