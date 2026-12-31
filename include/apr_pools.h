@@ -121,9 +121,7 @@ typedef struct apr_pool_t apr_pool_t;
  *                                    pool's owner.  If not, abort().  In
  *                                    combination with the verbose flag above,
  *                                    it will output OWNER in such an event
- *                                    prior to aborting.  Use the debug
- *                                    function apr_pool_owner_set() to switch
- *                                    a pool's ownership.
+ *                                    prior to aborting.
  *
  * When no debug level was specified, assume general debug mode.
  * If level 0 was specified, debugging is switched off.
