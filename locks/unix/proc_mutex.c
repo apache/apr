@@ -837,14 +837,15 @@ static apr_status_t proc_mutex_pthread_acquire_ex(apr_proc_mutex_t *mutex,
                 }
             }
         }
-        if (rv) {
-            if (!proc_pthread_mutex_recover(mutex, rv)) {
-                return rv;
-            }
-        }
 #else /* !HAVE_PTHREAD_MUTEX_TIMEDLOCK */
-        return proc_mutex_spinsleep_timedacquire(mutex, timeout);
+        {
+            return proc_mutex_spinsleep_timedacquire(mutex, timeout);
+        }
 #endif
+
+        if (rv && !proc_pthread_mutex_recover(mutex, rv)) {
+            return rv;
+        }
     }
 
     mutex->curr_locked = 1;

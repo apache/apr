@@ -1,6 +1,11 @@
                                                      -*- coding: utf-8 -*-
 Changes for APR 1.7.7
 
+  *) apr_proc_mutex_lock, apr_proc_mutex_trylock: With the pthread mechanism,
+     return the errors of the lock, and recover it if its owner died, on
+     systems without pthread_mutex_timedlock() too, such as macOS.
+     [Yann Ylavic]
+
   *) apr_proc_mutex: Where the pthread mechanism uses a condition variable,
      recover the native mutex if a process dies with it locked while
      another one is waiting on the condition.  [Yann Ylavic]
