@@ -616,36 +616,33 @@ if(APU_HAVE_PGSQL)
   add_compile_definitions(HAVE_LIBPQ_FE_H)
 endif()
 
+# libapr-2
+add_library(${apr_libname} ${APR_SOURCES} ${APR_EXTRA_SOURCES} ${APR_PUBLIC_HEADERS_GENERATED})
+list(APPEND install_targets ${apr_libname})
+target_link_libraries(${apr_libname}
+                      PRIVATE ${XMLLIB_LIBRARIES} ${XLATE_LIBRARIES} ${APR_SYSTEM_LIBS} ${APR_EXTRA_LIBRARIES})
+
+target_include_directories(${apr_libname}
+  PRIVATE ${APR_INCLUDE_DIRECTORIES}
+  INTERFACE $<INSTALL_INTERFACE:${APR_INSTALL_INCLUDE_DIR}> ${APR_INCLUDE_DIRECTORIES}
+)
+
+add_dependencies(${apr_libname} test_char_header)
+
 if (BUILD_SHARED_LIBS)
-  add_library(${apr_libname} SHARED ${APR_SOURCES} ${APR_EXTRA_SOURCES} ${APR_PUBLIC_HEADERS_GENERATED} libapr.rc)
-  list(APPEND install_targets ${apr_libname})
+  target_sources(${apr_libname} PRIVATE libapr.rc)
   list(APPEND install_bin_pdb $<TARGET_PDB_FILE:${apr_libname}>)
-  target_link_libraries(${apr_libname}
-                        PRIVATE ${XMLLIB_LIBRARIES} ${XLATE_LIBRARIES} ${APR_SYSTEM_LIBS} ${APR_EXTRA_LIBRARIES})
   target_compile_definitions(${apr_libname}
                              PRIVATE "APR_DECLARE_EXPORT"
                              INTERFACE "APR_DECLARE_IMPORT")
-  target_include_directories(${apr_libname}
-    PRIVATE ${APR_INCLUDE_DIRECTORIES}
-    INTERFACE $<INSTALL_INTERFACE:${APR_INSTALL_INCLUDE_DIR}> ${APR_INCLUDE_DIRECTORIES}
-  )
-  add_dependencies(${apr_libname} test_char_header)
 else()
-  add_library(${apr_libname} STATIC ${APR_SOURCES} ${APR_EXTRA_SOURCES} ${APR_PUBLIC_HEADERS_GENERATED})
-  list(APPEND install_targets ${apr_libname})
   # no .pdb file generated for static libraries
-  target_link_libraries(${apr_libname}
-                        PRIVATE ${XMLLIB_LIBRARIES} ${XLATE_LIBRARIES} ${APR_SYSTEM_LIBS} ${APR_EXTRA_LIBRARIES})
   target_compile_definitions(${apr_libname}
                              PRIVATE "APR_DECLARE_STATIC"
                              INTERFACE "APR_DECLARE_STATIC")
-  target_include_directories(${apr_libname}
-    PRIVATE ${APR_INCLUDE_DIRECTORIES}
-    INTERFACE $<INSTALL_INTERFACE:${APR_INSTALL_INCLUDE_DIR}> ${APR_INCLUDE_DIRECTORIES}
-  )
-  add_dependencies(${apr_libname} test_char_header)
 endif()
 
+# libaprapp-2
 add_library(libaprapp-2 STATIC misc/win32/apr_app.c misc/win32/internal.c ${APR_PUBLIC_HEADERS_GENERATED})
 list(APPEND install_targets libaprapp-2)
 target_include_directories(libaprapp-2
